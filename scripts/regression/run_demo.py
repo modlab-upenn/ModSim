@@ -1,4 +1,4 @@
-"""Run one ``modsim runtime`` / ``modsim run --gui`` demo headlessly and record it.
+"""Run one ``modsim-robotics runtime`` / ``run --gui`` demo headlessly and record it.
 
 The real CLI parses the arguments and resolves every per-demo default (dt,
 duration, gravity, ground, connector gap, viewer rules). Instead of opening
@@ -27,6 +27,7 @@ import os
 import sys
 import time
 import types
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,9 @@ def _normalise(value: Any) -> Any:
 
 
 def _drive(config: Any, out: Path, tracer: state_trace.Tracer) -> int:
-    from modsim.runtime.inspector_runner import RuntimeInspectorRunner
+    RuntimeInspectorRunner = import_module(
+        f"{state_trace.CORE_PACKAGE}.runtime.inspector_runner"
+    ).RuntimeInspectorRunner
 
     statuses: list[str] = []
     runner = RuntimeInspectorRunner.create(config, status_callback=statuses.append)
@@ -134,11 +137,13 @@ def main() -> int:
     parser.add_argument(
         "--every", type=int, default=250, help="Trace every Nth step (0 = final only)"
     )
-    parser.add_argument("cli", nargs=argparse.REMAINDER, help="-- then modsim CLI arguments")
+    parser.add_argument(
+        "cli", nargs=argparse.REMAINDER, help="-- then modsim-robotics CLI arguments"
+    )
     args = parser.parse_args()
     cli = args.cli[1:] if args.cli[:1] == ["--"] else args.cli
     if not cli:
-        parser.error("pass the modsim CLI arguments after --")
+        parser.error("pass the modsim-robotics CLI arguments after --")
     args.out.mkdir(parents=True, exist_ok=True)
     tracer = state_trace.install(args.out / "trace.txt", args.every)
 
@@ -149,16 +154,17 @@ def main() -> int:
         return captured["code"]
 
     # Intercept the GUI launch: the CLI imports this name lazily.
-    stub = types.ModuleType("modsim_studio.runtime_app")
+    studio_module = f"{state_trace.CORE_PACKAGE}_studio.runtime_app"
+    stub = types.ModuleType(studio_module)
     stub.main = fake_runtime_main  # type: ignore[attr-defined]
-    sys.modules["modsim_studio.runtime_app"] = stub
+    sys.modules[studio_module] = stub
 
-    import modsim
-    from modsim.cli import app
+    core = import_module(state_trace.CORE_PACKAGE)
+    app = import_module(f"{state_trace.CORE_PACKAGE}.cli").app
 
-    (args.out / "modsim_path.txt").write_text(str(Path(modsim.__file__).resolve()) + "\n")
+    (args.out / "modsim_path.txt").write_text(str(Path(core.__file__).resolve()) + "\n")
     try:
-        app(args=cli, prog_name="modsim", standalone_mode=False)
+        app(args=cli, prog_name="modsim-robotics", standalone_mode=False)
     except SystemExit as exit_:
         code = exit_.code if isinstance(exit_.code, int) else 1
         if "code" not in captured:

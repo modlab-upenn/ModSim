@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from modsim.robot_packs import (
+from modsim_robotics.robot_packs import (
     LoadedRobotPack,
     RobotPack,
     RobotPackLoader,
@@ -20,8 +20,8 @@ from modsim.robot_packs import (
     RobotPackWriter,
     ValidationProfile,
 )
-from modsim.robot_packs.issues import Severity
-from modsim.robot_packs.schema import (
+from modsim_robotics.robot_packs.issues import Severity
+from modsim_robotics.robot_packs.schema import (
     ConnectorInterface,
     ConnectorTypeSpec,
     PhysicalConnectionSpec,

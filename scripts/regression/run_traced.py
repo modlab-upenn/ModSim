@@ -1,4 +1,4 @@
-"""Run a ``modsim`` CLI command or a Python script with exact state tracing.
+"""Run a ``modsim-robotics`` CLI command or a Python script with exact state tracing.
 
 Usage::
 
@@ -20,6 +20,7 @@ import os
 import runpy
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,9 +43,9 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     tracer = state_trace.install(args.out / "trace.txt", args.every)
 
-    import modsim
+    core = import_module(state_trace.CORE_PACKAGE)
 
-    (args.out / "modsim_path.txt").write_text(str(Path(modsim.__file__).resolve()) + "\n")
+    (args.out / "modsim_path.txt").write_text(str(Path(core.__file__).resolve()) + "\n")
     # Stable rich/typer rendering regardless of terminal.
     os.environ.setdefault("COLUMNS", "200")
     os.environ["NO_COLOR"] = "1"
@@ -56,9 +57,9 @@ def main() -> int:
     with contextlib.redirect_stdout(buffer):
         try:
             if args.mode == "cli":
-                from modsim.cli import app
+                app = import_module(f"{state_trace.CORE_PACKAGE}.cli").app
 
-                app(args=rest, prog_name="modsim", standalone_mode=False)
+                app(args=rest, prog_name="modsim-robotics", standalone_mode=False)
             else:
                 script = rest[0]
                 sys.argv = [script, *rest[1:]]

@@ -34,8 +34,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from modsim.robot_packs import LoadedRobotPack
-from modsim.robot_packs.schema import RobotPack
+from modsim_robotics.robot_packs import LoadedRobotPack
+from modsim_robotics.robot_packs.schema import RobotPack
 from surface_fixtures import HALF_LENGTH_M, surface_pack
 
 NODE_ASSET = "sphere_node"

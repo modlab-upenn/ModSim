@@ -15,11 +15,11 @@ from xml.etree import ElementTree
 
 import pytest
 
-from modsim.backends.mock import MockBackendAdapter
-from modsim.core.events import DockCommitted
-from modsim.core.ids import ConnectorInstanceId, ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.transforms import (
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.events import DockCommitted
+from modsim_robotics.core.ids import ConnectorInstanceId, ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     minimal_rotation,
@@ -33,18 +33,18 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.importers import URDFImporter
-from modsim.model_views import ModelViewContext, ModelViewFactory, SphericalAttachmentView
-from modsim.model_views.spherical import icosphere
-from modsim.robot_packs import RobotPackLoader, RobotPackValidator, ValidationProfile
-from modsim.robot_packs.schema import (
+from modsim_robotics.importers import URDFImporter
+from modsim_robotics.model_views import ModelViewContext, ModelViewFactory, SphericalAttachmentView
+from modsim_robotics.model_views.spherical import icosphere
+from modsim_robotics.robot_packs import RobotPackLoader, RobotPackValidator, ValidationProfile
+from modsim_robotics.robot_packs.schema import (
     ConnectorSpec,
     ConnectorTypeSpec,
     ModuleType,
     RobotPack,
     SurfaceRealization,
 )
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.runtime.session import RuntimeSession
 
 PACK_ROOT = Path(__file__).resolve().parents[1] / "examples" / "robot_packs" / "freesn"
 

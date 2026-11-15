@@ -7,19 +7,19 @@ from dataclasses import replace
 
 import pytest
 
-from modsim.backends.base import (
+from modsim_robotics.backends.base import (
     BackendCapabilities,
     BackendError,
     ConnectionOutcome,
     ConnectionRequest,
     ConnectionRetarget,
 )
-from modsim.backends.mock import MockBackendAdapter
-from modsim.core.events import DockCommitted, UndockCommitted
-from modsim.core.ids import ConnectionId, ConnectorInstanceId, ConstraintHandle, connection_id
-from modsim.core.snapshot import BackendStateSnapshot, JointState
-from modsim.core.surface import central_angle
-from modsim.core.transforms import (
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.events import DockCommitted, UndockCommitted
+from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, ConstraintHandle, connection_id
+from modsim_robotics.core.snapshot import BackendStateSnapshot, JointState
+from modsim_robotics.core.surface import central_angle
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     vec_dot,
@@ -28,15 +28,15 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.robot_packs.schema import (
+from modsim_robotics.robot_packs.schema import (
     PhysicalConnectionSpec,
     PhysicalConstraintType,
     RobotPack,
     SurfaceDriveSpec,
     SurfaceRealization,
 )
-from modsim.runtime.session import RuntimeSession
-from modsim.runtime.surface_slide import (
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics.runtime.surface_slide import (
     SurfaceSlideCommand,
     SurfaceSlideError,
     differential_slide_command,

@@ -6,12 +6,12 @@ import random
 from collections import defaultdict
 from pathlib import Path
 
-from modsim.core.ids import ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.state import WorldState
-from modsim.core.transforms import Transform
-from modsim.robot_packs import RobotPackLoader
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.core.ids import ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.state import WorldState
+from modsim_robotics.core.transforms import Transform
+from modsim_robotics.robot_packs import RobotPackLoader
+from modsim_robotics.runtime.session import RuntimeSession
 
 PACK = Path(__file__).parents[1] / "examples/robot_packs/generic_cube"
 

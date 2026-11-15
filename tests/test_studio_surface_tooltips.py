@@ -6,16 +6,16 @@ widgets.
 
 from __future__ import annotations
 
-from modsim.backends.mock import MockBackendAdapter
-from modsim.core.ids import ConnectorInstanceId
-from modsim.model_views import ModelViewContext, ModelViewFactory
-from modsim.model_views.models import CubicLatticeView, SurfaceAttachmentDTO
-from modsim.robot_packs.schema import ModelViewSpec, RobotPack, SurfaceRealization
-from modsim.runtime.inspection import RuntimeInspectorFrame, build_runtime_inspector_frame
-from modsim.runtime.metrics import collect_metrics
-from modsim.runtime.session import RuntimeSession
-from modsim_studio.connection_details import NO_FACE, face_label, surface_detail_lines
-from modsim_studio.runtime_presenter import (
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.ids import ConnectorInstanceId
+from modsim_robotics.model_views import ModelViewContext, ModelViewFactory
+from modsim_robotics.model_views.models import CubicLatticeView, SurfaceAttachmentDTO
+from modsim_robotics.robot_packs.schema import ModelViewSpec, RobotPack, SurfaceRealization
+from modsim_robotics.runtime.inspection import RuntimeInspectorFrame, build_runtime_inspector_frame
+from modsim_robotics.runtime.metrics import collect_metrics
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics_studio.connection_details import NO_FACE, face_label, surface_detail_lines
+from modsim_robotics_studio.runtime_presenter import (
     CubicLatticePresentation,
     RuntimeInspectorPresenter,
     RuntimePresentation,

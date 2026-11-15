@@ -11,34 +11,34 @@ from collections.abc import Iterable
 
 import pytest
 
-import modsim.connectors.surface as surface_module
-from modsim.backends.base import (
+import modsim_robotics.connectors.surface as surface_module
+from modsim_robotics.backends.base import (
     BackendCapabilities,
     ConnectionRequest,
     ConnectionRetarget,
     SupportsConnectionRetarget,
 )
-from modsim.backends.mock import MockBackendAdapter
-from modsim.connectors.acceptance import AXIS_ALIGNMENT, POSITION, RELATIVE_VELOCITY
-from modsim.connectors.docking import DockProposal, free_connectors
-from modsim.connectors.surface import candidate_surface_pairs
-from modsim.core.entities import ConnectorLifecycleState
-from modsim.core.events import (
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.connectors.acceptance import AXIS_ALIGNMENT, POSITION, RELATIVE_VELOCITY
+from modsim_robotics.connectors.docking import DockProposal, free_connectors
+from modsim_robotics.connectors.surface import candidate_surface_pairs
+from modsim_robotics.core.entities import ConnectorLifecycleState
+from modsim_robotics.core.events import (
     DockCommitted,
     DockFailed,
     DockFailureReason,
     Event,
     UndockCommitted,
 )
-from modsim.core.ids import (
+from modsim_robotics.core.ids import (
     ConnectionId,
     ConnectorInstanceId,
     ConstraintHandle,
     ModuleInstanceId,
     connection_id,
 )
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.transforms import (
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     angle_between,
@@ -48,16 +48,16 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.robot_packs.schema import (
+from modsim_robotics.robot_packs.schema import (
     AlignmentMode,
     PhysicalConnectionSpec,
     PhysicalConstraintType,
     RobotPack,
     SurfaceRealization,
 )
-from modsim.runtime.metrics import collect_metrics
-from modsim.runtime.requirements import BackendRequirements
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.runtime.metrics import collect_metrics
+from modsim_robotics.runtime.requirements import BackendRequirements
+from modsim_robotics.runtime.session import RuntimeSession
 from surface_fixtures import (
     MIN_SEPARATION_RAD,
     NODE,
@@ -546,7 +546,7 @@ def test_spin_is_derived_and_flags_its_degenerate_reference(example_pack: RobotP
 
 
 def test_a_magnet_height_comes_from_the_declared_joint(example_pack: RobotPack) -> None:
-    from modsim.core.snapshot import BackendStateSnapshot, JointState
+    from modsim_robotics.core.snapshot import BackendStateSnapshot, JointState
 
     session = make_session(pack_with(example_pack), strut_pose(DOWN))
     snapshot = session.adapter.snapshot()
@@ -778,17 +778,17 @@ def test_unused_helper_distance() -> None:
 
 
 def test_view_edges_carry_the_realization_and_live_attachment(example_pack: RobotPack) -> None:
-    from modsim.model_views import ModelViewContext, ModelViewFactory
-    from modsim.model_views.models import CubicLatticeView, ModuleTopologyGraphView
-    from modsim.robot_packs.schema import ModelViewSpec
-    from modsim.runtime.inspection import build_runtime_inspector_frame
-    from modsim.runtime.inspection_protocol import (
+    from modsim_robotics.model_views import ModelViewContext, ModelViewFactory
+    from modsim_robotics.model_views.models import CubicLatticeView, ModuleTopologyGraphView
+    from modsim_robotics.robot_packs.schema import ModelViewSpec
+    from modsim_robotics.runtime.inspection import build_runtime_inspector_frame
+    from modsim_robotics.runtime.inspection_protocol import (
         RUNTIME_PROTOCOL_VERSION,
         RuntimeFrame,
         decode_runtime_message,
         encode_runtime_message,
     )
-    from modsim.runtime.surface_slide import SurfaceSlideCommand
+    from modsim_robotics.runtime.surface_slide import SurfaceSlideCommand
 
     pack = pack_with(example_pack)
     session = make_session(pack, strut_pose(DOWN, gap_m=0.001))
@@ -848,8 +848,8 @@ def test_view_edges_carry_the_realization_and_live_attachment(example_pack: Robo
 
 
 def test_point_to_point_edges_have_no_surface_fields(example_pack: RobotPack) -> None:
-    from modsim.model_views import ModelViewContext, ModelViewFactory
-    from modsim.model_views.models import ModuleTopologyGraphView
+    from modsim_robotics.model_views import ModelViewContext, ModelViewFactory
+    from modsim_robotics.model_views.models import ModuleTopologyGraphView
 
     session = RuntimeSession.create(
         example_pack, SceneSpec.grid("generic_cube", 2, spacing_m=0.1), MockBackendAdapter()
@@ -868,8 +868,8 @@ def test_point_to_point_edges_have_no_surface_fields(example_pack: RobotPack) ->
 def test_replaying_events_and_the_sample_reproduces_the_attachments(
     example_pack: RobotPack,
 ) -> None:
-    from modsim.core.state import WorldState
-    from modsim.runtime.surface_slide import SurfaceSlideCommand
+    from modsim_robotics.core.state import WorldState
+    from modsim_robotics.runtime.surface_slide import SurfaceSlideCommand
 
     pack = pack_with(example_pack)
     scene = surface_scene(strut_pose(DOWN), strut_pose((1.0, 0.0, 0.0)))
@@ -950,7 +950,7 @@ def test_the_surface_broad_phase_uses_the_pack_wide_tolerance(
 
 def _strut_between(start: Vec3, end: Vec3) -> Transform:
     """A strut whose lower end sits on the node at ``start`` and upper on ``end``."""
-    from modsim.core.transforms import minimal_rotation, vec_add
+    from modsim_robotics.core.transforms import minimal_rotation, vec_add
 
     axis = vec_normalize(vec_sub(end, start))
     middle = vec_scale(vec_add(start, end), 0.5)

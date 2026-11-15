@@ -10,9 +10,9 @@ scripts/regression/check_refactor.sh quick        # 2. lint, types, pytest + 33 
 scripts/regression/check_refactor.sh full         # 3. + long physics demos and scaling run (~1 h)
 ```
 
-Each command takes an optional `BASE_REF`, the pre-change code (default `HEAD`).
-With the change still uncommitted, `HEAD` is right. Once you have committed it,
-pass the commit before it:
+Each command takes an optional `BASE_REF`, the pre-change code. It defaults to
+the merge base with local `main` on a branch, or `HEAD` on main itself. Pass an
+explicit ref when comparing a different point:
 
 ```bash
 scripts/regression/check_refactor.sh quick main     # change committed on a branch off main
@@ -32,12 +32,18 @@ Useful environment variables:
 
 - **Two runs per case.** Each case runs once with the baseline's `src/` and
   `examples/` (extracted with `git archive` into the results folder) and once
-  with your working tree. Both runs use the same interpreter, the same Robot
-  Packs and the same arguments. Your checkout and `.git` are never modified.
-- **Import check.** Each run records which `modsim` it actually imported, and the
-  case is marked `ERROR` if that is not the expected tree.
+  with your working tree. Both runs use the same interpreter and arguments;
+  example scripts and Robot Packs come from each side's tree. Your checkout and
+  `.git` are never modified.
+- **Import check.** Each run records the package it actually imported, and the
+  case is marked `ERROR` if that is not the expected tree. The orchestrator
+  explicitly selects `modsim_robotics` or the historical `modsim` namespace
+  from that tree, so baselines from before the rename remain usable. Direct
+  helper invocations use `modsim_robotics`; set
+  `MODSIM_REGRESSION_NAMESPACE=modsim` only for a historical source tree on
+  `PYTHONPATH`.
 - **What a case can drive:**
-  - `modsim runtime …` / `modsim run --gui …` demos go through the real CLI,
+  - `modsim-robotics runtime …` / `modsim-robotics run --gui …` demos go through the real CLI,
     including every per-demo default. Only the Qt launch is intercepted, and the
     same Qt-free `RuntimeInspectorRunner` the GUI worker uses drives the demo.
     Inspector frames are published on a fixed simulated-time cadence.

@@ -14,15 +14,15 @@ import pytest
 pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
 
 from conftest import with_connector_policy
-from modsim.backends.base import BackendError
-from modsim.core.events import DockCommitted
-from modsim.core.ids import ConnectorInstanceId, ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.transforms import Transform, vec_norm, vec_sub
-from modsim.robot_packs import RobotPackLoader
-from modsim.robot_packs.schema import AlignmentMode
-from modsim.runtime.session import RuntimeSession
-from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
+from modsim_robotics.backends.base import BackendError
+from modsim_robotics.core.events import DockCommitted
+from modsim_robotics.core.ids import ConnectorInstanceId, ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.transforms import Transform, vec_norm, vec_sub
+from modsim_robotics.robot_packs import RobotPackLoader
+from modsim_robotics.robot_packs.schema import AlignmentMode
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
 
 pytestmark = pytest.mark.mujoco
 

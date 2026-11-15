@@ -14,9 +14,9 @@ import math
 from collections.abc import Iterable
 from typing import Any
 
-from modsim.core.ids import ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.transforms import (
+from modsim_robotics.core.ids import ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     minimal_rotation,
@@ -26,7 +26,7 @@ from modsim.core.transforms import (
     vec_normalize,
     vec_scale,
 )
-from modsim.robot_packs.schema import RobotPack
+from modsim_robotics.robot_packs.schema import RobotPack
 
 RADIUS_M = 0.06
 HALF_LENGTH_M = 0.03

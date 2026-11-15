@@ -19,19 +19,19 @@ mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not i
 
 import numpy as np
 
-from modsim.backends.base import ConnectionRetarget
-from modsim.core.entities import JointCommand
-from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
-from modsim.core.ids import (
+from modsim_robotics.backends.base import ConnectionRetarget
+from modsim_robotics.core.entities import JointCommand
+from modsim_robotics.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
+from modsim_robotics.core.ids import (
     ConnectionId,
     ConnectorInstanceId,
     ConstraintHandle,
     JointInstanceId,
     ModuleInstanceId,
 )
-from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
-from modsim.core.snapshot import ConstraintWrench
-from modsim.core.transforms import (
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec, WorldSettings
+from modsim_robotics.core.snapshot import ConstraintWrench
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     angle_between,
@@ -46,13 +46,13 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
-from modsim.robot_packs.schema import AlignmentMode, ControlMode, SurfaceRealization
-from modsim.runtime.session import RuntimeSession
-from modsim.runtime.surface_slide import SurfaceSlideCommand
-from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
-from modsim_backend_mujoco.scene import body_name
-from modsim_backend_mujoco.welds import (
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPackLoader
+from modsim_robotics.robot_packs.schema import AlignmentMode, ControlMode, SurfaceRealization
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics.runtime.surface_slide import SurfaceSlideCommand
+from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
+from modsim_robotics_backend_mujoco.scene import body_name
+from modsim_robotics_backend_mujoco.welds import (
     ANCHOR,
     RELPOSE_POSITION,
     RELPOSE_ROTATION,

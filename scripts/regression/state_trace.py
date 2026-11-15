@@ -16,11 +16,19 @@ from __future__ import annotations
 import atexit
 import hashlib
 import math
+import os
 from collections.abc import Iterable, Mapping
+from importlib import import_module
 from pathlib import Path
 from typing import Any, TextIO
 
-from modsim.runtime.session import RuntimeSession
+CORE_PACKAGE = os.environ.get("MODSIM_REGRESSION_NAMESPACE", "modsim_robotics")
+if CORE_PACKAGE not in {"modsim_robotics", "modsim"}:
+    raise ValueError("MODSIM_REGRESSION_NAMESPACE must be modsim_robotics or modsim")
+
+# The orchestrator chooses explicitly from each side's source tree. Importing
+# an installed fallback would silently compare a different checkout.
+RuntimeSession = import_module(f"{CORE_PACKAGE}.runtime.session").RuntimeSession
 
 
 def _f(value: Any) -> str:

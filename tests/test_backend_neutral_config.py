@@ -11,22 +11,22 @@ from pathlib import Path
 
 import pytest
 
-from modsim.backends.base import BackendCapabilities, BackendError
-from modsim.backends.registry import (
+from modsim_robotics.backends.base import BackendCapabilities, BackendError
+from modsim_robotics.backends.registry import (
     BackendEntry,
     backend_capabilities,
     backend_entry,
 )
-from modsim.core.scene import ConnectionBudget, SceneError, SceneSpec, WorldSettings
-from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
-from modsim.robot_packs.schema import ControlMode, PhysicalConstraintType
-from modsim.runtime.demos import RuntimeDemo
-from modsim.runtime.requirements import (
+from modsim_robotics.core.scene import ConnectionBudget, SceneError, SceneSpec, WorldSettings
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPackLoader
+from modsim_robotics.robot_packs.schema import ControlMode, PhysicalConstraintType
+from modsim_robotics.runtime.demos import RuntimeDemo
+from modsim_robotics.runtime.requirements import (
     DEMO_REQUIREMENTS,
     demo_backend_problems,
     engine_tuning,
 )
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.runtime.session import RuntimeSession
 
 MODULE_TYPE = "generic_cube"
 
@@ -133,7 +133,7 @@ def test_any_backend_with_the_capabilities_may_run_a_physical_demo(
                 supported_joint_control_modes=frozenset({ControlMode.EFFORT}),
             )
 
-    import modsim.backends.registry as registry
+    import modsim_robotics.backends.registry as registry
 
     # Register only for this test, so other tests see the normal registry.
     monkeypatch.setitem(
@@ -154,7 +154,7 @@ def test_declared_mujoco_capabilities_match_the_adapter() -> None:
     # The registry answers for MuJoCo without importing it; the answer must stay
     # exactly what a default adapter reports.
     pytest.importorskip("mujoco")
-    from modsim.backends.registry import backend_entry
+    from modsim_robotics.backends.registry import backend_entry
 
     adapter = backend_entry("mujoco").factory()()
     assert backend_capabilities("mujoco") == adapter.capabilities()
@@ -181,8 +181,8 @@ def test_engine_tuning_is_only_given_to_its_engine() -> None:
 @pytest.mark.mujoco
 def test_mujoco_reads_world_settings_and_budget_from_the_scene(loaded: LoadedRobotPack) -> None:
     pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
-    from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
-    from modsim_backend_mujoco.scene import GROUND_GEOM
+    from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
+    from modsim_robotics_backend_mujoco.scene import GROUND_GEOM
 
     scene = (
         SceneSpec.grid(MODULE_TYPE, 3, spacing_m=0.1, origin=(0.0, 0.0, 0.2))
@@ -210,7 +210,7 @@ def test_mujoco_reads_world_settings_and_budget_from_the_scene(loaded: LoadedRob
 @pytest.mark.mujoco
 def test_mujoco_constructor_options_override_the_scene(loaded: LoadedRobotPack) -> None:
     pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
-    from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
+    from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
 
     scene = (
         SceneSpec.grid(MODULE_TYPE, 2, spacing_m=0.1)

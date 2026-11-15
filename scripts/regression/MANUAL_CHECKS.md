@@ -13,15 +13,20 @@ put it; any run leaves it under `$OUT/baseline-src/src`.
 
 ```bash
 # candidate (your working tree)
-modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice
+modsim-robotics runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice
 
 # baseline (same command, old library code)
-PYTHONPATH=/tmp/modsim-regression-<time>/baseline-src/src \
-  python -m modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice
+cd "$OUT/baseline-src"
+namespace=modsim_robotics
+[[ -d src/modsim_robotics ]] || namespace=modsim
+PYTHONPATH="$PWD/src" \
+  python -m "$namespace" runtime ./examples/robot_packs/mblocks_3d --demo mblocks_online_lattice
 ```
 
-To confirm which code a window is running, start Python the same way and
-`import modsim; print(modsim.__file__)`.
+Set `OUT` to the results directory printed by the suite. To confirm which code
+a window is running, start Python the same way and inspect the selected
+package's `__file__` (`modsim_robotics` for current source, `modsim` before the
+namespace rename).
 
 ## 1. Runtime Inspector with the MuJoCo companion viewer
 
@@ -31,12 +36,12 @@ should match what `check_refactor.sh` recorded in
 
 | Demo | Command |
 |---|---|
-| Four-cube online lattice | `modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice` |
-| Six-cube online lattice | `modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice_large --speed 0.5` |
-| Momentum pivot | `modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_momentum_pivot` |
-| Physical twelve-module line | `modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_physical_twelve_module_line --speed 4` |
-| SMORES differential-drive dock/undock | `modsim runtime examples/robot_packs/smores_ep --backend mujoco --demo smores_diff_drive_dock_undock --model-view smores_topology` |
-| SMORES dock/undock (`run --gui`) | `modsim run --gui examples/robot_packs/smores_ep --backend mujoco --demo dock_undock --fixed-connector pan --moving-connector pan --model-view smores_topology --connector-gap 0.02 --approach 0.03 --retract 0.03 --duration 6.0 --dt 0.002 --no-gravity` |
+| Four-cube online lattice | `modsim-robotics runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice` |
+| Six-cube online lattice | `modsim-robotics runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice_large --speed 0.5` |
+| Momentum pivot | `modsim-robotics runtime examples/robot_packs/mblocks_3d --demo mblocks_momentum_pivot` |
+| Physical twelve-module line | `modsim-robotics runtime examples/robot_packs/mblocks_3d --demo mblocks_physical_twelve_module_line --speed 4` |
+| SMORES differential-drive dock/undock | `modsim-robotics runtime examples/robot_packs/smores_ep --backend mujoco --demo smores_diff_drive_dock_undock --model-view smores_topology` |
+| SMORES dock/undock (`run --gui`) | `modsim-robotics run --gui examples/robot_packs/smores_ep --backend mujoco --demo dock_undock --fixed-connector pan --moving-connector pan --model-view smores_topology --connector-gap 0.02 --approach 0.03 --retract 0.03 --duration 6.0 --dt 0.002 --no-gravity` |
 
 For each one:
 
@@ -53,8 +58,8 @@ For each one:
 ## 2. Inspector without the native viewer
 
 ```bash
-modsim runtime examples/robot_packs/mblocks_3d --backend mock --demo mblocks_twelve_module_staircase --no-viewer
-modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice --no-viewer
+modsim-robotics runtime examples/robot_packs/mblocks_3d --backend mock --demo mblocks_twelve_module_staircase --no-viewer
+modsim-robotics runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice --no-viewer
 ```
 
 - [ ] The semantic view and panels update without a MuJoCo window (worker-thread path).
@@ -63,8 +68,8 @@ modsim runtime examples/robot_packs/mblocks_3d --demo mblocks_online_lattice --n
 ## 3. Headless MuJoCo passive viewer (`run --view`)
 
 ```bash
-modsim run examples/robot_packs/generic_cube --backend mujoco --count 2 --duration 8 --view
-modsim run examples/robot_packs/smores_ep --backend mujoco --fixed-connector pan --moving-connector pan --undock-at 4 --view
+modsim-robotics run examples/robot_packs/generic_cube --backend mujoco --count 2 --duration 8 --view
+modsim-robotics run examples/robot_packs/smores_ep --backend mujoco --fixed-connector pan --moving-connector pan --undock-at 4 --view
 ```
 
 - [ ] The modules approach, latch (they then move as one) and, in the second command, separate after about 4 s.
@@ -76,8 +81,8 @@ step. It is the most demanding consumer of the lazily resolved frames.
 ## 4. Studio (pack authoring; no runtime state involved)
 
 ```bash
-modsim studio examples/robot_packs/mblocks_3d
-modsim studio examples/robot_packs/smores_ep
+modsim-robotics studio examples/robot_packs/mblocks_3d
+modsim-robotics studio examples/robot_packs/smores_ep
 ```
 
 - [ ] The packs open, the 3D viewport renders modules and connector frames, and validation shows no new issues.

@@ -11,19 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from modsim.core.entities import JointCommand
-from modsim.core.ids import JointInstanceId, ModuleInstanceId, connector_instance_id
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.snapshot import BackendStateSnapshot, FrozenMapping
-from modsim.core.transforms import Transform, quat_rotate
+from modsim_robotics.core.entities import JointCommand
+from modsim_robotics.core.ids import JointInstanceId, ModuleInstanceId, connector_instance_id
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.snapshot import BackendStateSnapshot, FrozenMapping
+from modsim_robotics.core.transforms import Transform, quat_rotate
 
 mujoco = pytest.importorskip("mujoco")
 np = pytest.importorskip("numpy")
 
-from modsim.robot_packs import RobotPackLoader  # noqa: E402
-from modsim.robot_packs.schema import ControlMode  # noqa: E402
-from modsim.runtime.mblocks_lattice import larger_state, tabletop_scene  # noqa: E402
-from modsim.runtime.session import RuntimeSession  # noqa: E402
+from modsim_robotics.robot_packs import RobotPackLoader  # noqa: E402
+from modsim_robotics.robot_packs.schema import ControlMode  # noqa: E402
+from modsim_robotics.runtime.mblocks_lattice import larger_state, tabletop_scene  # noqa: E402
+from modsim_robotics.runtime.session import RuntimeSession  # noqa: E402
 
 PACK = Path(__file__).parents[1] / "examples/robot_packs/mblocks_3d"
 SMORES_PACK = Path(__file__).parents[1] / "examples/robot_packs/smores_ep"
@@ -207,7 +207,7 @@ def test_plain_dictionary_snapshots_are_still_copied(session: RuntimeSession) ->
 
 
 def test_grouped_constraint_forces_match_a_per_connection_scan(session: RuntimeSession) -> None:
-    from modsim_backend_mujoco.adapter import (
+    from modsim_robotics_backend_mujoco.adapter import (
         _EqualityForceRows,  # pyright: ignore[reportPrivateUsage]
     )
 

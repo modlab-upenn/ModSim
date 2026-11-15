@@ -42,12 +42,12 @@ from typing import Any
 
 import numpy as np
 
-from modsim.core.ids import ModuleInstanceId, connector_instance_id
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.transforms import Transform
-from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
-from modsim.runtime.mblocks_lattice import TABLETOP_ROTATION
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.core.ids import ModuleInstanceId, connector_instance_id
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.transforms import Transform
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPackLoader
+from modsim_robotics.runtime.mblocks_lattice import TABLETOP_ROTATION
+from modsim_robotics.runtime.session import RuntimeSession
 
 ROOT = Path(__file__).resolve().parents[2]
 MBLOCKS = ROOT / "examples/robot_packs/mblocks_3d"

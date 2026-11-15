@@ -6,16 +6,16 @@ from dataclasses import replace
 
 import pytest
 
-from modsim.backends.base import BackendCapabilities, BackendError
-from modsim.backends.mock import MockBackendAdapter
-from modsim.core.events import ConnectorOverloaded, DockCommitted, UndockCommitted
-from modsim.core.ids import ConnectionId, ConnectorInstanceId, connection_id
-from modsim.core.scene import SceneSpec
-from modsim.core.snapshot import BackendStateSnapshot, ConstraintWrench
-from modsim.core.transforms import Vec3
-from modsim.robot_packs.schema import RobotPack
-from modsim.runtime.inspection import format_event_detail
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.backends.base import BackendCapabilities, BackendError
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.events import ConnectorOverloaded, DockCommitted, UndockCommitted
+from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, connection_id
+from modsim_robotics.core.scene import SceneSpec
+from modsim_robotics.core.snapshot import BackendStateSnapshot, ConstraintWrench
+from modsim_robotics.core.transforms import Vec3
+from modsim_robotics.robot_packs.schema import RobotPack
+from modsim_robotics.runtime.inspection import format_event_detail
+from modsim_robotics.runtime.session import RuntimeSession
 from surface_fixtures import strut_pose, surface_pack, surface_scene
 
 SHELL = ConnectorInstanceId("node_0/shell")

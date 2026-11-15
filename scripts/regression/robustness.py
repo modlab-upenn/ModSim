@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -47,7 +48,10 @@ def _worker(seed: int, sigma_m: float, immediate: str | None, out: Path, cli: li
     import mujoco
     import numpy as np
 
-    from modsim_backend_mujoco import adapter as mujoco_adapter
+    # Share the explicit baseline/current selection used by the trace runner.
+    import state_trace
+
+    mujoco_adapter = import_module(f"{state_trace.CORE_PACKAGE}_backend_mujoco.adapter")
 
     adapter_class = mujoco_adapter.MuJoCoBackendAdapter
     if immediate is not None:
@@ -109,11 +113,13 @@ def main() -> int:
         help="keep each run's frames.jsonl (large) instead of deleting it",
     )
     parser.add_argument("--worker", type=int, default=None, help=argparse.SUPPRESS)
-    parser.add_argument("cli", nargs=argparse.REMAINDER, help="-- then modsim CLI arguments")
+    parser.add_argument(
+        "cli", nargs=argparse.REMAINDER, help="-- then modsim-robotics CLI arguments"
+    )
     args = parser.parse_args()
     cli = args.cli[1:] if args.cli[:1] == ["--"] else args.cli
     if not cli:
-        parser.error("pass the modsim CLI arguments after --")
+        parser.error("pass the modsim-robotics CLI arguments after --")
 
     if args.worker is not None:
         assert args.out is not None

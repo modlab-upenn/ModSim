@@ -10,13 +10,13 @@ from __future__ import annotations
 import pytest
 
 from conftest import with_connector_policy
-from modsim.backends.mock import MockBackendAdapter
-from modsim.core.events import DockCommitted
-from modsim.core.ids import ConnectorInstanceId, ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.transforms import Transform, vec_norm, vec_sub
-from modsim.robot_packs.schema import AlignmentMode, RobotPack
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.events import DockCommitted
+from modsim_robotics.core.ids import ConnectorInstanceId, ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.transforms import Transform, vec_norm, vec_sub
+from modsim_robotics.robot_packs.schema import AlignmentMode, RobotPack
+from modsim_robotics.runtime.session import RuntimeSession
 
 MODULE_TYPE = "generic_cube"
 CONNECTOR_TYPE = "fixed_face"

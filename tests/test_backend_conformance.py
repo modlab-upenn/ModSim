@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from modsim.backends.base import (
+from modsim_robotics.backends.base import (
     BackendAdapter,
     BackendCapabilities,
     BackendError,
@@ -33,20 +33,20 @@ from modsim.backends.base import (
     SupportsModuleKinematics,
     SupportsModuleWrenches,
 )
-from modsim.backends.mock import MockBackendAdapter
-from modsim.backends.registry import create_backend, installed_backends
-from modsim.connectors.docking import DockProposal
-from modsim.core.events import DockCommitted, Event
-from modsim.core.ids import (
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.backends.registry import create_backend, installed_backends
+from modsim_robotics.connectors.docking import DockProposal
+from modsim_robotics.core.events import DockCommitted, Event
+from modsim_robotics.core.ids import (
     ConnectionId,
     ConnectorInstanceId,
     ConstraintHandle,
     ModuleInstanceId,
     connection_id,
 )
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.surface import SurfaceAttachment
-from modsim.core.transforms import (
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.surface import SurfaceAttachment
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     angle_between,
@@ -58,14 +58,14 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
-from modsim.robot_packs.schema import (
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPackLoader
+from modsim_robotics.robot_packs.schema import (
     PhysicalConnectionSpec,
     PhysicalConstraintType,
     SurfaceRealization,
 )
-from modsim.runtime.session import RuntimeSession
-from modsim.runtime.surface_slide import SurfaceSlideCommand, SurfaceSlideError
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics.runtime.surface_slide import SurfaceSlideCommand, SurfaceSlideError
 from surface_fixtures import strut_pose, surface_pack, surface_scene
 
 MODULE_TYPE = "generic_cube"

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # A/B regression suite: does the working tree behave exactly like a baseline ref?
 #
-# Every case runs twice with the same interpreter, examples and Robot Packs:
+# Every case runs twice with the same interpreter and case arguments:
 # once importing the baseline's src/ (extracted with `git archive`, so your
 # checkout and .git are untouched) and once importing the working tree's src/.
+# Each side uses its own examples and Robot Packs from the selected tree.
 # Outputs are compared bit-for-bit: world-state traces (every pose, velocity,
 # joint, connector frame, connection and event, as float.hex), Runtime Inspector
 # frames, CLI stdout/JSON, planner snapshots and exit codes. Only wall-clock
@@ -49,11 +50,13 @@ if [[ -z "${PYTHON:-}" ]]; then
     if [[ -x "$candidate" ]]; then PYTHON="$candidate"; break; fi
   done
 fi
+if [[ $PYTHON == */* && $PYTHON != /* ]]; then PYTHON="$REPO/$PYTHON"; fi
 TMP_ROOT="${TMPDIR:-/tmp}"
 OUT="${OUT:-${TMP_ROOT%/}/modsim-regression-$(date +%Y%m%d-%H%M%S)}"
 OUT="${OUT%/}"
-BASE_SRC="$OUT/baseline-src"
 mkdir -p "$OUT/base" "$OUT/new" "$OUT/logs"
+OUT="$(cd "$OUT" && pwd -P)"
+BASE_SRC="$OUT/baseline-src"
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 pass() { printf '  \033[32mPASS\033[0m  %s\n' "$*"; }
@@ -64,8 +67,8 @@ if [[ ${ADDED_DEFAULTS:-1} != 0 ]]; then COMPARE_FLAGS=(--allow-added-defaults);
 
 # --------------------------------------------------------------------------
 # Case table: tier|name|kind|arguments   (@OUT@ = this case's output dir)
-#   demo   -> modsim CLI args for `runtime` / `run --gui` (run_demo.py)
-#   cli    -> modsim CLI args (run_traced.py cli)
+#   demo   -> modsim-robotics CLI args for `runtime` / `run --gui` (run_demo.py)
+#   cli    -> modsim-robotics CLI args (run_traced.py cli)
 #   script -> python script + args (run_traced.py script)
 # --------------------------------------------------------------------------
 read -r -d '' CASES <<'EOF'
@@ -138,20 +141,33 @@ prepare_baseline() {
 }
 
 run_case() {  # side name kind args
-  local side=$1 name=$2 kind=$3 args=$4 src case_dir
+  local side=$1 name=$2 kind=$3 args=$4 src tree namespace case_dir
   case_dir="$OUT/$side/$name"
-  if [[ $side == base ]]; then src="$BASE_SRC/src"; else src="$REPO/src"; fi
+  if [[ $side == base ]]; then tree="$BASE_SRC"; else tree="$REPO"; fi
+  src="$tree/src"
+  if [[ -d "$src/modsim_robotics" ]]; then
+    namespace=modsim_robotics
+  elif [[ -d "$src/modsim" ]]; then
+    namespace=modsim
+  else
+    echo "    $side has no ModSim package under $src" >&2
+    return 1
+  fi
   args="${args//@OUT@/$case_dir}"
   # A script case runs each side's own copy of the script, which calls into
   # that side's src/ (it may use APIs that changed between the two).
   if [[ $kind == script && $side == base ]]; then args="$BASE_SRC/$args"; fi
   mkdir -p "$case_dir"
+  # Run relative example and pack paths in the selected tree, including script
+  # subprocesses. The current harness can also trace pre-rename main commits.
   # shellcheck disable=SC2086  # word-splitting of the case arguments is intended
   if [[ $kind == demo ]]; then
-    PYTHONPATH="$src" "$PYTHON" "$HERE/run_demo.py" --out "$case_dir" -- $args \
+    (cd "$tree" && MODSIM_REGRESSION_NAMESPACE="$namespace" PYTHONPATH="$src" \
+      "$PYTHON" "$HERE/run_demo.py" --out "$case_dir" -- $args) \
       >"$OUT/logs/$side-$name.log" 2>&1
   else
-    PYTHONPATH="$src" "$PYTHON" "$HERE/run_traced.py" --out "$case_dir" "$kind" -- $args \
+    (cd "$tree" && MODSIM_REGRESSION_NAMESPACE="$namespace" PYTHONPATH="$src" \
+      "$PYTHON" "$HERE/run_traced.py" --out "$case_dir" "$kind" -- $args) \
       >"$OUT/logs/$side-$name.log" 2>&1
   fi
   local status=$?
@@ -160,7 +176,7 @@ run_case() {  # side name kind args
   local src_real
   src_real="$(cd "$src" && pwd -P)"  # macOS: $TMPDIR is under /var -> /private/var
   if [[ $imported != "$src"/* && $imported != "$src_real"/* ]]; then
-    echo "    $side imported modsim from '${imported:-?}', expected $src (see logs/$side-$name.log)"
+    echo "    $side imported $namespace from '${imported:-?}', expected $src (see logs/$side-$name.log)"
     return 1
   fi
   return $status

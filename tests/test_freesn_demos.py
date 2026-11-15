@@ -25,9 +25,9 @@ import pytest
 
 pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
 
-from modsim.core.events import ConnectorOverloaded, UndockCommitted
-from modsim.core.transforms import angle_between
-from modsim.robot_packs.schema import AlignmentMode, SurfaceRealization
+from modsim_robotics.core.events import ConnectorOverloaded, UndockCommitted
+from modsim_robotics.core.transforms import angle_between
+from modsim_robotics.robot_packs.schema import AlignmentMode, SurfaceRealization
 
 pytestmark = pytest.mark.mujoco
 

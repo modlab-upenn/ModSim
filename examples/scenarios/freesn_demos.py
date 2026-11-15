@@ -66,10 +66,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from modsim.connectors.acceptance import AcceptanceResult
-from modsim.connectors.surface import evaluate_surface_acceptance
-from modsim.core.entities import JointCommand
-from modsim.core.events import (
+from modsim_robotics.connectors.acceptance import AcceptanceResult
+from modsim_robotics.connectors.surface import evaluate_surface_acceptance
+from modsim_robotics.core.entities import JointCommand
+from modsim_robotics.core.events import (
     AssemblyMerged,
     AssemblySplit,
     ConnectorOverloaded,
@@ -77,10 +77,10 @@ from modsim.core.events import (
     Event,
     UndockCommitted,
 )
-from modsim.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
-from modsim.core.surface import central_angle
-from modsim.core.transforms import (
+from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec, WorldSettings
+from modsim_robotics.core.surface import central_angle
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     angle_between,
@@ -95,9 +95,9 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
-from modsim.robot_packs.schema import ControlMode
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPackLoader
+from modsim_robotics.robot_packs.schema import ControlMode
+from modsim_robotics.runtime.session import RuntimeSession
 
 PACK = Path(__file__).resolve().parents[1] / "robot_packs" / "freesn"
 NODE_TYPE = "freesn_node"
@@ -292,7 +292,7 @@ def _maybe_viewer(session: RuntimeSession, view: bool) -> Generator[Any | None, 
     if not view:
         yield None
         return
-    from modsim_backend_mujoco.viewer import (
+    from modsim_robotics_backend_mujoco.viewer import (
         _managed_passive_viewer,  # pyright: ignore[reportPrivateUsage]
     )
 

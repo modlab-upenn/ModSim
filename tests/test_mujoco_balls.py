@@ -21,17 +21,17 @@ mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not i
 
 import numpy as np
 
-from modsim.core.events import DockCommitted, DockFailed
-from modsim.core.ids import ConnectorInstanceId
-from modsim.core.scene import ConnectionBudget, SceneSpec, WorldSettings
-from modsim.core.snapshot import ConstraintWrench
-from modsim.core.transforms import Transform, vec_norm, vec_sub
-from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
-from modsim.robot_packs.schema import SurfaceRealization
-from modsim.runtime.session import RuntimeSession
-from modsim.runtime.surface_slide import SurfaceSlideCommand, SurfaceSlideError
-from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
-from modsim_backend_mujoco.scene import MIN_BALL_POOL, body_name
+from modsim_robotics.core.events import DockCommitted, DockFailed
+from modsim_robotics.core.ids import ConnectorInstanceId
+from modsim_robotics.core.scene import ConnectionBudget, SceneSpec, WorldSettings
+from modsim_robotics.core.snapshot import ConstraintWrench
+from modsim_robotics.core.transforms import Transform, vec_norm, vec_sub
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPackLoader
+from modsim_robotics.robot_packs.schema import SurfaceRealization
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics.runtime.surface_slide import SurfaceSlideCommand, SurfaceSlideError
+from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
+from modsim_robotics_backend_mujoco.scene import MIN_BALL_POOL, body_name
 from surface_assets import wheeled_surface_pack
 from surface_fixtures import NODE, strut_id, strut_pose, surface_scene
 
@@ -261,7 +261,7 @@ def test_a_ball_reports_the_wrench_the_solver_applies(
 
 
 def test_a_ball_retarget_is_refused_with_a_reason(tmp_path: Path, example_pack_dir: Path) -> None:
-    from modsim.backends.base import ConnectionRetarget
+    from modsim_robotics.backends.base import ConnectionRetarget
 
     session, adapter = _session(_loaded(tmp_path, example_pack_dir), _scene(DOWN))
     try:

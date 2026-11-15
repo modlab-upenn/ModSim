@@ -51,16 +51,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from modsim.connectors.docking import DockingManager
-from modsim.core.events import Event
-from modsim.core.ids import JointInstanceId, ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec
-from modsim.core.transforms import Transform
-from modsim.planning.mblocks import LatticeBlock, LatticeState
-from modsim.robot_packs import RobotPackLoader
-from modsim.runtime.mblocks_lattice import block_pose, larger_state, line_goal
-from modsim.runtime.mblocks_online_planning import OnlineLatticeScenario
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.connectors.docking import DockingManager
+from modsim_robotics.core.events import Event
+from modsim_robotics.core.ids import JointInstanceId, ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec
+from modsim_robotics.core.transforms import Transform
+from modsim_robotics.planning.mblocks import LatticeBlock, LatticeState
+from modsim_robotics.robot_packs import RobotPackLoader
+from modsim_robotics.runtime.mblocks_lattice import block_pose, larger_state, line_goal
+from modsim_robotics.runtime.mblocks_online_planning import OnlineLatticeScenario
+from modsim_robotics.runtime.session import RuntimeSession
 
 PACK = Path(__file__).parents[1] / "robot_packs/mblocks_3d"
 PITCH_M = 0.05
@@ -469,7 +469,7 @@ def run(
 def _open_viewer(adapter: Any) -> contextlib.AbstractContextManager[Any]:
     # Reuse the backend's managed passive viewer: it joins the render thread on
     # exit and explains the mjpython requirement on macOS.
-    from modsim_backend_mujoco.viewer import (
+    from modsim_robotics_backend_mujoco.viewer import (
         _managed_passive_viewer,  # pyright: ignore[reportPrivateUsage]
     )
 

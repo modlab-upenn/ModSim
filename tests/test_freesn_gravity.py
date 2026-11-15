@@ -30,11 +30,11 @@ import pytest
 
 mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
 
-from modsim.core.entities import JointCommand
-from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
-from modsim.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
-from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
-from modsim.core.transforms import (
+from modsim_robotics.core.entities import JointCommand
+from modsim_robotics.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
+from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec, WorldSettings
+from modsim_robotics.core.transforms import (
     Transform,
     angle_between,
     vec_dot,
@@ -42,10 +42,10 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.robot_packs import RobotPackLoader
-from modsim.robot_packs.schema import ControlMode, SurfaceRealization
-from modsim.runtime.session import RuntimeSession
-from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
+from modsim_robotics.robot_packs import RobotPackLoader
+from modsim_robotics.robot_packs.schema import ControlMode, SurfaceRealization
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
 
 pytestmark = pytest.mark.mujoco
 

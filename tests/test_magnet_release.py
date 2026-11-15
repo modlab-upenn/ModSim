@@ -17,20 +17,20 @@ from typing import Any
 
 import pytest
 
-from modsim.backends.mock import MockBackendAdapter
-from modsim.core.events import ConnectorOverloaded, DockCommitted, UndockCommitted
-from modsim.core.ids import ConnectionId, ConnectorInstanceId, connection_id
-from modsim.core.snapshot import BackendStateSnapshot, JointState
-from modsim.robot_packs import (
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.events import ConnectorOverloaded, DockCommitted, UndockCommitted
+from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, connection_id
+from modsim_robotics.core.snapshot import BackendStateSnapshot, JointState
+from modsim_robotics.robot_packs import (
     LoadedRobotPack,
     RobotPackLoader,
     RobotPackValidator,
     RobotPackWriter,
     ValidationProfile,
 )
-from modsim.robot_packs.schema import RobotPack
-from modsim.runtime.inspection import format_event_detail
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.robot_packs.schema import RobotPack
+from modsim_robotics.runtime.inspection import format_event_detail
+from modsim_robotics.runtime.session import RuntimeSession
 from surface_fixtures import strut_id, strut_pose, surface_pack, surface_scene
 
 RELEASE_HEIGHT_M = 0.003

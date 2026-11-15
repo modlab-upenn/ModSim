@@ -23,8 +23,8 @@ pytest.importorskip("pyvistaqt")
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, Signal
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QTreeWidgetItem, QWidget
 
-from modsim.robot_packs import LoadedRobotPack, RobotPack, RobotPackLoader, RobotPackWriter
-from modsim_studio import StudioProject, main_window
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPack, RobotPackLoader, RobotPackWriter
+from modsim_robotics_studio import StudioProject, main_window
 from surface_fixtures import surface_pack
 
 SURFACE_TYPES = ("shell", "magnet")

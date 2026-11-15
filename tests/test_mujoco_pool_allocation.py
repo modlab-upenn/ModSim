@@ -10,17 +10,17 @@ import pytest
 mujoco = pytest.importorskip("mujoco")
 np = pytest.importorskip("numpy")
 
-from modsim.core.ids import ConstraintHandle, ModuleInstanceId  # noqa: E402
-from modsim.core.scene import ModulePlacement, SceneSpec  # noqa: E402
-from modsim.core.transforms import Transform  # noqa: E402
-from modsim.robot_packs import RobotPackLoader  # noqa: E402
-from modsim.runtime.session import RuntimeSession  # noqa: E402
-from modsim_backend_mujoco.adapter import (  # noqa: E402
+from modsim_robotics.core.ids import ConstraintHandle, ModuleInstanceId  # noqa: E402
+from modsim_robotics.core.scene import ModulePlacement, SceneSpec  # noqa: E402
+from modsim_robotics.core.transforms import Transform  # noqa: E402
+from modsim_robotics.robot_packs import RobotPackLoader  # noqa: E402
+from modsim_robotics.runtime.session import RuntimeSession  # noqa: E402
+from modsim_robotics_backend_mujoco.adapter import (  # noqa: E402
     _insert_exclusion,  # pyright: ignore[reportPrivateUsage]
     _remove_exclusion,  # pyright: ignore[reportPrivateUsage]
 )
-from modsim_backend_mujoco.hinges import HingePool  # noqa: E402
-from modsim_backend_mujoco.welds import ContactExclusionPool, WeldPool  # noqa: E402
+from modsim_robotics_backend_mujoco.hinges import HingePool  # noqa: E402
+from modsim_robotics_backend_mujoco.welds import ContactExclusionPool, WeldPool  # noqa: E402
 
 PACK = Path(__file__).parents[1] / "examples/robot_packs/generic_cube"
 

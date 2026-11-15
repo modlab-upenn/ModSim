@@ -20,14 +20,14 @@ mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not i
 
 import numpy as np
 
-from modsim.core.events import DockCommitted
-from modsim.core.ids import ConnectorInstanceId, ConstraintHandle, ModuleInstanceId
-from modsim.core.scene import SceneSpec, WorldSettings
-from modsim.core.snapshot import ConstraintWrench
-from modsim.core.transforms import Transform, quat_conjugate, quat_from_axis_angle
-from modsim.robot_packs import LoadedRobotPack, RobotPack, RobotPackLoader
-from modsim.runtime.session import RuntimeSession
-from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
+from modsim_robotics.core.events import DockCommitted
+from modsim_robotics.core.ids import ConnectorInstanceId, ConstraintHandle, ModuleInstanceId
+from modsim_robotics.core.scene import SceneSpec, WorldSettings
+from modsim_robotics.core.snapshot import ConstraintWrench
+from modsim_robotics.core.transforms import Transform, quat_conjugate, quat_from_axis_angle
+from modsim_robotics.robot_packs import LoadedRobotPack, RobotPack, RobotPackLoader
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
 
 pytestmark = pytest.mark.mujoco
 

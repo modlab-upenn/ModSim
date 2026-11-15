@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from modsim.core.ids import ConnectorInstanceId, connection_id
-from modsim.core.transforms import (
+from modsim_robotics.core.ids import ConnectorInstanceId, connection_id
+from modsim_robotics.core.transforms import (
     Transform,
     Vec3,
     angle_between,
@@ -21,17 +21,17 @@ from modsim.core.transforms import (
     vec_normalize,
     vec_sub,
 )
-from modsim.model_views import (
+from modsim_robotics.model_views import (
     ModelViewBuildError,
     ModelViewContext,
     ModelViewFactory,
     SphericalAttachmentBuilder,
     SphericalAttachmentView,
 )
-from modsim.model_views.spherical import icosphere
-from modsim.robot_packs.schema import ModelViewSpec, RobotPack
-from modsim.runtime.session import RuntimeSession
-from modsim.runtime.surface_slide import SurfaceSlideCommand
+from modsim_robotics.model_views.spherical import icosphere
+from modsim_robotics.robot_packs.schema import ModelViewSpec, RobotPack
+from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics.runtime.surface_slide import SurfaceSlideCommand
 from surface_fixtures import CAPACITY, strut_pose, surface_pack, surface_scene
 
 SHELL = ConnectorInstanceId("node_0/shell")
@@ -230,7 +230,7 @@ def test_an_empty_surface_is_listed_with_no_attachments(pack: RobotPack) -> None
 
 
 def test_a_point_only_pack_has_no_surfaces(example_pack: RobotPack) -> None:
-    from modsim.core.scene import SceneSpec
+    from modsim_robotics.core.scene import SceneSpec
 
     session = RuntimeSession.create(
         example_pack, SceneSpec.grid("generic_cube", 2, spacing_m=0.1), "mock"

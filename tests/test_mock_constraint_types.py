@@ -11,18 +11,18 @@ from typing import Any
 
 import pytest
 
-from modsim.backends.base import ConnectionRequest
-from modsim.backends.mock import MockBackendAdapter
-from modsim.core.events import DockFailed, DockFailureReason
-from modsim.core.ids import ConnectionId, ConnectorInstanceId, ModuleInstanceId
-from modsim.core.scene import SceneSpec
-from modsim.core.transforms import Transform
-from modsim.robot_packs.schema import (
+from modsim_robotics.backends.base import ConnectionRequest
+from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.events import DockFailed, DockFailureReason
+from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, ModuleInstanceId
+from modsim_robotics.core.scene import SceneSpec
+from modsim_robotics.core.transforms import Transform
+from modsim_robotics.robot_packs.schema import (
     PhysicalConnectionSpec,
     PhysicalConstraintType,
     RobotPack,
 )
-from modsim.runtime.session import RuntimeSession
+from modsim_robotics.runtime.session import RuntimeSession
 
 CONNECTOR_TYPE = "fixed_face"
 MODULE_TYPE = "generic_cube"
