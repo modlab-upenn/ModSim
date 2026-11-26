@@ -148,9 +148,10 @@ Xacro or fetch remote assets, and leaves texture-image handling deferred.
 The Builder exposes **File**, **Validate**, and **View** menus. Studio's
 **Runtime** workspace adds backend, demonstration, module, and model-view
 selection, execution settings, **Validate runtime**, and **Start simulation**.
-The standalone CLI dispatches to a separate Inspector window in its current
-interpreter; the child described below is specifically the native MuJoCo
-viewer host, rather than a required second Studio application.
+The standalone CLI dispatches to an Inspector window in its current
+interpreter. Simulator children host the native runtime; they do not start a
+second Studio application. MuJoCo uses a child for its native viewer. Isaac
+always uses its selected external Python environment, including without a 3D window.
 
 ## Document-to-runtime handoff
 
@@ -209,8 +210,10 @@ it does not compile URDF/MJCF, create an engine, or predict scenario success.
 
 The setup form assembles a session-local `RuntimeInspectorConfig` request, not a
 new document in the Robot Pack. Changing engines preserves the user's timing,
-connector choices, and scenario tuning; it only updates the native-viewer
-control. Selecting another demonstration or explicitly resetting its settings
+connector choices, and scenario tuning; it updates the native-viewer control
+and shows **Isaac Sim Python** for that backend. This executable is selected
+with **Browse**, with `MODSIM_ISAACSIM_PYTHON` supplying the initial default.
+It remains a session-local setting outside the pack. Selecting another demonstration or explicitly resetting its settings
 reapplies the preset defaults. The recipe action crosses the normal
 `StudioProject` edit boundary, whereas launch-form edits only invalidate the
 runtime readiness report. A successful check is never reused as permission to
@@ -240,15 +243,17 @@ The shared window reports execution-started, execution-finished, and failure
 signals to its parent. Completion is signalled after the execution controller
 has shut down, including on a failed run. Embedded errors stay inline; the
 standalone window also displays its existing error dialog. Both paths choose
-the execution controller from `RuntimeInspectorConfig.viewer_enabled`:
+the execution controller from the backend and native-viewer choice:
 
 ```mermaid
 flowchart TD
-  A[RuntimeInspectorWindow] --> B{Native viewer enabled?}
-  B -->|No| C[Thread controller and QThread worker]
-  B -->|Yes, MuJoCo| D[Process controller and viewer host]
+  A[RuntimeInspectorWindow] --> B{Backend and native viewer}
+  B -->|Mock or MuJoCo without viewer| C[Thread controller and QThread worker]
+  B -->|MuJoCo with viewer| D[Process controller and MuJoCo host]
+  B -->|Isaac with or without viewer| I[Process controller and external Isaac host]
   C --> E[One RuntimeInspectorRunner]
   D --> E
+  I --> E
   E --> F[Session, scenario, view factory and event cursor]
   F --> G[Immutable RuntimeInspectorFrame]
   G --> H[Presenter and retained GUI widgets]
@@ -263,8 +268,8 @@ normal workspace tabs take over without an additional minimum display time;
 no new loading state enters `WorldState` or
 the runtime protocol.
 
-These are alternative ownership paths. Semantic-only inspection, including
-`--no-viewer`, uses `RuntimeInspectorThreadController` and
+These are alternative ownership paths. Mock and MuJoCo without its native
+viewer use `RuntimeInspectorThreadController` and
 `RuntimeInspectorWorker`. The worker exclusively constructs and steps the
 Qt-free `RuntimeInspectorRunner` in a `QThread`. The GUI receives frozen frame
 values through queued signals. It never traverses the worker's live
@@ -278,6 +283,16 @@ viewer renders those same model/data objects. The Qt parent owns the semantic
 window and receives copies of state. On macOS the launcher selects `mjpython`
 beside the active interpreter so the viewer can own the appropriate native
 main-thread loop; other platforms use the active Python interpreter.
+
+With Isaac selected, the same process controller launches
+`modsim_robotics_backend_isaacsim.runtime_inspector_process` using **Isaac Sim
+Python**. Temporary source staging exposes core and the Isaac backend to that
+interpreter without copying Studio's dependencies. The child owns
+`IsaacSimApplication` on its main thread, constructs its configured adapter,
+and injects it through `RuntimeInspectorRunner.create(backend_adapter=...)`.
+The runner owns the scenario, session, view factory, event cursor, and adapter
+cleanup. Disabling **Native 3D viewer** changes Isaac's rendering mode while
+preserving this process boundary.
 
 ## Unit ownership across the desktop
 
@@ -318,13 +333,13 @@ version; this reader migration is not general mixed-version runtime support.
 sequenceDiagram
   participant UI as Inspector window
   participant C as Process controller
-  participant H as MuJoCo host
+  participant H as Selected simulator host
   participant R as RuntimeInspectorRunner
   participant P as Presenter
   UI->>C: start()
   C->>H: Launch interpreter and initialize(config)
   H-->>C: hello, status
-  H->>R: create(config)
+  H->>R: create(config), injecting Isaac adapter when selected
   loop Until terminal result, budget, or stop
     H->>R: step(), then frame() when due
     R-->>H: Immutable frame with event delta
@@ -340,14 +355,17 @@ sequenceDiagram
 ```
 
 Pause is acknowledged by the execution owner at a step boundary. The window
-shows a pending state until confirmation arrives. In the viewer path, Space
-and the Inspector update the same pause request. Playback speed changes
+shows a pending state until confirmation arrives. In the MuJoCo viewer path,
+Space and the Inspector update the same pause request. Isaac uses the
+Inspector's controls while its Kit timeline remains stopped. Playback speed changes
 wall-clock pacing through `runtime/pacing.py`; it does not change the physics
 timestep, actuator limits, or event timestamps.
 
 Interactive hosts stop advancing when the scenario reports `complete` or
 `failed`, or its simulation-time budget ends. The last frame remains available.
-The native viewer can hold its final state until closed. The lower-level
+The native viewer can hold its final state until closed or stopped. An Isaac
+run without a native viewer closes its child after completion while the
+Inspector retains the final frames and events. The lower-level
 runner's `step()` remains callable for explicit physical hold experiments, so
 terminal stopping is a host policy rather than a hidden restriction in the
 session API.
@@ -377,6 +395,14 @@ terminate/kill escalation if the child will not exit. Protocol errors, child
 crashes, setup failures, presentation failures, and cleanup failures produce
 explicit error state and logs. Completion, manual stop, failure, and exhausted
 time remain distinct outcomes.
+
+Isaac redirects native stdout and Python diagnostics to stderr before Kit
+startup, preserving stdout for strict protocol-4 records. It sends
+`RuntimeFinished` after runner/backend cleanup and before native application
+closure. The parent closes its input channel on that terminal record so the
+control reader can exit. Since native fast shutdown can exit zero after an
+error, the terminal protocol reason and `RuntimeError` carry the outcome;
+process exit alone does not establish successful execution.
 
 To extend Studio, put a new document operation in `StudioProject` before wiring
 an editor, or add a new view renderer around immutable results. Put new

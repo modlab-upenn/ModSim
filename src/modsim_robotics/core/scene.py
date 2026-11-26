@@ -81,7 +81,11 @@ class WorldSettings:
 
     @property
     def requests_gravity(self) -> bool:
-        """Return whether a non-zero gravity vector was explicitly requested."""
+        """Return whether a non-zero gravity vector was explicitly requested.
+
+        Returns:
+            True when the explicit world acceleration has a nonzero component.
+        """
         return self.gravity_m_s2 is not None and any(self.gravity_m_s2)
 
 
@@ -109,7 +113,14 @@ class ConnectionBudget:
                 raise SceneError(f"connection budget '{name}' must be a non-negative integer")
 
     def limit(self, constraint: PhysicalConstraintType) -> int | None:
-        """Return the bound for one constraint type, or ``None`` if unstated."""
+        """Return the reserved connection budget for a constraint kind.
+
+        Args:
+            constraint: Physical connection kind to look up.
+
+        Returns:
+            Maximum simultaneous connections, or None for a backend-derived bound.
+        """
         value: int | None = getattr(self, PhysicalConstraintType(constraint).value)
         return value
 
@@ -123,11 +134,25 @@ class SceneSpec:
     connection_budget: ConnectionBudget = field(default_factory=ConnectionBudget)
 
     def with_world(self, world: WorldSettings) -> SceneSpec:
-        """Return this scene with different world settings."""
+        """Return this scene with different world settings.
+
+        Args:
+            world: Physical settings used by the backend on scene load.
+
+        Returns:
+            A new scene preserving placements and connection budgets.
+        """
         return replace(self, world=world)
 
     def with_connection_budget(self, budget: ConnectionBudget) -> SceneSpec:
-        """Return this scene with a different connection budget."""
+        """Return this scene with a different connection budget.
+
+        Args:
+            budget: Reserved runtime connection counts by physical kind.
+
+        Returns:
+            A new scene preserving placements and world settings.
+        """
         return replace(self, connection_budget=budget)
 
     @classmethod

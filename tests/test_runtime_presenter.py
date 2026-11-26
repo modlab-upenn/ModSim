@@ -319,6 +319,59 @@ def test_frame_burst_keeps_all_events_and_projects_latest_state_once() -> None:
         presenter.apply_frames(())
 
 
+def test_unchanged_history_is_shared_across_pose_selection_and_duplicate_frames() -> None:
+    presenter = RuntimeInspectorPresenter()
+    rows = tuple(
+        RuntimeEventRow(sequence=index, time_s=index * 0.01, kind="DockCommitted")
+        for index in range(100)
+    )
+    initial = presenter.apply_frame(frame(view(sample=1), events=rows, stop=len(rows)))
+    pose = presenter.apply_frame(frame(view(sample=2), start=len(rows), stop=len(rows)))
+    selected = presenter.select("node", "alpha")
+    duplicate = presenter.apply_frame(frame(view(sample=3), events=rows, stop=len(rows)))
+
+    assert initial.events == rows
+    assert pose.events is initial.events
+    assert selected.events is initial.events
+    assert duplicate.events is initial.events
+
+    last = RuntimeEventRow(sequence=len(rows), time_s=1.0, kind="UndockCommitted")
+    appended = presenter.apply_frame(
+        frame(view(sample=4), events=(last,), start=len(rows), stop=len(rows) + 1)
+    )
+    assert appended.events == (*rows, last)
+    assert initial.events == rows
+
+
+def test_late_historical_deltas_are_sorted_and_conflicts_still_fail() -> None:
+    presenter = RuntimeInspectorPresenter()
+    rows = tuple(
+        RuntimeEventRow(sequence=index, time_s=index * 0.01, kind="DockCommitted")
+        for index in range(6)
+    )
+    initial = presenter.apply_frame(frame(view(sample=2), events=rows[3:5], start=3, stop=5))
+    historical = presenter.apply_frame(frame(view(sample=1), events=rows[:3], stop=3))
+    assert initial.events == rows[3:5]
+    assert historical.events == rows[:5]
+    assert "sample=2" in historical.source_text
+
+    appended = presenter.apply_frame(frame(view(sample=3), events=rows[5:], start=5, stop=6))
+    assert appended.events == rows
+    conflicting = rows[1].model_copy(update={"kind": "ConflictingEvent"})
+    with pytest.raises(RuntimeEventSequenceError, match="sequence 1 has conflicting"):
+        presenter.apply_frame(frame(view(sample=4), events=(conflicting,), start=1, stop=2))
+
+
+def test_gap_in_unvalidated_delta_reports_first_missing_sequence() -> None:
+    presenter = RuntimeInspectorPresenter()
+    presenter.apply_frame(frame(view()))
+    # model_copy intentionally bypasses the transport DTO validator so the
+    # presenter's independent event-gap check is exercised.
+    malformed = frame(view(sample=1)).model_copy(update={"next_event_sequence": 2})
+    with pytest.raises(RuntimeEventSequenceError, match="missing sequence 0"):
+        presenter.apply_frame(malformed)
+
+
 def test_label_visibility_persists_across_topology_frames() -> None:
     presenter = RuntimeInspectorPresenter()
     initial = presenter.apply_frame(frame(view()))

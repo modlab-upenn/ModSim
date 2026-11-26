@@ -12,8 +12,10 @@ import ast
 import hashlib
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 ROOT = Path(__file__).resolve().parents[2]
 SCOPE = ROOT / "website" / "api" / "scope.py"
@@ -37,6 +39,23 @@ class Symbol:
     missing: tuple[str, ...]
 
 
+def _module_paths(value: object, registry: str) -> tuple[str, ...]:
+    """Validate one literal collection of package-relative source paths."""
+    if not isinstance(value, set | list | tuple) or not value:
+        raise ValueError(f"{registry} must be a nonempty literal collection")
+    paths: list[str] = []
+    for item in cast(Collection[object], value):
+        if (
+            not isinstance(item, str)
+            or not item.endswith(".py")
+            or Path(item).is_absolute()
+            or ".." in Path(item).parts
+        ):
+            raise ValueError(f"{registry} must contain relative Python source paths")
+        paths.append(item)
+    return tuple(sorted(paths))
+
+
 def read_scope(path: Path) -> tuple[str, ...]:
     """Read the literal API_MODULES registry without executing configuration."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -44,19 +63,28 @@ def read_scope(path: Path) -> tuple[str, ...]:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "API_MODULES" for target in node.targets
         ):
-            modules = ast.literal_eval(node.value)
-            if not isinstance(modules, set | list | tuple) or not modules:
-                raise ValueError("API_MODULES must be a nonempty literal collection")
-            if not all(
-                isinstance(item, str)
-                and item.endswith(".py")
-                and not Path(item).is_absolute()
-                and ".." not in Path(item).parts
-                for item in modules
-            ):
-                raise ValueError("API_MODULES must contain relative Python source paths")
-            return tuple(sorted(modules))
+            return _module_paths(ast.literal_eval(node.value), "API_MODULES")
     raise ValueError("scope registry has no literal API_MODULES assignment")
+
+
+def read_package_scopes(path: Path) -> dict[str, tuple[str, ...]]:
+    """Read core and optional-package publication scopes without executing code."""
+    scopes = {"modsim_robotics": read_scope(path)}
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or not any(
+            isinstance(target, ast.Name) and target.id == "EXTRA_API_MODULES"
+            for target in node.targets
+        ):
+            continue
+        packages: object = ast.literal_eval(node.value)
+        if not isinstance(packages, dict):
+            raise ValueError("EXTRA_API_MODULES must be a literal package-to-paths mapping")
+        for package, modules in cast(dict[object, object], packages).items():
+            if not isinstance(package, str) or not package.isidentifier() or package in scopes:
+                raise ValueError("EXTRA_API_MODULES must use distinct Python package names")
+            scopes[package] = _module_paths(modules, "EXTRA_API_MODULES")
+    return scopes
 
 
 def _descriptions(lines: list[str]) -> dict[str, str]:
@@ -262,13 +290,16 @@ def inspect_module(source: str, module: str, path: str = "<source>") -> list[Sym
 
 def collect_symbols(source: Path = SOURCE, scope: Path = SCOPE) -> list[Symbol]:
     """Inspect exactly the module files registered for publication."""
-    symbols = []
-    for relative in read_scope(scope):
-        path = source / relative
-        module = "modsim_robotics." + relative.removesuffix(".py").replace("/", ".")
-        if module.endswith(".__init__"):
-            module = module.removesuffix(".__init__")
-        symbols.extend(inspect_module(path.read_text(encoding="utf-8"), module, relative))
+    symbols: list[Symbol] = []
+    for package, modules in read_package_scopes(scope).items():
+        package_source = source if package == "modsim_robotics" else source.parent / package
+        for relative in modules:
+            path = package_source / relative
+            module = package + "." + relative.removesuffix(".py").replace("/", ".")
+            if module.endswith(".__init__"):
+                module = module.removesuffix(".__init__")
+            display_path = relative if package == "modsim_robotics" else f"{package}/{relative}"
+            symbols.extend(inspect_module(path.read_text(encoding="utf-8"), module, display_path))
     return symbols
 
 

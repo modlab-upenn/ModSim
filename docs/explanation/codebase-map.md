@@ -5,8 +5,9 @@ sidebar_label: Source map
 
 Use this map to locate a responsibility after reading the
 [architecture overview](index.md). It inventories **every Python file under
-`src/` in this documentation revision**: 127 files across the core package
-(85), MuJoCo adapter (7), and Studio (35), grouped by their owning subsystem. The
+`src/` in this documentation revision**: 136 files across the core package
+(85), MuJoCo adapter (7), Isaac Sim implementation (9), and Studio (35), grouped by
+their owning subsystem. The
 architecture chapters explain how those files cooperate; the
 [API reference](../reference/python-api.mdx) describes individual public objects
 in the currently published API slice.
@@ -24,6 +25,9 @@ in the currently published API slice.
 | Where does the simulation loop live? | `RuntimeSession.create` and `step`, then the selected scenario's `step`. |
 | Why was a connector pair accepted or refused? | `DockingManager.run`, compatibility, acceptance, and guards. |
 | Where is a connection actually created in MuJoCo? | `MuJoCoBackendAdapter.create_physical_connection` and the weld/hinge pools. |
+| How is Generic Cube loaded through Isaac Sim? | The isolated `_host.py`, `RuntimeSession.create`, then `IsaacSimBackendAdapter.load` and `snapshot`. |
+| Where is the bounded Isaac docking cycle? | `_docking_demo.run_docking_demo`, core `RuntimeSession.process_docking`, then the adapter's confirmed fixed-joint bridge. |
+| How does Studio run the same Driver-to-Snake route with Isaac Sim? | `RuntimeWorkspace`, `RuntimeInspectorProcessController`, Isaac's `runtime_inspector_process.py`, and `RuntimeInspectorRunner.create(backend_adapter=...)`. |
 | Who owns simulation when the Inspector is open? | `RuntimeInspectorRunner`, then the worker or process controller. |
 | Why is the displayed graph stale or different from a target? | `ModelViewFactory`, source revisions, Inspector frame construction, and the presenter. |
 | Where is a route or pivot generated? | `planning/`, then the physical or kinematic executor selected by the runner. |
@@ -252,6 +256,34 @@ The optional adapter owns compiled mechanics, native handles, actuators, constra
 | `viewer.py` | Real-time visualisation of a running session. | `run_with_viewer` |
 | `welds.py` | Runtime weld management over a pre-allocated equality-constraint pool. | `WeldPoolExhaustedError`<br/>`ContactExclusionPoolExhaustedError`<br/>`WeldSlot` |
 
+## Isaac Sim implementation
+
+`src/modsim_robotics_backend_isaacsim/`
+
+The isolated host starts the engine and loads the Generic Cube or SMORES-EP Robot Pack
+through a ModSim session. The adapter imports the mechanical asset, maps link
+handles, advances fixed-step PhysX simulation, and reports measured state.
+Measured fixed joints bridge native physics and core docking; passive URDF
+articulations retain their links and joints. Studio's registered backend picker
+selects the dedicated Isaac interpreter and live protocol host. That host owns
+the application and injects an adapter into the runner, which owns the session.
+The existing seven-module scripted Driver-to-Snake route runs through this
+path. The two online SMORES demos use bounded wheel efforts and an explicit
+temporary contact profile; authored physical SMORES presets remain MuJoCo-only. See the
+[implementation and review sequence](../contribute/isaacsim-backend.md).
+
+| File | Responsibility | Useful entry points |
+| --- | --- | --- |
+| `__init__.py` | Public exports without simulator or desktop imports. | Package exports |
+| `adapter.py` | URDF articulations, stable USD handles, fixed-step PhysX, effort channels, measured snapshots, setup controls, and confirmed fixed docking joints. | `IsaacSimBackendAdapter` |
+| `application.py` | Pinned engine startup, main-thread ownership, one lifetime, cleanup. | `IsaacSimApplication` |
+| `process.py` | Explicit interpreter selection, isolated core/backend imports, child timeout, and validated loading/physics report. | `check_isaacsim_process`<br/>`IsaacSimProcessResult` |
+| `_host.py` | Child entry point owning the native application and optional ModSim physics session. | Private host launcher |
+| `_docking_demo.py` | Initial-only staging, passive approach, core docking/hold/release, and force-driven separation for two modules. | Private `run_docking_demo` function |
+| `_smores_contact.py` | Temporary tire/skid geometry, filtered faces, low lateral friction, measured-load-bounded longitudinal slip forces, and passive drivetrain parameters for online SMORES. | Private `configure_smores_contacts` and `apply_smores_traction` functions |
+| `runtime_inspector_process.py` | Live main-thread Isaac application and injected runtime runner; protocol-4 frames, pause/resume, stop, native-viewer lifetime, and diagnostic redirection. | `run_runtime_inspector_process`<br/>`main` |
+| `__main__.py` | Developer command for bounded application-lifecycle, loading, physics, and docking checks. | Module launcher |
+
 ## Studio applications
 
 `src/modsim_robotics_studio/`
@@ -297,10 +329,10 @@ still belongs to its worker or process controller, independently of loading UI.
 | `runtime_planning.py` | Planar workspace, intent overlays, and execution history from immutable frames. | `ActionHistory`<br/>`PlanningWorkspace` |
 | `runtime_presenter.py` | Qt-free presentation state for the Studio Runtime Inspector. | `RuntimePresentationError`<br/>`RuntimeEventSequenceError`<br/>`GraphSelection` |
 | `runtime_quantity.py` | Unit-aware runtime controls with canonical values and display-only physical plot axes. | `UnitSpinBox`<br/>`QuantityAxis` |
-| `runtime_process.py` | Execution controllers shared by standalone and embedded Runtime Inspectors. | `RuntimeViewerLaunchError`<br/>`RuntimeInspectorThreadController`<br/>`RuntimeInspectorProcessController` |
+| `runtime_process.py` | Shared Inspector execution controllers: worker threads, MuJoCo viewer children, and isolated Isaac children with or without a native viewer. | `RuntimeViewerLaunchError`<br/>`RuntimeInspectorThreadController`<br/>`RuntimeInspectorProcessController` |
 | `runtime_window.py` | Reusable standalone or embedded Inspector, retained results, and playback/lifecycle signals. | `RuntimeInspectorWindow` |
 | `runtime_worker.py` | Background execution for the Studio Runtime Inspector. | `RuntimeInspectorWorker` |
-| `runtime_workspace.py` | Runtime launch form, readiness display, saved-pack handoff, and one embedded Inspector's lifetime. | `RuntimeWorkspace` |
+| `runtime_workspace.py` | Runtime launch form, session-local Isaac interpreter choice, readiness display, saved-pack handoff, and one embedded Inspector's lifetime. | `RuntimeWorkspace` |
 | `session_logging.py` | Per-launch file logging for ModSim Studio. | `resolve_session_log_path`<br/>`configure_session_logging`<br/>`shutdown_session_logging` |
 | `user_errors.py` | Readable user and diagnostic formatting for Studio input failures. | `IdentifierInputError` |
 | `unit_preferences.py` | Application-owned display choices and change notification, scoped to the selected ModSim home. | `UnitManager`<br/>`units_manager` |

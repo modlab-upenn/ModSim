@@ -37,10 +37,15 @@ PACK = Path(__file__).resolve().parents[1] / "examples/robot_packs/smores_ep"
 
 @pytest.mark.mujoco
 @pytest.mark.parametrize(
-    ("parallel", "refuse_first"), ((False, False), (True, False), (False, True))
+    ("parallel", "refuse_first", "max_simulation_time_s"),
+    ((False, False, 120.0), (True, False, 60.0), (False, True, 120.0)),
+    ids=("False-False", "True-False", "False-True"),
 )
 def test_online_routes_commit_real_docks_without_root_control(
-    monkeypatch: pytest.MonkeyPatch, parallel: bool, refuse_first: bool
+    monkeypatch: pytest.MonkeyPatch,
+    parallel: bool,
+    refuse_first: bool,
+    max_simulation_time_s: float,
 ) -> None:
     loaded = RobotPackLoader().load(PACK)
     placements = [("module_a", 0.0, 0.0, 0.0)]
@@ -94,7 +99,10 @@ def test_online_routes_commit_real_docks_without_root_control(
         for method in ("set_module_pose", "set_module_twist", "apply_module_wrench"):
             monkeypatch.setattr(type(session.adapter), method, forbidden)
         peak_active = 0
-        for _ in range(30000):
+        # Wheel-aligned friction can require the existing 25 s alignment-stall
+        # recovery and 5 s backoff, followed by another bounded retry if capture
+        # is refused. This stays inside the unchanged 180 s action deadline.
+        for _ in range(math.ceil(max_simulation_time_s / config.dt_s)):
             before = session.world.time_s
             scenario.step()
             assert session.world.time_s - before == pytest.approx(0.002)

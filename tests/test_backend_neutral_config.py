@@ -160,6 +160,20 @@ def test_declared_mujoco_capabilities_match_the_adapter() -> None:
     assert backend_capabilities("mujoco") == adapter.capabilities()
 
 
+def test_declared_mock_capabilities_do_not_construct_an_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modsim_robotics.backends.mock import MockBackendAdapter
+
+    expected = MockBackendAdapter().capabilities()
+
+    def refuse_constructor(self: MockBackendAdapter) -> None:
+        raise AssertionError("capability discovery must not construct the mock adapter")
+
+    monkeypatch.setattr(MockBackendAdapter, "__init__", refuse_constructor)
+    assert backend_capabilities("mock") == expected
+
+
 def test_unknown_backend_capabilities_raise_a_backend_error() -> None:
     with pytest.raises(BackendError):
         backend_capabilities("not_a_backend")

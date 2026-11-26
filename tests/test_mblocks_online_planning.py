@@ -8,16 +8,24 @@ import re
 from collections.abc import Iterator
 from dataclasses import fields, replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from modsim_robotics.backends.base import BackendCapabilities, BackendError
-from modsim_robotics.core.transforms import Transform
+from modsim_robotics.core.entities import JointCommand
+from modsim_robotics.core.ids import JointInstanceId, ModuleInstanceId
+from modsim_robotics.core.transforms import Transform, quat_from_axis_angle, quat_multiply
 from modsim_robotics.model_views import CubicLatticeView
 from modsim_robotics.planning.mblocks import LatticePivot, LatticeState, apply_pivot
 from modsim_robotics.robot_packs import RobotPackLoader
 from modsim_robotics.runtime import mblocks_online_planning
-from modsim_robotics.runtime.coordinated_pivot import CoordinatedPivotPlan
+from modsim_robotics.runtime.coordinated_pivot import (
+    CoordinatedMomentumPivotScenario,
+    CoordinatedMomentumTelemetry,
+    CoordinatedPivotPlan,
+)
 from modsim_robotics.runtime.demos import RuntimeDemo
 from modsim_robotics.runtime.inspection_protocol import (
     RuntimeFrame,
@@ -81,6 +89,162 @@ def test_canonical_create_targets_keep_exact_values(planning_session: RuntimeSes
     )
     assert scenario.quarter_speed_rad_s == 1200.125
     assert scenario.half_speed_rad_s == 1600.25
+
+
+@pytest.mark.parametrize(
+    ("yaw_deg", "tilt_deg", "position_error_m", "ready"),
+    [
+        (0.5, 0.0, 0.0, True),
+        (1.56, 0.0, 0.0, False),
+        (90.0, 0.0, 0.0, False),
+        (0.0, 6.0, 0.0, False),
+        (0.0, 0.0, 0.004, False),
+    ],
+)
+def test_capture_requires_settled_full_pose_lattice_and_the_existing_yaw_gate(
+    planning_session: RuntimeSession,
+    yaw_deg: float,
+    tilt_deg: float,
+    position_error_m: float,
+    ready: bool,
+) -> None:
+    scenario = OnlineLatticeScenario.create(planning_session)
+    scenario._active = scenario.plan.actions[0]
+    scenario._expected = scenario.plan.initial
+    moving = planning_session.world.modules[ModuleInstanceId(scenario._active.moving)]
+    pose = moving.pose
+    rotation = quat_multiply(
+        quat_from_axis_angle((0, 0, 1), math.radians(yaw_deg)),
+        quat_multiply(quat_from_axis_angle((1, 0, 0), math.radians(tilt_deg)), pose.rotation),
+    )
+    moving.pose = Transform(
+        translation=(
+            pose.translation[0] + position_error_m,
+            pose.translation[1],
+            pose.translation[2],
+        ),
+        rotation=rotation,
+    )
+    if ready:
+        assert abs(scenario._landing_yaw_error()) == pytest.approx(math.radians(yaw_deg))
+    assert scenario._capture_ready() is ready
+
+
+@pytest.mark.parametrize("yaw_deg", [0.0, 1.56])
+def test_goal_capture_waits_for_physical_settling(
+    planning_session: RuntimeSession, yaw_deg: float
+) -> None:
+    scenario = OnlineLatticeScenario.create(planning_session)
+    scenario._active = scenario.plan.actions[0]
+    scenario._expected = scenario.plan.initial
+    moving = planning_session.world.modules[ModuleInstanceId(scenario._active.moving)]
+    moving.pose = Transform(
+        translation=moving.pose.translation,
+        rotation=quat_multiply(
+            quat_from_axis_angle((0, 0, 1), math.radians(yaw_deg)), moving.pose.rotation
+        ),
+    )
+    moving.angular_velocity_rad_s = (0, 0, 0.3)
+    assert not scenario._capture_ready()
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_landing_feedback_discards_history_that_opposes_the_current_correction(
+    planning_session: RuntimeSession, monkeypatch: pytest.MonkeyPatch, sign: int
+) -> None:
+    scenario = OnlineLatticeScenario.create(planning_session)
+    scenario._active = scenario.plan.actions[0]
+    scenario._expected = scenario.plan.initial
+    scenario._landing_integral = -sign * 0.4
+    scenario._controller = cast(
+        CoordinatedMomentumPivotScenario,
+        SimpleNamespace(current_telemetry=SimpleNamespace(flywheel_speeds_rad_s=())),
+    )
+    batches: list[tuple[JointCommand, ...]] = []
+
+    def error(_scenario: OnlineLatticeScenario) -> float:
+        return sign * 0.01
+
+    def submit(_session: RuntimeSession, commands: object) -> None:
+        batches.append(cast(tuple[JointCommand, ...], commands))
+
+    monkeypatch.setattr(OnlineLatticeScenario, "_landing_yaw_error", error)
+    monkeypatch.setattr(RuntimeSession, "set_joint_commands", submit)
+    scenario._apply_landing_feedback()
+    assert sign * scenario._landing_integral > 0.0
+    assert sign * batches[-1][0].value < 0.0  # Motor reaction corrects cube yaw.
+    assert abs(batches[-1][0].value) <= 0.03
+
+
+@pytest.mark.parametrize("overspeed", [False, True])
+def test_landing_feedback_does_not_integrate_past_effort_or_speed_saturation(
+    planning_session: RuntimeSession, monkeypatch: pytest.MonkeyPatch, overspeed: bool
+) -> None:
+    scenario = OnlineLatticeScenario.create(planning_session)
+    scenario._active = scenario.plan.actions[0]
+    scenario._expected = scenario.plan.initial
+    scenario._landing_integral = 0.1
+    speed = PUBLISHED_FLYWHEEL_SPEED_CAP_RAD_S + 1.0 if overspeed else 0.0
+    scenario._controller = cast(
+        CoordinatedMomentumPivotScenario,
+        SimpleNamespace(
+            current_telemetry=CoordinatedMomentumTelemetry(
+                flywheel_speeds_rad_s=((JointInstanceId("block_3/flywheel_spin"), speed),),
+                pivot_angle_rad=0.0,
+                maximum_pivot_angle_rad=0.0,
+                brake_impulse_nms=0.0,
+                maximum_brake_effort_nm=0.0,
+                brake_started_at_s=0.0,
+                brake_ended_at_s=0.0,
+                capture_time_s=None,
+            )
+        ),
+    )
+
+    def error(_scenario: OnlineLatticeScenario) -> float:
+        return 1.0
+
+    def ignore_commands(_session: RuntimeSession, _commands: object = None) -> None:
+        return None
+
+    monkeypatch.setattr(OnlineLatticeScenario, "_landing_yaw_error", error)
+    monkeypatch.setattr(RuntimeSession, "set_joint_commands", ignore_commands)
+    monkeypatch.setattr(RuntimeSession, "clear_joint_commands", ignore_commands)
+    scenario._apply_landing_feedback()
+    assert scenario._landing_integral == 0.1
+    if overspeed:
+        assert scenario.status.phase is ReconfigurationPhase.FAILED
+        assert scenario._landing_effort_nm == 0.0
+    else:
+        assert scenario._landing_effort_nm == -0.03
+
+
+@pytest.mark.parametrize(("angle", "correction"), [(0.02, 0.0), (0.2, -0.2)])
+def test_landing_position_correction_uses_actual_hinge_and_stops_inside_goal_region(
+    planning_session: RuntimeSession, angle: float, correction: float
+) -> None:
+    scenario = OnlineLatticeScenario.create(planning_session)
+    scenario._active = scenario.plan.actions[0]
+    scenario._expected = scenario.plan.initial
+    plan = make_pivot_plan(
+        planning_session, scenario.plan.initial, scenario._active, scenario.frame_transform
+    )
+    scenario._controller = cast(CoordinatedMomentumPivotScenario, SimpleNamespace(plan=plan))
+    moving = planning_session.world.modules[ModuleInstanceId(scenario._active.moving)]
+    pivot = planning_session.world.connector(
+        plan.actions[0].momentum.edge_hinge.fixed_connector
+    ).world_pose.translation
+    dx, dy = moving.pose.translation[0] - pivot[0], moving.pose.translation[1] - pivot[1]
+    moving.pose = Transform(
+        translation=(
+            pivot[0] + dx * math.cos(angle) - dy * math.sin(angle),
+            pivot[1] + dx * math.sin(angle) + dy * math.cos(angle),
+            moving.pose.translation[2],
+        ),
+        rotation=moving.pose.rotation,
+    )
+    assert scenario._landing_yaw_error() == pytest.approx(0.0)
+    assert scenario._landing_pose_error() == pytest.approx(correction)
 
 
 def test_canonical_and_legacy_pivot_inputs_compile_identical_plans(
@@ -449,3 +613,30 @@ def test_cube_resting_just_outside_the_capture_gate_is_nudged_in() -> None:
         assert degrees > math.degrees(CAPTURE_YAW_GATE_RAD) - 0.05
         if degrees <= math.degrees(STALL_ERROR_RAD):
             assert f"{FINE_RECOVERY_RPM:.0f} RPM" in detail
+
+
+@pytest.mark.parametrize("error_rad", [math.radians(1.0), math.radians(10.0)])
+def test_stall_recovery_uses_canonical_speed_without_reading_rpm_properties(
+    planning_session: RuntimeSession, monkeypatch: pytest.MonkeyPatch, error_rad: float
+) -> None:
+    scenario = OnlineLatticeScenario.create(planning_session, quarter_speed_rad_s=1200.125)
+    scenario._active = scenario.plan.actions[0]
+    scenario._stall_since = -0.2
+
+    def forbidden_rpm(_self: OnlineLatticeScenario) -> float:
+        raise AssertionError("Recovery read a presentation-only RPM property")
+
+    def keep_target(_self: OnlineLatticeScenario, _speed: float | None) -> None:
+        pass
+
+    monkeypatch.setattr(OnlineLatticeScenario, "quarter_rpm", property(forbidden_rpm))
+    monkeypatch.setattr(OnlineLatticeScenario, "_advance_recovery", keep_target)
+    assert scenario._detect_stall(error_rad, 0.0)
+    expected = (
+        FINE_RECOVERY_RPM * math.tau / 60.0
+        if error_rad <= STALL_ERROR_RAD
+        else 1200.125 * math.sqrt(error_rad / (math.pi / 2))
+    )
+    assert scenario._recovery == ("spinup", expected, 1)
+    assert scenario.recovery_impulses == 1
+    assert scenario.planning_snapshot.decisions[-1].kind == "recovery"

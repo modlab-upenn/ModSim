@@ -52,6 +52,7 @@ def _artifact(
             "modsim_robotics",
             "modsim_robotics_studio",
             "modsim_robotics_backend_mujoco",
+            "modsim_robotics_backend_isaacsim",
         )
     }
     starter = _ROOT / "examples/robot_packs/generic_cube"

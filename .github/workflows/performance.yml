@@ -1,0 +1,73 @@
+name: Performance evidence
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-baseline:
+    name: CPU scaling, allocation, and lifecycle reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONHASHSEED: "0"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install desktop runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.31"
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install locked development and profiling tools
+        run: uv sync --locked --extra dev --group perf --python 3.12
+      - name: Check performance harnesses
+        run: >-
+          uv run --no-sync pytest --no-cov
+          tests/test_performance_tools.py tests/test_native_performance.py
+      - name: Measure uninstrumented CPU scaling
+        run: >-
+          uv run --no-sync python tools/performance/run.py bench
+          --sizes 100 1000 10000 --repeats 7
+          --output-dir artifacts/performance/scaling
+      - name: Profile CPU allocation separately
+        run: |
+          uv run --no-sync python tools/performance/run.py profile --profiler cprofile --workload state --size 1000 --iterations 200 --output-dir artifacts/performance/cpu
+          uv run --no-sync python tools/performance/run.py profile --profiler memray --workload protocol --size 1000 --iterations 100 --output-dir artifacts/performance/allocations
+      - name: Measure lookup, clear-route, and early-rejection scaling
+        run: >-
+          uv run --no-sync python tools/performance/run.py bench
+          --workloads reservation routing-sweep routing-blocked
+          --sizes 10 100 1000 --repeats 7
+          --output-dir artifacts/performance/routing
+      - name: Measure repeated lifecycle retention
+        run: |
+          uv run --no-sync python tools/performance/run.py soak --workload session-cycle --size 20 --iterations 500 --batch-size 25 --output-dir artifacts/performance/session-retention
+          uv run --no-sync python tools/performance/run.py soak --workload gui-cycle --size 1 --iterations 5000 --batch-size 250 --output-dir artifacts/performance/gui-retention
+      - name: Describe measurement scope
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          CPU scaling, allocation, and lifecycle evidence is attached as an artifact.
+          Timings come from shared hosted hardware and are advisory, not a stable
+          hardware regression gate. Memory checks are bounded observations.
+          This workflow does not run a native simulator, characterize GPU performance,
+          prove Big-O, or establish that every application path is leak-free.
+          SUMMARY
+      - name: Retain performance reports and raw evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-${{ github.sha }}
+          path: artifacts/performance
+          if-no-files-found: warn
+          retention-days: 14

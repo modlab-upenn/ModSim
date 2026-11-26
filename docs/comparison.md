@@ -1,5 +1,10 @@
 # ModSim vs. Existing Modular-Robot Simulation Tools
 
+> Historical research draft from August 2026. Its ModSim feature inventory is
+> retained as research context and predates current planning, joint control,
+> and Isaac Sim integration. See [Backends](backends.md), [Runtime Inspector](runtime_inspector.md),
+> and [Online planning](planning.md) for current implementation contracts.
+
 *Comparison compiled August 2026. ModSim details are drawn from the repository's
 own `README.md`, `docs/backends.md`, and `docs/docking_semantics.md`; every other
 tool is sourced from its paper or repository (links at the end).*

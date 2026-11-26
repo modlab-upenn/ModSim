@@ -233,7 +233,7 @@ def evaluate_acceptance(
         axis = connector_a.world_docking_axis
         roll = signed_angle_about(
             _frame_reference(pose_a, axis),
-            _frame_reference(pose_b, axis),
+            _frame_reference(pose_b, connector_b.world_docking_axis),
             axis,
         )
         index_a, snapped_a, error_a = _snap_orientation(type_a.allowed_orientations, roll)

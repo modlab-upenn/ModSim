@@ -136,8 +136,8 @@ def test_driver_goal_preserves_correct_bonds_and_derives_changes() -> None:
         plan_assembly(goal, poses, existing=initial)
     plan = plan_assembly(goal, poses, existing=initial, fixed_mapping={n: n for n in goal.nodes})
     assert len(plan.releases) == len(plan.actions) == 4
-    assert {a.moving for a in plan.actions if not a.dependencies} == {"module_2", "module_5"}
-    assert {a.moving for a in plan.actions if a.dependencies} == {"module_1", "module_7"}
+    assert {a.moving for a in plan.actions if not a.dependencies} == {"module_1", "module_7"}
+    assert {a.moving for a in plan.actions if a.dependencies} == {"module_2", "module_5"}
     assert initial[1] not in plan.releases and initial[4] not in plan.releases
 
     # Modules 2 and 5 must still move, so their kept 2-3 and 5-6 bonds would drag
@@ -161,6 +161,14 @@ def test_driver_goal_preserves_correct_bonds_and_derives_changes() -> None:
     assert set(single.releases) == set(initial)
     assert len(single.actions) == 6
     assert len({a.moving for a in single.actions}) == 6
+    # A child may attach only after its parent has made its own move. Leaf-first
+    # reconfiguration scheduling would recreate the trains this mode releases.
+    by_moving = {action.moving: action for action in single.actions}
+    for action in single.actions:
+        if action.parent in by_moving:
+            parent = by_moving[action.parent]
+            assert parent.id in action.dependencies
+            assert parent.batch < action.batch
     # Every bond is re-made, so the snake ends are filled from their own side: the
     # identity mapping would send modules 1 and 7 across each other.
     placed = {a.goal_node: a.module_id for a in single.assignments}

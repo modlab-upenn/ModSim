@@ -64,8 +64,9 @@ class AssemblyIndex:
         self._owner = {}
         self._members = {}
         remaining = set(module_ids)
-        while remaining:
-            seed = min(remaining)
+        for seed in sorted(remaining):
+            if seed not in remaining:
+                continue
             component = self._component(seed, adjacency)
             remaining -= component
             self._register(component)

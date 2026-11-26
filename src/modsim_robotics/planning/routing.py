@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import heapq
 import math
+from bisect import bisect_left
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import count, pairwise
 from typing import Literal, TypeAlias, cast
 
@@ -60,13 +62,60 @@ class Obstacle:
 
 @dataclass(frozen=True)
 class Reservation:
+    """Immutable assembly occupancy in world metres and simulation seconds.
+
+    Args:
+        id: Identifier of the moving assembly or action.
+        path: Reference-root poses and simulation times. Authored order is kept,
+            including repeated or decreasing times. The first occupancy lookup
+            lazily prepares a path-owned index in O(path length). Subsequent
+            monotone-endpoint queries use O(log path length) lookup; unordered
+            endpoints retain ordered scans.
+        members: Member-root poses relative to the reference root, in metres and
+            radians. Defaults to a single member at the reference origin.
+    """
+
     id: str
     path: tuple[TimedPose, ...]
     members: tuple[Pose2, ...] = (Pose2(x=0.0, y=0.0),)
 
+    @cached_property
+    def _end_times(self) -> tuple[float, ...] | None:
+        """Lazily index monotone endpoints without changing dataclass fields."""
+        endpoints = tuple(point.time_s for point in self.path[1:])
+        monotone = all(math.isfinite(t) for t in endpoints) and all(
+            a <= b for a, b in pairwise(endpoints)
+        )
+        return endpoints if monotone else None
+
     def pose_at(self, time_s: float) -> Pose2:
+        """Interpolate the first matching interval and hold terminal occupancy.
+
+        Args:
+            time_s: Requested simulation time in seconds. Times before a matched
+                interval clamp to its start; times beyond all endpoints hold the
+                final pose. Repeated endpoints select the first matching interval.
+
+        Returns:
+            Reference-root world pose in metres and radians; the reservation and
+            its immutable path remain unchanged. The first lookup lazily prepares
+            an instance-local endpoint index; subsequent calls reuse it.
+
+        Raises:
+            ValueError: The reservation path is empty.
+        """
         if not self.path:
             raise ValueError("a reservation needs a path")
+        if self._end_times is not None:
+            # NaN never satisfies the legacy interval comparison.
+            index = (
+                len(self._end_times) if time_s != time_s else bisect_left(self._end_times, time_s)
+            )
+            if index == len(self._end_times):
+                return self.path[-1].pose
+            a, b = self.path[index], self.path[index + 1]
+            fraction = max(0.0, (time_s - a.time_s) / max(1e-9, b.time_s - a.time_s))
+            return interpolate(a.pose, b.pose, min(1.0, fraction))
         for a, b in zip(self.path, self.path[1:], strict=False):
             if time_s <= b.time_s:
                 fraction = max(0.0, (time_s - a.time_s) / max(1e-9, b.time_s - a.time_s))
@@ -90,6 +139,164 @@ def penetration(a: Pose2, b: Pose2, footprint: Footprint) -> float:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Rectangle:
+    """SAT inputs prepared once per pose, with the original arithmetic order."""
+
+    x: float
+    y: float
+    c: float
+    s: float
+    offset_x: float
+    offset_y: float
+    center_x: float
+    center_y: float
+    xx: float
+    xy: float
+    yx: float
+    yy: float
+
+
+def _rectangle(pose: Pose2, footprint: Footprint) -> _Rectangle:
+    c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+    ox, oy = c * footprint.center_x, s * footprint.center_x
+    hx, hy = footprint.half_x + footprint.margin, footprint.half_y + footprint.margin
+    return _Rectangle(
+        pose.x,
+        pose.y,
+        c,
+        s,
+        ox,
+        oy,
+        pose.x + ox,
+        pose.y + oy,
+        hx * abs(c * c + s * s),
+        hy * abs(-s * c + c * s),
+        hx * abs(c * -s + s * c),
+        hy * abs(-s * -s + c * c),
+    )
+
+
+def _penetration(a: _Rectangle, b: _Rectangle, hx: float, hy: float) -> float:
+    """Evaluate all four original separating axes without repeated trig."""
+    ca, sa, cb, sb = a.c, a.s, b.c, b.s
+    # Keep the subtraction order: subtracting precomputed world centres instead
+    # changes last-bit results at touching/overlap allowance boundaries.
+    dx = b.center_x - a.x - a.offset_x
+    dy = b.center_y - a.y - a.offset_y
+    xx = abs(ca * cb + sa * sb)
+    xy = abs(ca * -sb + sa * cb)
+    yx = abs(-sa * cb + ca * sb)
+    yy = abs(-sa * -sb + ca * cb)
+    return min(
+        a.xx + a.xy + hx * xx + hy * xy - abs(dx * ca + dy * sa),
+        a.yx + a.yy + hx * yx + hy * yy - abs(dx * -sa + dy * ca),
+        hx * xx + hy * yx + b.xx + b.xy - abs(dx * cb + dy * sb),
+        hx * xy + hy * yy + b.yx + b.yy - abs(dx * -sb + dy * cb),
+    )
+
+
+class _SweepContext:
+    """Geometry shared by one route or one measured sweep, never globally cached."""
+
+    def __init__(
+        self,
+        members: tuple[Pose2, ...],
+        footprint: Footprint,
+        obstacles: tuple[Obstacle, ...],
+        reservations: tuple[Reservation, ...],
+    ) -> None:
+        self.members = members
+        self.footprint = footprint
+        self.reservations = reservations
+        self.obstacles = obstacles
+        # Obstacles are always visited in order. Retaining only the examined
+        # prefix keeps first-hit rejection independent of unvisited obstacles.
+        self._obstacle_rectangles: list[_Rectangle] = []
+        self.hx = footprint.half_x + footprint.margin
+        self.hy = footprint.half_y + footprint.margin
+        self.radius = max((math.hypot(m.x, m.y) for m in members), default=0.0) + 0.08
+        self._departure: Pose2 | None = None
+        self._allow_escape = False
+        self._allowances: list[list[float]] = []
+        self._departure_bodies: list[_Rectangle] = []
+
+    def _set_departure(self, departure: Pose2 | None, allow_escape: bool) -> None:
+        # At most one departure is retained. Ordinary routes share their start;
+        # recovery replaces this entry as it examines a different primitive.
+        if departure is self._departure and allow_escape == self._allow_escape:
+            return
+        self._departure, self._allow_escape = departure, allow_escape
+        self._allowances.clear()
+        self._departure_bodies.clear()
+
+    def clear(
+        self,
+        start: Pose2,
+        end: Pose2,
+        *,
+        start_s: float,
+        end_s: float,
+        departure: Pose2 | None,
+        pivot_offset_m: float | None,
+        allow_escape: bool,
+    ) -> bool:
+        distance = start.distance(end) + self.radius * abs(angle_delta(end.yaw, start.yaw))
+        steps = max(1, math.ceil(distance / 0.008), math.ceil((end_s - start_s) / 0.25))
+        self._set_departure(departure, allow_escape)
+        for index in range(steps + 1):
+            fraction = index / steps
+            pose = interpolate_about_axle(
+                start,
+                end,
+                fraction,
+                self.footprint.center_x if pivot_offset_m is None else pivot_offset_m,
+            )
+            time_s = start_s + (end_s - start_s) * fraction
+            # Occupancy is shared across moving members only at this sample.
+            # Each reached reservation retains only its examined member prefix,
+            # preserving static, reservation, and reserved-member short circuits.
+            occupancy: list[tuple[Pose2, list[_Rectangle]]] = []
+            for member_index, relative in enumerate(self.members):
+                body = _rectangle(pose.compose(relative), self.footprint)
+                row: list[float] | None = None
+                if departure is not None and self.obstacles:
+                    if member_index == len(self._allowances):
+                        self._allowances.append([])
+                        self._departure_bodies.append(
+                            _rectangle(departure.compose(relative), self.footprint)
+                        )
+                    row = self._allowances[member_index]
+                for obstacle_index, obstacle in enumerate(self.obstacles):
+                    if obstacle_index == len(self._obstacle_rectangles):
+                        self._obstacle_rectangles.append(_rectangle(obstacle.pose, self.footprint))
+                    rectangle = self._obstacle_rectangles[obstacle_index]
+                    allowance = 0.0
+                    if row is not None:
+                        if obstacle_index == len(row):
+                            initial = _penetration(
+                                self._departure_bodies[member_index], rectangle, self.hx, self.hy
+                            )
+                            row.append(
+                                initial + 0.0005
+                                if initial > 0.0 and (initial <= 0.006 or allow_escape)
+                                else 0.0
+                            )
+                        allowance = row[obstacle_index]
+                    if _penetration(body, rectangle, self.hx, self.hy) > allowance:
+                        return False
+                for reservation_index, reservation in enumerate(self.reservations):
+                    if reservation_index == len(occupancy):
+                        occupancy.append((reservation.pose_at(time_s), []))
+                    other, rectangles = occupancy[reservation_index]
+                    for other_index, member in enumerate(reservation.members):
+                        if other_index == len(rectangles):
+                            rectangles.append(_rectangle(other.compose(member), self.footprint))
+                        if _penetration(body, rectangles[other_index], self.hx, self.hy) > 0:
+                            return False
+        return True
+
+
 def swept_clear(
     start: Pose2,
     end: Pose2,
@@ -107,34 +314,17 @@ def swept_clear(
     """Check swept translation/rotation, including endpoints and timed occupancy.
 
     A just-released face can start inside the conservative padding (up to 6 mm).
-    Departure may preserve or reduce that initial overlap, never deepen it.
+    Departure may retain that overlap with at most 0.5 mm numerical slack.
     """
-    radius = max((math.hypot(m.x, m.y) for m in members), default=0.0) + 0.08
-    distance = start.distance(end) + radius * abs(angle_delta(end.yaw, start.yaw))
-    steps = max(1, math.ceil(distance / 0.008), math.ceil((end_s - start_s) / 0.25))
-    for index in range(steps + 1):
-        fraction = index / steps
-        pose = interpolate_about_axle(
-            start, end, fraction, footprint.center_x if pivot_offset_m is None else pivot_offset_m
-        )
-        time_s = start_s + (end_s - start_s) * fraction
-        for relative in members:
-            body = pose.compose(relative)
-            for obstacle in obstacles:
-                allowance = 0.0
-                if departure is not None:
-                    initial = penetration(departure.compose(relative), obstacle.pose, footprint)
-                    if initial > 0.0 and (initial <= 0.006 or allow_escape):
-                        allowance = initial + 0.0005
-                if penetration(body, obstacle.pose, footprint) > allowance:
-                    return False
-            for reservation in reservations:
-                other = reservation.pose_at(time_s)
-                if any(
-                    penetration(body, other.compose(m), footprint) > 0 for m in reservation.members
-                ):
-                    return False
-    return True
+    return _SweepContext(members, footprint, obstacles, reservations).clear(
+        start,
+        end,
+        start_s=start_s,
+        end_s=end_s,
+        departure=departure,
+        pivot_offset_m=pivot_offset_m,
+        allow_escape=allow_escape,
+    )
 
 
 class RouteUnavailable(ValueError):
@@ -174,8 +364,37 @@ def plan_route(
     start_s: float = 0.0,
     config: RouteConfig = _DEFAULT_ROUTE_CONFIG,
     pivot_offset_m: float | None = None,
+    allow_existing_overlap_escape: bool = False,
 ) -> tuple[TimedPose, ...]:
-    """Search translation, in-place rotation and wait primitives with finite bounds."""
+    """Search bounded planar motion primitives without changing runtime state.
+
+    Args:
+        start: Measured reference-module root pose in world metres and radians.
+        goal: Requested reference-root pose in the same world frame.
+        members: Member-root poses relative to the reference root. Defaults to
+            a single module at the reference origin.
+        footprint: Conservative per-module rectangle and navigation padding,
+            expressed in metres.
+        obstacles: Measured static module poses using the same footprint.
+        reservations: Time-indexed occupancy of other moving assemblies.
+        start_s: Simulation time in seconds at the beginning of the route.
+        config: Positive motion scales and finite search expansion/slot bounds.
+        pivot_offset_m: Reference-root to drive-centre offset along local X in
+            metres. None uses the footprint's centre offset.
+        allow_existing_overlap_escape: Recovery-only permission to retain or
+            reduce existing conservative overlap at each leg's start, allowing
+            at most 0.5 mm numerical slack. New obstacle overlap remains forbidden.
+            Defaults to false, preserving ordinary fresh-route clearance checks.
+
+    Returns:
+        Immutable start and subsequent root waypoints with simulation timestamps in
+        seconds and forward, reverse, or stationary direction markers.
+
+    Raises:
+        RouteUnavailable: No checked route was found within the configured
+            expansion and time-slot bounds.
+    """
+    sweep = _SweepContext(members, footprint, obstacles, reservations)
     step = config.resolution_m
     pivot = footprint.center_x if pivot_offset_m is None else pivot_offset_m
     axle = Pose2(x=pivot, y=0.0)
@@ -217,17 +436,14 @@ def plan_route(
                 and abs(angle_delta(goal.yaw, bearing)) < 0.3
             )
             if modest_turn and all(
-                swept_clear(
+                sweep.clear(
                     a,
                     b,
-                    members=members,
-                    footprint=footprint,
-                    obstacles=obstacles,
-                    reservations=reservations,
                     start_s=t + i * slot_s,
                     end_s=t + (i + 1) * slot_s,
-                    departure=start,
+                    departure=a if allow_existing_overlap_escape else start,
                     pivot_offset_m=pivot,
+                    allow_escape=allow_existing_overlap_escape,
                 )
                 for i, (a, b) in enumerate(pairwise(terminal))
             ):
@@ -287,17 +503,14 @@ def plan_route(
                 continue
             if not reservations and cost >= best_spatial.get(child[:3], math.inf):
                 continue
-            if not swept_clear(
+            if not sweep.clear(
                 current,
                 target,
-                members=members,
-                footprint=footprint,
-                obstacles=obstacles,
-                reservations=reservations,
                 start_s=t,
                 end_s=t + slot_s,
-                departure=start,
+                departure=current if allow_existing_overlap_escape else start,
                 pivot_offset_m=pivot,
+                allow_escape=allow_existing_overlap_escape,
             ):
                 continue
             costs[child], poses[child], previous[child] = cost, target, (state, direction)

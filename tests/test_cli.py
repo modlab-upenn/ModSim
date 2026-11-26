@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from typing import cast
@@ -12,6 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from modsim_robotics import __version__
+from modsim_robotics.backends import registry as backend_registry
 from modsim_robotics.backends.registry import BACKEND_ENV_VAR
 from modsim_robotics.cli import app
 from modsim_robotics.core.scene import SceneSpec
@@ -22,6 +25,58 @@ from modsim_robotics.runtime import RuntimeDemo, RuntimeInspectorConfig
 from modsim_robotics.units import UnitPreferences
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize("command", (("runtime",), ("run", "--gui")))
+def test_runtime_accepts_a_capable_registered_engine_without_constructing_it(
+    smores_pack_dir: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
+) -> None:
+    """The CLI refactor must retain main's capability-based engine selection."""
+    capabilities = replace(backend_registry.backend_capabilities("mujoco"), name="review_engine")
+
+    def forbidden_loader() -> backend_registry.BackendFactory:
+        pytest.fail("CLI configuration must not import or construct the native engine")
+
+    monkeypatch.setitem(
+        vars(backend_registry)["_REGISTRY"],
+        "review_engine",
+        backend_registry.BackendEntry(
+            name="review_engine",
+            summary="Capability integration regression",
+            loader=forbidden_loader,
+            capabilities=capabilities,
+        ),
+    )
+    launches: list[RuntimeInspectorConfig] = []
+    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
+
+    def main(
+        config: RuntimeInspectorConfig,
+        *,
+        home: Path | None = None,
+        preferences: UnitPreferences | None = None,
+    ) -> int:
+        launches.append(config)
+        return 0
+
+    runtime_app.__dict__["main"] = main
+    monkeypatch.setitem(sys.modules, runtime_app.__name__, runtime_app)
+    result = runner.invoke(
+        app,
+        [
+            *command,
+            str(smores_pack_dir),
+            "--backend",
+            "review_engine",
+            "--demo",
+            RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE.value,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (config,) = launches
+    assert config.backend == "review_engine"
+    assert config.viewer_enabled
+    assert config.duration_s == 270.0
 
 
 def test_cli_help_succeeds() -> None:
@@ -364,6 +419,9 @@ def test_cli_runtime_requires_both_selected_connectors(example_pack_dir: Path) -
         (None, (), True),
         ("mujoco", ("--viewer",), True),
         ("mujoco", ("--no-viewer",), False),
+        ("isaacsim", (), True),
+        ("isaacsim", ("--viewer",), True),
+        ("isaacsim", ("--no-viewer",), False),
     ),
 )
 def test_cli_runtime_launches_the_standalone_inspector_with_resolved_viewer_mode(
@@ -677,6 +735,91 @@ def test_cli_runtime_rejects_pair_controls_for_the_smores_reconfiguration(
 
     assert result.exit_code == 2
     assert "defines its connector actions" in result.output
+
+
+@pytest.mark.parametrize("command", [("runtime",), ("run", "--gui")])
+def test_cli_isaac_runtime_passes_interpreter_override_without_changing_environment(
+    example_pack_dir: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
+) -> None:
+    captured: list[tuple[RuntimeInspectorConfig, Path | None]] = []
+    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
+
+    def fake_main(
+        config: RuntimeInspectorConfig,
+        *,
+        home: Path | None = None,
+        preferences: UnitPreferences | None = None,
+        isaacsim_python: Path | None = None,
+    ) -> int:
+        captured.append((config, isaacsim_python))
+        return 0
+
+    runtime_app.main = fake_main  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "modsim_robotics_studio.runtime_app", runtime_app)
+    original = os.environ.get("MODSIM_ISAACSIM_PYTHON")
+    result = runner.invoke(
+        app,
+        [
+            *command,
+            str(example_pack_dir),
+            "--backend",
+            "isaacsim",
+            "--no-viewer",
+            "--isaacsim-python",
+            sys.executable,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(captured) == 1
+    config, interpreter = captured[0]
+    assert config.backend == "isaacsim" and not config.viewer_enabled
+    assert interpreter == Path(sys.executable)
+    assert os.environ.get("MODSIM_ISAACSIM_PYTHON") == original
+
+
+@pytest.mark.parametrize("command", [("runtime",), ("run", "--gui")])
+@pytest.mark.parametrize(
+    "demo", [RuntimeDemo.SMORES_ONLINE_ASSEMBLY, RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE]
+)
+def test_cli_isaac_online_demos_keep_physical_presets(
+    example_pack_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+    demo: RuntimeDemo,
+) -> None:
+    captured: list[RuntimeInspectorConfig] = []
+    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
+
+    def fake_main(
+        config: RuntimeInspectorConfig,
+        *,
+        home: Path | None = None,
+        preferences: UnitPreferences | None = None,
+    ) -> int:
+        captured.append(config)
+        return 0
+
+    runtime_app.main = fake_main  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "modsim_robotics_studio.runtime_app", runtime_app)
+    result = runner.invoke(
+        app,
+        [
+            *command,
+            str(example_pack_dir.parent / "smores_ep"),
+            "--backend",
+            "isaacsim",
+            "--demo",
+            demo.value,
+            "--no-viewer",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(captured) == 1
+    config = captured[0]
+    assert config.demo is demo and config.backend == "isaacsim"
+    assert config.gravity and config.ground
+    assert config.height_m == 0.05 and config.dt_s == 0.002 and config.duration_s == 360.0
+    assert config.connector_gap_m is None and config.retract_m_s is None
 
 
 def test_cli_runtime_rejects_native_viewer_for_non_mujoco_backend(

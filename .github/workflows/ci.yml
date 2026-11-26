@@ -77,7 +77,7 @@ jobs:
         # Every test in a module that mentions MuJoCo carries the mujoco marker
         # (tests/conftest.py), so new MuJoCo and FreeSN tests run without
         # being listed here.
-        run: uv run --no-sync pytest -m mujoco
+        run: uv run --no-sync pytest -m "mujoco and not isaacsim"
 
   studio:
     name: Native Studio

@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from modsim_robotics.backends.base import BackendError
-from modsim_robotics.backends.registry import backend_entry
+from modsim_robotics.backends.registry import backend_capabilities, backend_entry
 from modsim_robotics.connectors.compatibility import evaluate_compatibility
 from modsim_robotics.core.scene import SceneSpec
 from modsim_robotics.core.state import WorldState
@@ -35,6 +35,10 @@ from modsim_robotics.runtime.inspector_runner import (
     resolve_runtime_module_type,
     resolve_runtime_recipe,
     validate_runtime_inspector_config,
+)
+from modsim_robotics_backend_isaacsim.process import (
+    IsaacSimProcessError,
+    resolve_isaacsim_python,
 )
 from modsim_robotics_studio.project import StudioProject
 
@@ -68,7 +72,7 @@ _DURATIONS_S = {
     RuntimeDemo.DOCK_UNDOCK: 6.0,
     RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK: 12.0,
     RuntimeDemo.SMORES_DRIVER_TO_SNAKE: 14.0,
-    RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE: 210.0,
+    RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE: 270.0,
     RuntimeDemo.SMORES_ONLINE_ASSEMBLY: 360.0,
     RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE: 360.0,
     RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT: 8.0,
@@ -83,6 +87,28 @@ _DURATIONS_S = {
 }
 
 
+def runtime_has_native_viewer(backend: str) -> bool:
+    """Return whether the Inspector can open this engine's companion window.
+
+    Args:
+        backend: Registered engine name. Isaac uses a window owned by its
+            dedicated host; other engines declare in-process viewer support.
+
+    Returns:
+        True for a supported window. Unknown or unavailable engines return
+        False so the form remains editable; readiness reports their errors.
+        Capability metadata is used without loading built-in native engines.
+    """
+    if backend == "isaacsim":
+        return True
+    try:
+        return backend_capabilities(backend).supports_external_viewer
+    except BackendError:
+        # Unknown/unavailable engines are reported by readiness; keep the form
+        # editable so the user can choose a different engine.
+        return False
+
+
 def runtime_config_defaults(
     pack_path: Path,
     demo: RuntimeDemo = RuntimeDemo.DOCK_UNDOCK,
@@ -94,8 +120,9 @@ def runtime_config_defaults(
         pack_path: Directory containing the Robot Pack root manifest.
         demo: Demonstration whose duration and physics defaults should be used.
             Studio initially uses the six-second docking and undocking example.
-        backend: Explicit registered backend name. MuJoCo enables its native
-            companion viewer; other backends start with that viewer disabled.
+        backend: Explicit registered backend name. Engines declaring a native
+            viewer enable their companion window, as does Isaac Sim's dedicated
+            host. Unknown backends remain editable until readiness reports them.
 
     Returns:
         An immutable launch request. Use ``dataclasses.replace`` to apply form
@@ -141,7 +168,7 @@ def runtime_config_defaults(
             if physical_mblocks or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
             else None
         ),
-        viewer_enabled=backend == "mujoco",
+        viewer_enabled=runtime_has_native_viewer(backend),
     )
 
 
@@ -193,6 +220,8 @@ def add_default_topology_view(project: StudioProject) -> StudioProject:
 def validate_runtime_launch(
     loaded: LoadedRobotPack,
     config: RuntimeInspectorConfig,
+    *,
+    isaacsim_python: str | Path | None = None,
 ) -> ValidationReport:
     """Check pack, backend, demonstration inputs, and Inspector view without physics.
 
@@ -200,11 +229,15 @@ def validate_runtime_launch(
         loaded: Current in-memory Robot Pack and its original asset directory.
             Unsaved edits are checked exactly as shown in Studio.
         config: Complete launch request assembled from the Runtime workspace.
+        isaacsim_python: Optional dedicated Isaac interpreter override. None uses
+            MODSIM_ISAACSIM_PYTHON. Checked as an executable path without starting
+            or importing NVIDIA; ignored for other backends.
 
     Returns:
         A deterministic report combining simulation-profile issues with
         Inspector-specific errors and suggested fixes. The selected backend's
-        factory is imported but never instantiated. A one-module canonical
+        factory is imported but never instantiated, except Isaac Sim whose
+        dedicated interpreter path is checked without loading its factory. A one-module canonical
         world is constructed to validate the recipe and renderer. No engine,
         native viewer, output files, or simulation resources are created.
         A valid report does not guarantee asset compilation, scenario success,
@@ -221,21 +254,28 @@ def validate_runtime_launch(
         )
 
     try:
-        backend_entry(config.backend).factory()
-    except (BackendError, OSError) as error:
+        if config.backend == "isaacsim":
+            resolve_isaacsim_python(isaacsim_python)
+        else:
+            backend_entry(config.backend).factory()
+    except (BackendError, IsaacSimProcessError, OSError) as error:
         issues.append(
             _issue(
                 "runtime.backend",
                 str(error),
-                "Choose an installed backend or install the dependency named in this error.",
+                (
+                    "Select Isaac Sim's dedicated Python or set MODSIM_ISAACSIM_PYTHON."
+                    if config.backend == "isaacsim"
+                    else "Choose an installed backend or install its missing dependency."
+                ),
             )
         )
-    if config.viewer_enabled and config.backend != "mujoco":
+    if config.viewer_enabled and not runtime_has_native_viewer(config.backend):
         issues.append(
             _issue(
                 "runtime.viewer",
-                "The native 3D companion viewer requires the MuJoCo backend.",
-                "Disable the native viewer or select MuJoCo.",
+                f"Backend '{config.backend}' does not provide a native 3D companion viewer.",
+                "Disable the native viewer or select a backend that provides one.",
             )
         )
 

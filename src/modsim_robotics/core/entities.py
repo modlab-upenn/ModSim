@@ -122,7 +122,12 @@ class ModuleInstance:
         return f"ModuleInstance(id={self.id!r}, module_type_id={self.module_type_id!r})"
 
     def bind_sample_clock(self, clock: SampleClock[ModuleInstance] | None) -> None:
-        """Attach the owning world's clock; ``None`` freezes the current values."""
+        """Attach the owning world's clock for lazy root-state resolution.
+
+        Args:
+            clock: Shared sample clock, or None to retain the stored values
+                without further lazy refreshes.
+        """
         self._clock = clock
         self._stamp = _UNSET_STAMP
 
@@ -135,6 +140,14 @@ class ModuleInstance:
         """Record the root state for the current sample (owner only).
 
         ``None`` keeps the previous value, matching a sample that omits the root.
+
+        Args:
+            pose: Measured root-link world pose in metres and wxyz rotation,
+                or None to preserve the stored pose.
+            linear_velocity_m_s: World root-link velocity in m/s, or None to
+                preserve the stored velocity.
+            angular_velocity_rad_s: World root-link angular velocity in rad/s,
+                or None to preserve the stored angular velocity.
         """
         if pose is not None:
             self._pose = pose
@@ -153,6 +166,11 @@ class ModuleInstance:
 
     @property
     def pose(self) -> Transform:
+        """Resolve and return the root-link world pose.
+
+        Returns:
+            Latest sampled translation in metres and scalar-first quaternion.
+        """
         self.settle()
         return self._pose
 
@@ -163,6 +181,11 @@ class ModuleInstance:
 
     @property
     def linear_velocity_m_s(self) -> Vec3:
+        """Resolve and return the root-link world linear velocity.
+
+        Returns:
+            Three world-axis velocity components in m/s.
+        """
         self.settle()
         return self._linear_velocity_m_s
 
@@ -173,6 +196,11 @@ class ModuleInstance:
 
     @property
     def angular_velocity_rad_s(self) -> Vec3:
+        """Resolve and return the root-link world angular velocity.
+
+        Returns:
+            Three world-axis angular velocity components in rad/s.
+        """
         self.settle()
         return self._angular_velocity_rad_s
 
@@ -288,7 +316,12 @@ class ConnectorInstance:
     # -- lazy world frame ---------------------------------------------------
 
     def bind_frame_clock(self, clock: SampleClock[ConnectorInstance] | None) -> None:
-        """Attach the owning world's clock; ``None`` freezes the current values."""
+        """Attach the owning world's clock for lazy connector resolution.
+
+        Args:
+            clock: Shared sample clock, or None to retain the stored frame
+                without further lazy refreshes.
+        """
         self._clock = clock
         self._stamp = _UNSET_STAMP
 
@@ -301,7 +334,19 @@ class ConnectorInstance:
         world_approach_axis: Vec3 | None = None,
         world_velocity_m_s: Vec3 | None = None,
     ) -> None:
-        """Record a freshly derived frame for the current sample (owner only)."""
+        """Record a freshly derived frame for the current sample (owner only).
+
+        Args:
+            resolved: Whether a measured parent link resolves this frame.
+            world_pose: Connector world pose in metres and wxyz rotation, or
+                None to preserve the stored pose.
+            world_docking_axis: Unit docking direction in world axes, or None
+                to preserve the stored direction.
+            world_approach_axis: Unit approach direction in world axes, or None
+                to preserve the stored direction.
+            world_velocity_m_s: World velocity at the connector origin in m/s,
+                or None to preserve the stored velocity.
+        """
         if world_pose is not None:
             self._world_pose = world_pose
         if world_docking_axis is not None:
@@ -322,6 +367,11 @@ class ConnectorInstance:
 
     @property
     def world_pose(self) -> Transform:
+        """Resolve and return the connector's sampled world pose.
+
+        Returns:
+            Translation in metres and scalar-first quaternion orientation.
+        """
         self.settle()
         return self._world_pose
 
@@ -332,6 +382,11 @@ class ConnectorInstance:
 
     @property
     def world_docking_axis(self) -> Vec3:
+        """Resolve and return the docking direction in world axes.
+
+        Returns:
+            Unit direction rotated from the authored parent-link frame.
+        """
         self.settle()
         return self._world_docking_axis
 
@@ -342,6 +397,11 @@ class ConnectorInstance:
 
     @property
     def world_approach_axis(self) -> Vec3:
+        """Resolve and return the approach direction in world axes.
+
+        Returns:
+            Unit direction rotated from the authored parent-link frame.
+        """
         self.settle()
         return self._world_approach_axis
 
@@ -352,6 +412,11 @@ class ConnectorInstance:
 
     @property
     def world_velocity_m_s(self) -> Vec3:
+        """Resolve and return world velocity at the connector origin.
+
+        Returns:
+            Three world-axis velocity components in m/s, including rotation.
+        """
         self.settle()
         return self._world_velocity_m_s
 
@@ -362,6 +427,11 @@ class ConnectorInstance:
 
     @property
     def resolved(self) -> bool:
+        """Resolve and report whether the connector has a sampled parent link.
+
+        Returns:
+            True when the current world state can locate the connector frame.
+        """
         self.settle()
         return self._resolved
 

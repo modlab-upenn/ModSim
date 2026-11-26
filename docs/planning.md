@@ -12,7 +12,7 @@ Open the supplied SMORES-EP pack in Studio:
 modsim-robotics studio examples/robot_packs/smores_ep
 ```
 
-Switch to **Runtime**, choose **MuJoCo** as **Backend**, and select the
+Switch to **Runtime**, choose **MuJoCo** or **Isaac Sim** as **Backend**, and select the
 `smores_ep` **Module type** and **SMORES Topology** (`smores_topology`)
 **Model view**. Choose one of these **Demonstration** entries:
 
@@ -23,8 +23,10 @@ Switch to **Runtime**, choose **MuJoCo** as **Backend**, and select the
 
 Selecting the demonstration applies gravity, ground, a 0.05 m initial height,
 and a 0.002 s timestep. Leave connector and approach/release overrides at the
-preset values; these demos own their multi-module staging and routes. Enable
-**Native 3D viewer** when the MuJoCo companion is wanted. Click
+preset values; these demos own their multi-module staging and routes. For Isaac,
+set **Isaac Sim Python** to the executable in its separate environment, or use
+the `MODSIM_ISAACSIM_PYTHON` default. Enable **Native 3D viewer** when the selected
+engine's companion is wanted. Click
 **Validate runtime**, then **Start simulation**; confirm **Save and start** if
 there are pack edits to persist.
 
@@ -47,8 +49,20 @@ modsim-robotics runtime examples/robot_packs/smores_ep --demo smores_online_asse
 modsim-robotics runtime examples/robot_packs/smores_ep --demo smores_online_driver_to_snake
 ```
 
-Both launch the Runtime Inspector and MuJoCo companion. Use `--no-viewer` for
-the Inspector alone. For headless execution with an optional final JSON frame:
+Both use MuJoCo by default. To run the same feedback planner with Isaac:
+
+```bash
+modsim-robotics runtime examples/robot_packs/smores_ep \
+  --backend isaacsim --demo smores_online_assembly \
+  --isaacsim-python /absolute/path/to/isaac-environment/bin/python
+modsim-robotics runtime examples/robot_packs/smores_ep \
+  --backend isaacsim --demo smores_online_driver_to_snake \
+  --isaacsim-python /absolute/path/to/isaac-environment/bin/python
+```
+
+Use `--no-viewer` for the Qt Inspector without its native companion. Isaac still
+runs in the separate interpreter. For the existing MuJoCo headless checkout
+script with an optional final JSON frame:
 
 ```bash
 python examples/scenarios/smores_online_planning.py --snapshot /tmp/planning-frame.json
@@ -56,7 +70,7 @@ python examples/scenarios/smores_online_planning.py --snapshot /tmp/planning-fra
 
 The script also accepts `--demo smores_online_driver_to_snake` and `--duration`.
 It exits unsuccessfully when the planner fails or the budget expires before
-completion. With MuJoCo selected in Studio, its presets and the CLI defaults
+completion. With either physics backend selected in Studio, these presets and CLI defaults
 enable gravity and ground, set a 0.05 m initial height, and use a 0.002 s step
 and a 360 s simulation budget. `--speed` changes display pacing,
 not physics or the controller. Programmatic `RuntimeInspectorConfig` callers
@@ -70,10 +84,56 @@ plans. Their terminal status and decision log report blocked routes, contact
 alignment stalls, lost connections, and exhausted recovery attempts. Reaching
 the display duration alone is not evidence of a completed assembly.
 
+## Isaac wheel and contact model
+
+The two online identifiers explicitly select the temporary `smores_ep` contact
+profile in the Isaac host. URDF supplies the original visuals, links, joints,
+and inertials. The profile adds 40 mm tire cylinders, a rear skid, and face
+contact proxies in the generated USD stage. Faces contact other faces while
+being filtered from tire, skid, and floor contacts. Imported visual meshes do
+not become collision shapes. Source Robot Pack files remain unchanged, and
+other scripted/passive demonstrations keep the ordinary URDF loading path.
+
+Native PhysX materials remain isotropic: ground `1.0`, tires `0.05`, skid
+`0.08`, and faces `0.35`, combined multiplicatively. Low native tire friction
+permits lateral scrub. A separate provisional longitudinal slip law supplies
+rolling grip; this is not native anisotropic material support or a direct
+copy of MuJoCo's anisotropic tire-pair model.
+
+After a completed solver step, the private tire law reads actual wheel-ground
+normal-contact buffers, forms the normal-load-weighted contact point, and
+computes its velocity from world COM velocity plus `omega × lever_arm`.
+Longitudinal force opposes the measured slip with gain `20 N/(m/s)` and is
+limited to `0.95 × measured normal load`. Together with native friction, its
+longitudinal bound is at most `1.0 × normal load`. The force acts on the wheel
+at that contact point, naturally producing wheel reaction torque. No extra
+traction is applied before the first completed step or when contact count or
+positive normal load is absent. This dissipative model uses no root wrench,
+pose write, or velocity write.
+
+Normal-contact data is private to the tire law; public contact-force and
+constraint-force snapshot capabilities remain false. These are provisional
+simulation parameters rather than identified hardware tire data.
+Passive angular armature and viscous friction regularize the small wheel and
+pan/tilt inertias; no implicit position/velocity drive is enabled.
+
+The same online controller submits bounded `effort` batches to either engine:
+up to 0.04 N·m for each drive wheel and 0.1 N·m for pan/tilt. Isaac writes native
+articulation actuation-force channels and reads them back as
+`JointState.effort`; this is applied actuator effort, not a measured joint
+reaction or connector load. After initial staging, motion comes from joint
+efforts, gravity, contacts, and constraints. The online path never replaces
+feedback execution with root-pose writes or external root wrenches.
+
+The separately authored `smores_diff_drive_dock_undock` and
+`smores_physical_driver_to_snake` presets now use capability checks instead of
+engine-name guards. Their authored physical execution under Isaac Sim remains
+unverified; the existing contact-profile validation covers the online presets.
+
 ## Algorithm and provenance
 
-The assembly layer implements root selection, planar unfolding, distance-based
-assignment, and depth-group scheduling from Liu, Lin, Kim, and Yim,
+The fresh-assembly path implements root selection, planar unfolding,
+distance-based assignment, and depth-group scheduling from Liu, Lin, Kim, and Yim,
 [Parallel Self-Assembly with SMORES-EP (ICRA 2020)](https://www.modlabupenn.org/wp-content/uploads/2022/03/liu_smores_assembly_2020.pdf).
 The [expanded journal paper](https://arxiv.org/pdf/2104.00800.pdf) supplies the
 branch-count root criterion and the reconfiguration parallelization in §6.4.
@@ -87,18 +147,35 @@ pair fixed, a deterministic Hungarian solver minimizes total straight-line
 assignment distance. This cost does not include obstacles, controller dynamics,
 or execution duration. Ties have deterministic ID/order resolution.
 
-Actions at the same tree depth are candidates for concurrent execution. The
-root's left/right face group precedes its pan/bottom group. Earlier groups must
-commit and settle before dependent groups start. Paper TOP maps to pack `pan`.
+For fresh, unconnected assembly, actions at the same tree depth are candidates
+for concurrent execution. The root's left/right face group precedes its
+pan/bottom group. Earlier groups must commit and settle before dependent groups
+start. Paper TOP maps to pack `pan`.
 Tree goals, unique connector use, a bijective fixed mapping, and distinct
 unfolded target locations are checked before execution. Moving wheel-face
 attachments requiring a helping module are explicitly rejected.
 
-Driver-to-Snake accepts the existing benchmark's explicit module correspondence,
-computes releases and new docking actions from initial/goal connector graphs,
-and preserves already-correct bonds. It does **not** implement the 2019 paper's
-general initial-to-goal graph correspondence search. The original scripted and
-authored physical demos remain separate references.
+Connected starts begin with an explicit module-to-goal correspondence. The planner
+computes releases and preserves already-correct bonds, then contracts those
+preserved components for scheduling. A component receives its required leaf
+components before moving toward its own parent. An attachment waits only for
+the child attachments that build its moving component; independent branches
+can progress concurrently. This leaf-inward order avoids attaching an
+incomplete train to the root while its remaining participant still needs an
+approach corridor. Dependencies and batches are derived from connector graphs,
+without benchmark module IDs or authored routes.
+
+The online Driver-to-Snake preset selects single-module execution: it releases
+movable trains, reassigns non-root modules by minimum travel when all movable
+bonds are released, and schedules their attachments parent-first. The default
+component-preserving mode retains the leaf-inward dependency order above.
+
+This connected-start scheduling is a ModSim policy, separate from the fresh
+assembly's depth barriers. Driver-to-Snake starts from the existing benchmark's
+explicit correspondence; its single-module mode may minimize non-root travel
+after release. It does **not** implement the 2019 paper's general initial-to-goal
+graph correspondence search. The original scripted and authored
+physical demos remain separate references.
 
 All planner code is an original implementation in this repository. No external
 research code, planner framework, or GUI dependency was added.
@@ -108,7 +185,7 @@ The five implementation stages map to these components:
 | Stage | Implementation |
 | --- | --- |
 | Goal and observation models | `modsim_robotics.planning.models`: immutable, serializable planner inputs and snapshots |
-| Assembly algorithm | `modsim_robotics.planning.assembly`: root choice, Hungarian assignment, depth groups, releases |
+| Assembly algorithm | `modsim_robotics.planning.assembly`: root choice, Hungarian assignment, fresh-assembly depth groups, connected-component dependencies, releases |
 | Navigation and concurrency | `modsim_robotics.planning.routing`: bounded route search, swept footprints, timed reservations |
 | Feedback execution | `modsim_robotics.runtime.online_planning`: scheduling, wheel control, capture, backoff, replanning |
 | SMORES integration | Two runtime demos, headless runner, and the Inspector's Planning tab; connected-train execution remains experimental |
@@ -134,12 +211,43 @@ drive center and rolling turns. Both the footprint profile and contact model
 are provisional; this is not a dynamics feasibility or collision-freedom proof.
 
 Reservations predict the remaining motion of active actions and hold their
-terminal occupancy. Runtime motion also checks measured clearance ahead. The
-final mating corridor excludes the intended receiving module and removes the
-extra navigation padding so legitimate close-packed docking is possible; other
-modules remain obstacles. Initial face-release padding can be escaped without
-increasing its overlap. A free future participant blocking an approach can be
-given an explicit clearance relocation before its docking dependencies are ready.
+terminal occupancy. Runtime motion also checks measured clearance ahead using
+the same axle-centred interpolation and pivot offset as route collision checks;
+it does not replace a turning train's arc with linear root translation. Before
+consuming a nearby waypoint, the executor also checks the following leg from
+the current measured pose, so a broad waypoint tolerance cannot trigger an
+unsafe early turn. The final mating corridor excludes the intended receiving
+module and removes the extra navigation padding so legitimate close-packed
+docking is possible; other modules remain obstacles. Fresh routes retain the
+existing face-release exception: at most 6 mm of conservative footprint overlap
+at departure may be retained within a 0.5 mm numerical slack allowance;
+clear obstacles receive no overlap allowance.
+`plan_route(..., allow_existing_overlap_escape=False)` keeps that default.
+Recovery after a failed attempt enables this flag: a motion primitive may
+retain pre-existing conservative overlap of any depth, using that primitive's
+departure pose plus the same 0.5 mm slack as its overlap budget. The terminal leg uses its
+own departure pose too. Each member/obstacle pair that was clear at departure
+still has zero overlap allowance, and reservations retain their ordinary
+clearance checks. This permits escape from conservative padding without
+globally enlarging the safety margin or growing an existing overlap beyond
+that bounded numerical allowance. The next-leg guard uses recovery attempts, and measured lookahead
+enables the same rule during recovery or wheel-driven retreat.
+
+A free future participant blocking an approach can be given an explicit
+clearance relocation before its docking dependencies are ready.
+That relocation has an explicit requesting action (`clearing_for`). The
+requester's entire moving component brakes while its participant moves aside;
+the controller does not hold only the reference module. A requester can own
+one relocation at a time, and active-motion ownership checks include every
+component member. Completion, retry, and failure release clearance ownership.
+Waiting for an owned relocation pauses the requester's progress-stall timer,
+while its overall 180 s action deadline remains in force.
+
+Train navigation follows drive-centre waypoints with measured heading feedback.
+Forward speed receives one heading-error cosine attenuation; train yaw uses
+the controller's bounded heading correction, which can command opposing wheel
+directions when needed. This remains a feedback controller approximation, not
+a convergence guarantee.
 
 Routing/scheduling runs at a separate cadence from effort control. Search has
 finite expansion and horizon bounds. Planning currently executes synchronously
@@ -166,7 +274,7 @@ needed and green when committed. Planned edges never become live graph edges.
 
 - measured XY module outlines, heading indicators, and recent movement trails;
 - dashed goal poses, generated routes, and footprint samples along those routes;
-- per-action depth groups, current phases, dependencies, and waiting reasons;
+- per-action dependency batches, current phases, dependencies, and waiting reasons;
 - an **Action history** chart: one row per docking action, with colored segments
   showing time spent in each state using simulation timestamps;
 - connector position, axis, and relative-velocity diagnostics for a selected action;
@@ -220,13 +328,33 @@ pytest tests/test_planning.py tests/test_online_planning.py \
   tests/test_runtime_planning_widgets.py
 ```
 
-The seven-module paper assembly has completed in headless MuJoCo in approximately
-328 simulated seconds with four replans. This is an observed integration result,
-not a completion guarantee across solver versions or arbitrary layouts.
-The connected Driver-to-Snake implementation currently remains a debugging case:
-multi-module train tracking and crowded approach clearance can exhaust its
-recovery/time bounds before the snake is formed. Search failure reports its
-bounds and is not a mathematical proof that the task is impossible. Helper
-lifting, loop closure, arbitrary 3D goals, general 2019 graph correspondence,
+The current Isaac measured-contact tire model has passed instrumented wheel
+forward/turn checks and genuine two-module online docking, without root control
+after initialization. The seven-module online assembly completed through the
+real Studio host/protocol at 120.926 simulated seconds with no replans. All
+six new goal actions committed, ending with the exact six goal bonds in one
+seven-module assembly, zero docking/undocking failures, and unchanged source
+pack files.
+
+The current-model Isaac online Driver-to-Snake integration completed through
+the real Studio host/protocol at 135.462 simulated seconds with two replans:
+one conservative-footprint escape and one alignment backoff. All four new goal
+actions completed, two correct bonds were preserved, and the final state had
+the exact six snake connections in one seven-module assembly. The run recorded
+ten successful docks including its six initial bonds, four successful releases,
+zero docking/undocking failures, and unchanged source pack files. This validates
+the supplied benchmark under the tested model; it does not guarantee completion
+for arbitrary scenes, solver versions, or hardware.
+
+The separate older authored MuJoCo `smores_physical_driver_to_snake` preset has
+a known controller limitation: with corrected roll measurement and tire
+friction a recorded run exhausted its former 210 s budget while approaching module 6 with module 7
+in the second replacement. Its full seven-module route is not validated by the Isaac online
+results above.
+
+Train tracking and crowded clearance still operate within finite recovery and
+time bounds. Search failure reports its bounds and is not a mathematical proof
+that the task is impossible. Helper lifting, loop closure, arbitrary 3D goals,
+general 2019 graph correspondence,
 perception/SLAM, arbitrary scene-obstacle import, and hardware execution remain
 outside this implementation.

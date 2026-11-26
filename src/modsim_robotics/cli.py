@@ -15,9 +15,12 @@ from rich.console import Console
 from rich.table import Table
 
 from modsim_robotics import __version__
-from modsim_robotics.backends.base import BackendCapabilities, BackendError, SupportsModuleKinematics
+from modsim_robotics.backends.base import (
+    BackendCapabilities,
+    BackendError,
+    SupportsModuleKinematics,
+)
 from modsim_robotics.backends.registry import (
-    DEFAULT_BACKEND,
     backend_capabilities,
     backend_entry,
     describe_backends,
@@ -422,6 +425,509 @@ def studio_command(
     raise typer.Exit(code=studio_main(resolved_pack, home=home))
 
 
+_RUNTIME_KINEMATIC_MBLOCKS = {
+    RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,
+    RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE,
+    RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE,
+}
+_RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES = {
+    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE,
+    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE,
+    RuntimeDemo.MBLOCKS_ONLINE_LATTICE,
+    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE,
+    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW,
+}
+_RUNTIME_PHYSICAL_SMORES_ROUTES = {
+    RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
+    RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
+    RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
+}
+_RUNTIME_PHYSICAL_MBLOCKS = _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES | {
+    RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT,
+}
+_RUNTIME_PHYSICAL_SMORES = _RUNTIME_PHYSICAL_SMORES_ROUTES | {
+    RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK,
+}
+_RUNTIME_DEFAULT_DURATION_S = {
+    RuntimeDemo.DOCK: 4.0,
+    RuntimeDemo.DOCK_UNDOCK: 6.0,
+    RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK: 12.0,
+    RuntimeDemo.SMORES_DRIVER_TO_SNAKE: 14.0,
+    RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE: 270.0,
+    RuntimeDemo.SMORES_ONLINE_ASSEMBLY: 360.0,
+    RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE: 360.0,
+    RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT: 8.0,
+    RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT: 5.0,
+    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE: 12.0,
+    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE: 12.0,
+    RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE: 24.0,
+    RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE: 28.0,
+    RuntimeDemo.MBLOCKS_ONLINE_LATTICE: 120.0,
+    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE: 180.0,
+    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW: 240.0,
+}
+
+
+def _runtime_cli_defaults(demo: RuntimeDemo) -> tuple[float, float, bool, float]:
+    """Resolve the selected demo's duration, timestep, gravity and root height.
+
+    Args:
+        demo: Selected demonstration, independent of presentation preferences.
+
+    Returns:
+        Duration in seconds, timestep in seconds, gravity/ground default and
+        root height in metres. Explicit CLI options override these defaults.
+    """
+    if demo in _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES:
+        dt_s = MAX_MOMENTUM_TIMESTEP_S
+    elif demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT:
+        dt_s = 0.00025
+    else:
+        dt_s = 0.002
+    if demo in _RUNTIME_PHYSICAL_MBLOCKS or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE:
+        height_m = 0.025
+    elif demo in _RUNTIME_PHYSICAL_SMORES:
+        height_m = 0.05
+    else:
+        height_m = 0.0
+    physical = demo in _RUNTIME_PHYSICAL_MBLOCKS or demo in _RUNTIME_PHYSICAL_SMORES
+    return _RUNTIME_DEFAULT_DURATION_S[demo], dt_s, physical, height_m
+
+
+def _runtime_cli_connector_gap(config: RuntimeInspectorConfig) -> float | None:
+    """Resolve pair-demo gap defaults after explicit overrides are validated.
+
+    Args:
+        config: CLI launch values retaining whether a gap was supplied.
+
+    Returns:
+        None for a scenario-owned route; otherwise the supplied gap or 0.02 m.
+    """
+    if (
+        config.demo in _RUNTIME_PHYSICAL_SMORES_ROUTES
+        or config.demo in _RUNTIME_KINEMATIC_MBLOCKS
+        or config.demo in _RUNTIME_PHYSICAL_MBLOCKS
+    ):
+        return None
+    return 0.02 if config.connector_gap_m is None else config.connector_gap_m
+
+
+def _runtime_cli_viewer_enabled(backend: str, viewer: bool | None) -> bool:
+    """Resolve native-viewer defaults and reject unsupported explicit requests.
+
+    Args:
+        backend: Explicit backend name selected by the CLI.
+        viewer: Explicit viewer choice, or None for the backend-aware default.
+
+    Returns:
+        Whether the native viewer should open beside the semantic Inspector.
+
+    Raises:
+        typer.Exit: A requested viewer is unsupported; reports to stderr and exits 2.
+    """
+    # Isaac owns its render window in the dedicated host, rather than exposing
+    # an in-process registry viewer. Other engines advertise their viewer.
+    try:
+        has_viewer = backend == "isaacsim" or backend_capabilities(backend).supports_external_viewer
+    except BackendError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    viewer_enabled = has_viewer if viewer is None else viewer
+    if viewer_enabled and not has_viewer:
+        typer.echo(
+            f"--viewer needs a backend with a native viewer; backend '{backend}' has none. "
+            "Use --no-viewer for the semantic Runtime Inspector only.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    return viewer_enabled
+
+
+def _validate_runtime_cli_fields(config: RuntimeInspectorConfig) -> None:
+    """Check numeric options and paired connectors in CLI diagnostic order.
+
+    Args:
+        config: CLI launch values in canonical SI units before gap defaults.
+
+    Raises:
+        typer.Exit: An invalid field was reported to stderr; exits 2.
+    """
+    _require_positive_finite(config.duration_s, "--duration")
+    _require_positive_finite(config.dt_s, "--dt")
+    _require_positive_finite(config.approach_m_s, "--approach")
+    _require_positive_finite(config.publish_hz, "--publish-hz")
+    _require_positive_finite(config.real_time_factor, "--speed")
+    if config.connector_gap_m is not None:
+        _require_finite(config.connector_gap_m, "--connector-gap")
+    _require_finite(config.orientation_rad, "--orientation")
+    _require_finite(config.height_m, "--height")
+    if config.connector_gap_m is not None and config.connector_gap_m < 0.0:
+        typer.echo("--connector-gap must not be negative.", err=True)
+        raise typer.Exit(code=2)
+    if config.retract_m_s is not None:
+        _require_finite(config.retract_m_s, "--retract")
+        if config.retract_m_s < 0.0:
+            typer.echo("--retract must not be negative.", err=True)
+            raise typer.Exit(code=2)
+    if config.undock_at_s is not None:
+        _require_finite(config.undock_at_s, "--undock-at")
+        if config.undock_at_s < 0.0:
+            typer.echo("--undock-at must not be negative.", err=True)
+            raise typer.Exit(code=2)
+    if (config.fixed_connector is None) != (config.moving_connector is None):
+        typer.echo(
+            "--fixed-connector and --moving-connector must be supplied together",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
+def _validate_runtime_cli_demo(config: RuntimeInspectorConfig) -> None:
+    """Apply demo-owned option restrictions after general CLI field checks.
+
+    Args:
+        config: CLI launch values retaining explicit gap and retract options.
+
+    Raises:
+        typer.Exit: Incompatible options were reported to stderr; exits 2.
+    """
+    if config.demo is RuntimeDemo.SMORES_DRIVER_TO_SNAKE:
+        _validate_runtime_cli_scripted_smores(config)
+    elif config.demo in _RUNTIME_KINEMATIC_MBLOCKS:
+        _validate_runtime_cli_kinematic_mblocks(config)
+    elif config.demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT:
+        _validate_runtime_cli_momentum_mblocks(config)
+    elif config.demo in _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES:
+        _validate_runtime_cli_physical_mblocks(config)
+    elif config.demo is RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK:
+        _validate_runtime_cli_smores_pair(config)
+    elif config.demo in _RUNTIME_PHYSICAL_SMORES_ROUTES:
+        _validate_runtime_cli_smores_routes(config)
+
+
+def _validate_runtime_cli_scripted_smores(config: RuntimeInspectorConfig) -> None:
+    """Reject overrides of scripted SMORES actions and staging.
+
+    Args:
+        config: CLI launch values in canonical SI units before gap defaults.
+
+    Raises:
+        typer.Exit: An incompatible setting was reported to stderr; exits 2.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        typer.echo(
+            "--demo smores_driver_to_snake defines its connector actions; "
+            "do not supply --fixed-connector or --moving-connector.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.undock_at_s is not None:
+        typer.echo(
+            "--demo smores_driver_to_snake defines its own releases; do not supply --undock-at.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.orientation_rad != 0.0:
+        typer.echo(
+            "--demo smores_driver_to_snake uses the paper's nominal orientations; "
+            "do not supply --orientation.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.gravity or config.ground:
+        typer.echo(
+            "--demo smores_driver_to_snake currently requires --no-gravity and no "
+            "ground plane; supported locomotion is not implemented yet.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
+def _validate_runtime_cli_kinematic_mblocks(config: RuntimeInspectorConfig) -> None:
+    """Reject overrides of kinematic M-Blocks geometry and gravity.
+
+    Args:
+        config: CLI launch values in canonical SI units before gap defaults.
+
+    Raises:
+        typer.Exit: An incompatible setting was reported to stderr; exits 2.
+    """
+    demo_name = config.demo.value
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        typer.echo(
+            f"--demo {demo_name} defines its connector actions; "
+            "do not supply --fixed-connector or --moving-connector.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.undock_at_s is not None:
+        typer.echo(
+            f"--demo {demo_name} defines its own releases; do not supply --undock-at.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.connector_gap_m is not None:
+        typer.echo(
+            f"--demo {demo_name} defines exact edge-pivot routes; do not supply --connector-gap.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.retract_m_s is not None:
+        typer.echo(
+            f"--demo {demo_name} defines exact edge-pivot routes; do not supply --retract.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.orientation_rad != 0.0:
+        typer.echo(
+            f"--demo {demo_name} defines its face orientations; do not supply --orientation.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.gravity or config.ground:
+        typer.echo(
+            f"--demo {demo_name} is explicitly kinematic; "
+            "do not enable gravity or the ground plane.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
+def _validate_runtime_cli_momentum_mblocks(config: RuntimeInspectorConfig) -> None:
+    """Check the momentum pivot owns transitions and uses MuJoCo dynamics.
+
+    Args:
+        config: CLI launch values in canonical SI units before gap defaults.
+
+    Raises:
+        typer.Exit: An incompatible setting was reported to stderr; exits 2.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        typer.echo(
+            "--demo mblocks_momentum_pivot defines its face and edge connector "
+            "transitions; do not supply --fixed-connector or --moving-connector.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.undock_at_s is not None:
+        typer.echo(
+            "--demo mblocks_momentum_pivot controls its own releases; do not supply --undock-at.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.connector_gap_m is not None:
+        typer.echo(
+            "--demo mblocks_momentum_pivot defines its initial face-connected scene; "
+            "do not supply --connector-gap.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.retract_m_s is not None:
+        typer.echo(
+            "--demo mblocks_momentum_pivot is flywheel-driven; do not supply --retract.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.orientation_rad != 0.0:
+        typer.echo(
+            "--demo mblocks_momentum_pivot defines its cube orientation; "
+            "do not supply --orientation.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    _validate_runtime_cli_mblocks_dynamics(config)
+
+
+def _validate_runtime_cli_physical_mblocks(config: RuntimeInspectorConfig) -> None:
+    """Check physical M-Blocks sequences own transitions and staging.
+
+    Args:
+        config: CLI launch values in canonical SI units before gap defaults.
+
+    Raises:
+        typer.Exit: An incompatible setting was reported to stderr; exits 2.
+    """
+    demo_name = config.demo.value
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        typer.echo(
+            f"--demo {demo_name} defines its connector "
+            "transitions; do not supply --fixed-connector or --moving-connector.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.undock_at_s is not None:
+        typer.echo(
+            f"--demo {demo_name} controls its own releases; do not supply --undock-at.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.connector_gap_m is not None:
+        typer.echo(
+            f"--demo {demo_name} defines its initial scene; do not supply --connector-gap.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.retract_m_s is not None:
+        typer.echo(
+            f"--demo {demo_name} is flywheel-driven; do not supply --retract.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.orientation_rad != 0.0:
+        typer.echo(
+            f"--demo {demo_name} defines its cube orientations; do not supply --orientation.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    _validate_runtime_cli_mblocks_dynamics(config)
+
+
+def _validate_runtime_cli_smores_pair(config: RuntimeInspectorConfig) -> None:
+    """Check the authored SMORES pair owns contacts and release timing.
+
+    Args:
+        config: CLI launch values in canonical SI units before gap defaults.
+
+    Raises:
+        typer.Exit: An incompatible setting was reported to stderr; exits 2.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        typer.echo(
+            "--demo smores_diff_drive_dock_undock uses fixed bottom and moving pan; "
+            "do not supply --fixed-connector or --moving-connector.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.undock_at_s is not None:
+        typer.echo(
+            "--demo smores_diff_drive_dock_undock performs its own release; "
+            "do not supply --undock-at.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.orientation_rad != 0.0:
+        typer.echo(
+            "--demo smores_diff_drive_dock_undock keeps both modules upright; "
+            "do not supply --orientation.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    _validate_runtime_cli_smores_dynamics(config)
+    if config.retract_m_s == 0.0:
+        typer.echo(
+            "--demo smores_diff_drive_dock_undock requires --retract > 0.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
+def _validate_runtime_cli_smores_routes(config: RuntimeInspectorConfig) -> None:
+    """Check wheel-driven SMORES routes own initial staging and actions.
+
+    Args:
+        config: CLI launch values in canonical SI units before gap defaults.
+
+    Raises:
+        typer.Exit: An incompatible setting was reported to stderr; exits 2.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        typer.echo(
+            f"--demo {config.demo.value} defines its connector actions; "
+            "do not supply --fixed-connector or --moving-connector.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.undock_at_s is not None:
+        typer.echo(
+            f"--demo {config.demo.value} defines its own releases; do not supply --undock-at.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.connector_gap_m is not None:
+        typer.echo(
+            f"--demo {config.demo.value} defines its initial "
+            "seven-module staging; do not supply --connector-gap.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.retract_m_s is not None:
+        typer.echo(
+            f"--demo {config.demo.value} defines its wheel-driven routes; do not supply --retract.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.orientation_rad != 0.0:
+        typer.echo(
+            f"--demo {config.demo.value} keeps the staged modules "
+            "upright; do not supply --orientation.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    _validate_runtime_cli_smores_dynamics(config)
+
+
+def _validate_runtime_cli_mblocks_dynamics(config: RuntimeInspectorConfig) -> None:
+    """Check ground support and flywheel timing for physical M-Blocks demos.
+
+    Args:
+        config: Resolved physical CLI launch values in canonical SI units.
+
+    Raises:
+        typer.Exit: Unsupported dynamics were reported to stderr; exits 2.
+    """
+    demo_name = config.demo.value
+    if not config.gravity or not config.ground:
+        typer.echo(
+            f"--demo {demo_name} requires gravity and ground; "
+            "do not pass --no-gravity or --no-ground.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.height_m < 0.025:
+        typer.echo(f"--demo {demo_name} requires --height >= 0.025.", err=True)
+        raise typer.Exit(code=2)
+    if config.dt_s > MAX_MOMENTUM_TIMESTEP_S:
+        impulse = (
+            "its flywheel brake impulse"
+            if config.demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT
+            else "its flywheel brake impulses"
+        )
+        typer.echo(
+            f"--demo {demo_name} requires --dt <= {MAX_MOMENTUM_TIMESTEP_S:g} for {impulse}.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
+def _validate_runtime_cli_smores_dynamics(config: RuntimeInspectorConfig) -> None:
+    """Check ground support, tire clearance and physical SMORES timing.
+
+    Args:
+        config: Resolved physical CLI launch values in canonical SI units.
+
+    Raises:
+        typer.Exit: Unsupported dynamics were reported to stderr; exits 2.
+    """
+    demo_name = config.demo.value
+    if not config.gravity or not config.ground:
+        typer.echo(
+            f"--demo {demo_name} requires gravity and ground; "
+            "do not pass --no-gravity or --no-ground.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if config.height_m < 0.04:
+        typer.echo(f"--demo {demo_name} requires --height >= 0.04.", err=True)
+        raise typer.Exit(code=2)
+    if config.dt_s > MAX_PHYSICAL_TIMESTEP_S:
+        typer.echo(
+            f"--demo {demo_name} requires --dt <= "
+            f"{MAX_PHYSICAL_TIMESTEP_S:g} for its tuned contact/controller model.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
 @app.command("runtime", cls=UnitAwareCommand)
 def runtime_command(
     pack_path: PackPathArg = None,
@@ -497,8 +1003,15 @@ def runtime_command(
             "--viewer/--no-viewer",
             help=(
                 "Open the backend's native 3D viewer beside the Runtime Inspector. "
-                "Defaults to on for MuJoCo and off for other backends."
+                "Defaults to on for MuJoCo and Isaac Sim, and off for other backends."
             ),
+        ),
+    ] = None,
+    isaacsim_python: Annotated[
+        Path | None,
+        typer.Option(
+            "--isaacsim-python",
+            help="Dedicated Isaac Sim Python executable; defaults to MODSIM_ISAACSIM_PYTHON.",
         ),
     ] = None,
     pack_override: PackPathOpt = None,
@@ -514,395 +1027,32 @@ def runtime_command(
         else None
     )
     resolved_pack = _resolve_cli_pack(pack_path, pack_override, home)
-    capabilities = _demo_backend_capabilities(demo, backend)
-    physical_pair = demo is RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK
-    physical_reconfiguration = demo in {
-        RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
-        RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
-        RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
-    }
-    mblocks_kinematic_pivot = demo is RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT
-    mblocks_momentum_pivot = demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT
-    mblocks_twelve_module_line = demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE
-    mblocks_physical_twelve_module_line = demo is RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE
-    mblocks_twelve_module_staircase = demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
-    mblocks_physical_twelve_module_staircase = (
-        demo is RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE
+    default_duration_s, default_dt_s, physical_demo, default_height_m = _runtime_cli_defaults(demo)
+    config = RuntimeInspectorConfig(
+        pack_path=resolved_pack,
+        demo=demo,
+        module_type=module_type,
+        backend=backend,
+        fixed_connector=fixed_connector,
+        moving_connector=moving_connector,
+        connector_gap_m=connector_gap_m,
+        orientation_rad=orientation_rad,
+        approach_m_s=approach_m_s,
+        retract_m_s=retract_m_s,
+        duration_s=default_duration_s if duration_s is None else duration_s,
+        dt_s=default_dt_s if dt_s is None else dt_s,
+        undock_at_s=undock_at_s,
+        gravity=physical_demo if gravity is None else gravity,
+        ground=physical_demo if ground is None else ground,
+        height_m=default_height_m if height_m is None else height_m,
+        view_id=view_id,
+        publish_hz=publish_hz,
+        real_time_factor=real_time_factor,
     )
-    mblocks_kinematic = (
-        mblocks_kinematic_pivot or mblocks_twelve_module_line or mblocks_twelve_module_staircase
-    )
-    physical_mblocks_sequence = (
-        mblocks_physical_twelve_module_line
-        or mblocks_physical_twelve_module_staircase
-        or demo
-        in {
-            RuntimeDemo.MBLOCKS_ONLINE_LATTICE,
-            RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE,
-            RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW,
-        }
-    )
-    physical_mblocks = mblocks_momentum_pivot or physical_mblocks_sequence
-    physical_smores = physical_pair or physical_reconfiguration
-    physical_demo = physical_smores or physical_mblocks
-    resolved_duration_s = (
-        duration_s
-        if duration_s is not None
-        else {
-            RuntimeDemo.DOCK: 4.0,
-            RuntimeDemo.DOCK_UNDOCK: 6.0,
-            RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK: 12.0,
-            RuntimeDemo.SMORES_DRIVER_TO_SNAKE: 14.0,
-            RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE: 270.0,
-            RuntimeDemo.SMORES_ONLINE_ASSEMBLY: 360.0,
-            RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE: 360.0,
-            RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT: 8.0,
-            RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT: 5.0,
-            RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE: 12.0,
-            RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE: 12.0,
-            RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE: 24.0,
-            RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE: 28.0,
-            RuntimeDemo.MBLOCKS_ONLINE_LATTICE: 120.0,
-            RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE: 180.0,
-            RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW: 240.0,
-        }[demo]
-    )
-    if dt_s is not None:
-        resolved_dt_s = dt_s
-    elif physical_mblocks_sequence:
-        resolved_dt_s = MAX_MOMENTUM_TIMESTEP_S
-    elif physical_mblocks:
-        resolved_dt_s = 0.00025
-    else:
-        resolved_dt_s = 0.002
-    resolved_gravity = physical_demo if gravity is None else gravity
-    resolved_ground = physical_demo if ground is None else ground
-    if height_m is None:
-        resolved_height_m = (
-            0.025
-            if physical_mblocks or mblocks_twelve_module_staircase
-            else (0.05 if physical_smores else 0.0)
-        )
-    else:
-        resolved_height_m = height_m
-    _require_positive_finite(resolved_duration_s, "--duration")
-    _require_positive_finite(resolved_dt_s, "--dt")
-    _require_positive_finite(approach_m_s, "--approach")
-    _require_positive_finite(publish_hz, "--publish-hz")
-    _require_positive_finite(real_time_factor, "--speed")
-    if connector_gap_m is not None:
-        _require_finite(connector_gap_m, "--connector-gap")
-    _require_finite(orientation_rad, "--orientation")
-    _require_finite(resolved_height_m, "--height")
-    if connector_gap_m is not None and connector_gap_m < 0.0:
-        typer.echo("--connector-gap must not be negative.", err=True)
-        raise typer.Exit(code=2)
-    if retract_m_s is not None:
-        _require_finite(retract_m_s, "--retract")
-        if retract_m_s < 0.0:
-            typer.echo("--retract must not be negative.", err=True)
-            raise typer.Exit(code=2)
-    if undock_at_s is not None:
-        _require_finite(undock_at_s, "--undock-at")
-        if undock_at_s < 0.0:
-            typer.echo("--undock-at must not be negative.", err=True)
-            raise typer.Exit(code=2)
-    if (fixed_connector is None) != (moving_connector is None):
-        typer.echo(
-            "--fixed-connector and --moving-connector must be supplied together",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-    if demo is RuntimeDemo.SMORES_DRIVER_TO_SNAKE:
-        if fixed_connector is not None or moving_connector is not None:
-            typer.echo(
-                "--demo smores_driver_to_snake defines its connector actions; "
-                "do not supply --fixed-connector or --moving-connector.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if undock_at_s is not None:
-            typer.echo(
-                "--demo smores_driver_to_snake defines its own releases; "
-                "do not supply --undock-at.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if orientation_rad != 0.0:
-            typer.echo(
-                "--demo smores_driver_to_snake uses the paper's nominal orientations; "
-                "do not supply --orientation.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_gravity or resolved_ground:
-            typer.echo(
-                "--demo smores_driver_to_snake currently requires --no-gravity and no "
-                "ground plane; supported locomotion is not implemented yet.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-    if mblocks_kinematic:
-        demo_name = demo.value
-        if fixed_connector is not None or moving_connector is not None:
-            typer.echo(
-                f"--demo {demo_name} defines its connector actions; "
-                "do not supply --fixed-connector or --moving-connector.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if undock_at_s is not None:
-            typer.echo(
-                f"--demo {demo_name} defines its own releases; do not supply --undock-at.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if connector_gap_m is not None:
-            typer.echo(
-                f"--demo {demo_name} defines exact edge-pivot routes; "
-                "do not supply --connector-gap.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if retract_m_s is not None:
-            typer.echo(
-                f"--demo {demo_name} defines exact edge-pivot routes; do not supply --retract.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if orientation_rad != 0.0:
-            typer.echo(
-                f"--demo {demo_name} defines its face orientations; do not supply --orientation.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_gravity or resolved_ground:
-            typer.echo(
-                f"--demo {demo_name} is explicitly kinematic; "
-                "do not enable gravity or the ground plane.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-    if mblocks_momentum_pivot:
-        if fixed_connector is not None or moving_connector is not None:
-            typer.echo(
-                "--demo mblocks_momentum_pivot defines its face and edge connector "
-                "transitions; do not supply --fixed-connector or --moving-connector.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if undock_at_s is not None:
-            typer.echo(
-                "--demo mblocks_momentum_pivot controls its own releases; "
-                "do not supply --undock-at.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if connector_gap_m is not None:
-            typer.echo(
-                "--demo mblocks_momentum_pivot defines its initial face-connected scene; "
-                "do not supply --connector-gap.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if retract_m_s is not None:
-            typer.echo(
-                "--demo mblocks_momentum_pivot is flywheel-driven; do not supply --retract.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if orientation_rad != 0.0:
-            typer.echo(
-                "--demo mblocks_momentum_pivot defines its cube orientation; "
-                "do not supply --orientation.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if not resolved_gravity or not resolved_ground:
-            typer.echo(
-                "--demo mblocks_momentum_pivot requires gravity and ground; "
-                "do not pass --no-gravity or --no-ground.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_height_m < 0.025:
-            typer.echo(
-                "--demo mblocks_momentum_pivot requires --height >= 0.025.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_dt_s > MAX_MOMENTUM_TIMESTEP_S:
-            typer.echo(
-                "--demo mblocks_momentum_pivot requires --dt <= "
-                f"{MAX_MOMENTUM_TIMESTEP_S:g} for its flywheel brake impulse.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-    if physical_mblocks_sequence:
-        demo_name = demo.value
-        if fixed_connector is not None or moving_connector is not None:
-            typer.echo(
-                f"--demo {demo_name} defines its connector "
-                "transitions; do not supply --fixed-connector or --moving-connector.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if undock_at_s is not None:
-            typer.echo(
-                f"--demo {demo_name} controls its own releases; do not supply --undock-at.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if connector_gap_m is not None:
-            typer.echo(
-                f"--demo {demo_name} defines its initial scene; do not supply --connector-gap.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if retract_m_s is not None:
-            typer.echo(
-                f"--demo {demo_name} is flywheel-driven; do not supply --retract.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if orientation_rad != 0.0:
-            typer.echo(
-                f"--demo {demo_name} defines its cube orientations; do not supply --orientation.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if not resolved_gravity or not resolved_ground:
-            typer.echo(
-                f"--demo {demo_name} requires gravity and ground; "
-                "do not pass --no-gravity or --no-ground.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_height_m < 0.025:
-            typer.echo(
-                f"--demo {demo_name} requires --height >= 0.025.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_dt_s > MAX_MOMENTUM_TIMESTEP_S:
-            typer.echo(
-                f"--demo {demo_name} requires --dt <= "
-                f"{MAX_MOMENTUM_TIMESTEP_S:g} for its flywheel brake impulses.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-    if physical_pair:
-        if fixed_connector is not None or moving_connector is not None:
-            typer.echo(
-                "--demo smores_diff_drive_dock_undock uses fixed bottom and moving pan; "
-                "do not supply --fixed-connector or --moving-connector.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if undock_at_s is not None:
-            typer.echo(
-                "--demo smores_diff_drive_dock_undock performs its own release; "
-                "do not supply --undock-at.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if orientation_rad != 0.0:
-            typer.echo(
-                "--demo smores_diff_drive_dock_undock keeps both modules upright; "
-                "do not supply --orientation.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if not resolved_gravity or not resolved_ground:
-            typer.echo(
-                "--demo smores_diff_drive_dock_undock requires gravity and ground; "
-                "do not pass --no-gravity or --no-ground.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_height_m < 0.04:
-            typer.echo(
-                "--demo smores_diff_drive_dock_undock requires --height >= 0.04.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_dt_s > MAX_PHYSICAL_TIMESTEP_S:
-            typer.echo(
-                "--demo smores_diff_drive_dock_undock requires --dt <= "
-                f"{MAX_PHYSICAL_TIMESTEP_S:g} for its tuned contact/controller model.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if retract_m_s == 0.0:
-            typer.echo(
-                "--demo smores_diff_drive_dock_undock requires --retract > 0.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-    if physical_reconfiguration:
-        if fixed_connector is not None or moving_connector is not None:
-            typer.echo(
-                f"--demo {demo.value} defines its connector actions; "
-                "do not supply --fixed-connector or --moving-connector.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if undock_at_s is not None:
-            typer.echo(
-                f"--demo {demo.value} defines its own releases; do not supply --undock-at.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if connector_gap_m is not None:
-            typer.echo(
-                f"--demo {demo.value} defines its initial "
-                "seven-module staging; do not supply --connector-gap.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if retract_m_s is not None:
-            typer.echo(
-                f"--demo {demo.value} defines its wheel-driven routes; do not supply --retract.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if orientation_rad != 0.0:
-            typer.echo(
-                f"--demo {demo.value} keeps the staged modules "
-                "upright; do not supply --orientation.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if not resolved_gravity or not resolved_ground:
-            typer.echo(
-                f"--demo {demo.value} requires gravity and ground; "
-                "do not pass --no-gravity or --no-ground.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_height_m < 0.04:
-            typer.echo(
-                f"--demo {demo.value} requires --height >= 0.04.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_dt_s > MAX_PHYSICAL_TIMESTEP_S:
-            typer.echo(
-                f"--demo {demo.value} requires --dt <= "
-                f"{MAX_PHYSICAL_TIMESTEP_S:g} for its tuned contact/controller model.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-
-    has_viewer = capabilities.supports_external_viewer
-    viewer_enabled = has_viewer if viewer is None else viewer
-    if viewer_enabled and not has_viewer:
-        typer.echo(
-            f"--viewer needs a backend with a native viewer; backend '{backend}' has none. "
-            "Use --no-viewer for the semantic Runtime Inspector only.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
+    _validate_runtime_cli_fields(config)
+    _validate_runtime_cli_demo(config)
+    _demo_backend_capabilities(demo, backend)
+    viewer_enabled = _runtime_cli_viewer_enabled(backend, viewer)
 
     try:
         from modsim_robotics_studio.runtime_app import main as runtime_main
@@ -914,32 +1064,17 @@ def runtime_command(
         )
         raise typer.Exit(code=2) from error
 
-    config = RuntimeInspectorConfig(
-        pack_path=resolved_pack,
-        demo=demo,
-        module_type=module_type,
-        backend=backend,
-        fixed_connector=fixed_connector,
-        moving_connector=moving_connector,
-        connector_gap_m=(
-            None
-            if physical_reconfiguration or mblocks_kinematic or physical_mblocks
-            else (0.02 if connector_gap_m is None else connector_gap_m)
-        ),
-        orientation_rad=orientation_rad,
-        approach_m_s=approach_m_s,
-        retract_m_s=retract_m_s,
-        duration_s=resolved_duration_s,
-        dt_s=resolved_dt_s,
-        undock_at_s=undock_at_s,
-        gravity=resolved_gravity,
-        ground=resolved_ground,
-        height_m=resolved_height_m,
-        view_id=view_id,
-        publish_hz=publish_hz,
+    config = replace(
+        config,
+        connector_gap_m=_runtime_cli_connector_gap(config),
         viewer_enabled=viewer_enabled,
-        real_time_factor=real_time_factor,
     )
+    if isaacsim_python is not None:
+        raise typer.Exit(
+            code=runtime_main(
+                config, home=home, preferences=preferences, isaacsim_python=isaacsim_python
+            )
+        )
     raise typer.Exit(code=runtime_main(config, home=home, preferences=preferences))
 
 
@@ -1336,6 +1471,13 @@ def run_command(
     real_time_factor: RealTimeFactorOpt = 1.0,
     view_id: ModelViewOpt = None,
     viewer: ViewerOpt = None,
+    isaacsim_python: Annotated[
+        Path | None,
+        typer.Option(
+            "--isaacsim-python",
+            help="Inspector mode: dedicated Isaac Python; otherwise uses MODSIM_ISAACSIM_PYTHON.",
+        ),
+    ] = None,
     output: OutputOpt = OutputFormat.TEXT,
     pack_override: PackPathOpt = None,
     home: HomeOpt = None,
@@ -1387,6 +1529,7 @@ def run_command(
             publish_hz=publish_hz,
             real_time_factor=real_time_factor,
             viewer=viewer,
+            isaacsim_python=isaacsim_python,
             length_unit=length_unit,
             angle_unit=angle_unit,
             time_unit=time_unit,

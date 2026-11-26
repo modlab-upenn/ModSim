@@ -124,6 +124,8 @@ class RuntimeInspectorPresenter:
     def __init__(self) -> None:
         self._positions: dict[str, Point2D] = {}
         self._events: dict[int, RuntimeEventRow] = {}
+        self._event_rows: tuple[RuntimeEventRow, ...] | None = ()
+        self._events_in_sequence_order = True
         self._event_cursor: int | None = None
         self._selection: GraphSelection | None = None
         self._frame: RuntimeInspectorFrame | None = None
@@ -354,16 +356,31 @@ class RuntimeInspectorPresenter:
                 raise RuntimeEventSequenceError(
                     f"runtime event sequence {event.sequence} has conflicting contents"
                 )
-            self._events[event.sequence] = event
+            if existing is None:
+                if self._events and event.sequence < next(reversed(self._events)):
+                    self._events_in_sequence_order = False
+                self._events[event.sequence] = event
+                self._event_rows = None
 
         if stop > self._event_cursor:
-            expected = set(range(self._event_cursor, stop))
-            missing = sorted(expected.difference(self._events))
-            if missing:
-                raise RuntimeEventSequenceError(
-                    f"runtime event delta is missing sequence {missing[0]}"
-                )
+            for sequence in range(self._event_cursor, stop):
+                if sequence not in self._events:
+                    raise RuntimeEventSequenceError(
+                        f"runtime event delta is missing sequence {sequence}"
+                    )
             self._event_cursor = stop
+
+    def _ordered_events(self) -> tuple[RuntimeEventRow, ...]:
+        if self._event_rows is None:
+            # Normal deltas arrive in sequence order. Late historical deltas
+            # still use the same sorted presentation as before, while frames
+            # without new events share one immutable history tuple.
+            self._event_rows = (
+                tuple(self._events.values())
+                if self._events_in_sequence_order
+                else tuple(self._events[index] for index in sorted(self._events))
+            )
+        return self._event_rows
 
     def _sync_layout(self, view: ModuleTopologyGraphView) -> None:
         node_ids = tuple(node.id for node in view.nodes)
@@ -435,7 +452,7 @@ class RuntimeInspectorPresenter:
         return RuntimePresentation(
             nodes=nodes,
             edges=edges,
-            events=tuple(self._events[index] for index in sorted(self._events)),
+            events=self._ordered_events(),
             selection=selection,
             source_text=_source_text(view),
             status_text=_status_text(frame),
@@ -459,7 +476,7 @@ class RuntimeInspectorPresenter:
         )
         return CubicLatticePresentation(
             geometry=geometry,
-            events=tuple(self._events[index] for index in sorted(self._events)),
+            events=self._ordered_events(),
             selection=selection,
             source_text=_source_text(view),
             status_text=_status_text(frame),
@@ -472,8 +489,8 @@ class RuntimeInspectorPresenter:
         self,
         presentation: RuntimeInspectorPresentation,
     ) -> RuntimeInspectorPresentation:
-        events = tuple(self._events[index] for index in sorted(self._events))
-        if events == presentation.events:
+        events = self._ordered_events()
+        if events is presentation.events:
             return presentation
         return replace(presentation, events=events)
 

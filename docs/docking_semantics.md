@@ -5,8 +5,9 @@ is a roadmap; when the two differ, this document and the code under
 `src/modsim_robotics/core`, `src/modsim_robotics/connectors`, `src/modsim_robotics/backends`, and
 `src/modsim_robotics/runtime` describe what actually runs.
 
-Format 0.1 covers the full semantic pipeline against the mock backend and fixed
-plus hinge connection execution under the optional MuJoCo adapter. Section 9
+Format 0.1 covers the full semantic pipeline against the mock backend, fixed
+plus hinge execution under the optional MuJoCo adapter, and measured fixed
+connections in the developing Isaac Sim adapter. Section 9
 records the implemented reserved-constraint bridge and its remaining physics
 limitations. Point-to-surface (continuous) docking, where a point connector
 attaches anywhere on a surface connector that several connectors share, runs
@@ -183,6 +184,14 @@ Roll is the signed angle about the shared docking axis, measured between
 in-plane reference directions taken from each connector frame. The connector's
 own x axis is preferred; when x is parallel to the docking axis the projection
 degenerates and y, then z, are tried in turn.
+
+Each frame chooses that reference perpendicular to **its own measured docking
+axis**. The signed-angle calculation then projects both references onto the
+shared comparison plane. Using the other connector's axis to choose a reference
+would let a small physical tilt turn the frame's docking direction into a false
+roll reference, hiding or inventing pan rotation. Acceptance and pan-roll
+feedback use the same convention, including when the connectors are slightly
+tilted within their alignment tolerance.
 
 The roll is snapped to the nearest value in `allowed_orientations.values_rad`.
 Both sides are checked — side A against `roll`, side B against `-roll` — and the
@@ -686,14 +695,38 @@ print(session.metrics().as_dict())
 ## 12. Not yet implemented
 
 ```text
-an Isaac Sim adapter
+Isaac Sim hinge/compliant connections, nominal snapping, and force feedback
 articulated kinematics in the mock backend
 ALIGNING and LOAD_BEARING lifecycle transitions driven by the engine
 custom physical connections, and ball execution in the mock backend
 compliant connection translation in the MuJoCo adapter
-connector load estimates beyond a single constraint-force magnitude
-constraint moment/wrench reporting beyond scalar equality-force conventions
+lifecycle decisions from normal/shear force and bending/twist moment limits
 position/velocity joint-command implementations and actuator catalogs
 general or autonomous docking, approach, and reconfiguration planning
 richer Studio lifecycle, contact-force, and metric-plot panels
 ```
+
+## 13. The Isaac Sim fixed-joint bridge
+
+The developing Isaac adapter supports measured-pose rigid fixed connections.
+Compatibility, acceptance, guards, orientation labels, assemblies, and events
+remain the core pipeline described above. The adapter authors a USD fixed
+joint between the two measured rigid links, flushes the change to PhysX, and
+requires native creation confirmation before returning an accepted handle.
+An unconfirmed joint is removed and the request is refused; a USD prim alone
+cannot justify `DockCommitted`.
+
+The joint is excluded from the robots' internal articulations and disables
+collision only between its two linked bodies. Other body contacts and existing
+collision filters remain intact. Removal flushes the edit and requires native
+destruction confirmation before `UndockCommitted`; it applies no separating
+impulse. Nominal snapping, non-fixed joints, compliance, and constraint-force
+feedback are explicitly unsupported.
+
+The bounded developer demo performs initial placement and velocity setup only
+once. PhysX then coasts the pair into measured contact, holds the committed
+joint for 0.5 s, and integrates an outward external force after release.
+Generic Cube uses front-to-rear connectors; passive five-link SMORES-EP uses
+bottom-to-pan. Both run without gravity or ground. This is a docking bridge
+review, without wheel locomotion or magnetic attraction. See the
+[implementation and commands](contribute/isaacsim-backend.md).

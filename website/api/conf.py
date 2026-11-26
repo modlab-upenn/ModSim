@@ -12,10 +12,20 @@ PACKAGE = ROOT / "src" / "modsim_robotics"
 # Only this local extension directory is imported; application packages stay out
 # of sys.path and AutoAPI reads their source statically.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scope import API_MODULES, PARSED_MODULES  # noqa: E402
+from scope import (  # noqa: E402
+    API_MODULES,
+    EXTRA_API_MODULES,
+    EXTRA_PARSED_MODULES,
+    PARSED_MODULES,
+)
+
+PUBLISHED_PACKAGES = {"modsim_robotics": API_MODULES, **EXTRA_API_MODULES}
+PARSED_PACKAGES = {"modsim_robotics": PARSED_MODULES, **EXTRA_PARSED_MODULES}
 
 DOCUMENTED_NAMES = {
-    "modsim_robotics." + path.removesuffix(".py").replace("/", ".") for path in API_MODULES
+    (package + "." + path.removesuffix(".py").replace("/", ".")).removesuffix(".__init__")
+    for package, paths in PUBLISHED_PACKAGES.items()
+    for path in paths
 }
 
 project = "ModSim Python API"
@@ -41,19 +51,21 @@ root_doc = "index"
 # modules. Their package overview pages are not part of the public scope, so
 # exclude only those exact index files from Sphinx's source discovery.
 exclude_patterns = [
-    "autoapi/modsim_robotics/" + path.removesuffix("/__init__.py") + "/index.rst"
-    for path in sorted(PARSED_MODULES - API_MODULES)
+    "autoapi/" + package + "/" + path.removesuffix("/__init__.py") + "/index.rst"
+    for package, paths in PARSED_PACKAGES.items()
+    for path in sorted(paths - PUBLISHED_PACKAGES.get(package, set()))
     if path.endswith("/__init__.py")
 ]
 
 # AutoAPI parses original Python source with Astroid rather than importing it.
 # AutoAPI's generated rst is relative to the staged source tree, which build.py
 # places under website/.generated/api/source rather than this authored directory.
-autoapi_dirs = [str(PACKAGE)]
+autoapi_dirs = [str(ROOT / "src" / package) for package in sorted(PARSED_PACKAGES)]
 autoapi_ignore = [
     str(path)
-    for path in sorted(PACKAGE.rglob("*.py"))
-    if path.relative_to(PACKAGE).as_posix() not in PARSED_MODULES
+    for package, paths in PARSED_PACKAGES.items()
+    for path in sorted((ROOT / "src" / package).rglob("*.py"))
+    if path.relative_to(ROOT / "src" / package).as_posix() not in paths
 ]
 autoapi_root = "autoapi"
 autoapi_keep_files = True

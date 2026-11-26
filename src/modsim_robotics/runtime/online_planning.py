@@ -125,6 +125,7 @@ class _Execution:
     velocity_m_s: float | None = None
     intervals: list[ActionInterval] = field(default_factory=list[ActionInterval])
     clearing: bool = False
+    clearing_for: str | None = None
     recovery_until_s: float = 0.0
     next_route_s: float = 0.0
 
@@ -160,6 +161,31 @@ class OnlineAssemblyScenario:
         *,
         move_single_modules: bool = False,
     ) -> OnlineAssemblyScenario:
+        """Initialize an effort-driven online plan at simulation time zero.
+
+        Args:
+            session: Exclusively owned session with measured joint feedback and
+                effort control. Initialization may stage root poses and commit
+                the initial connector topology; later motion uses joint efforts.
+            goal: Immutable tree goal to realize with the session's modules.
+            config: Controller timing, limits, and tolerances in canonical SI.
+            initial: Authored connected start, or None for the measured loose
+                placements. Connected starts use the goal's physical module IDs.
+            move_single_modules: Release matching bonds that would move as a
+                train and attach parents first. When every initial bond releases,
+                reassign non-root modules by minimum straight-line travel.
+
+        Returns:
+            Executor owning one immutable assignment and bounded route recovery.
+            Each step advances the supplied session exactly once; the caller
+            remains responsible for shutting the session down.
+
+        Raises:
+            ValueError: Initialization is not at time zero, effort feedback is
+                unavailable, the goal/start is invalid, or no dock action remains.
+            ReconfigurationScenarioError: Initial staging or connector commits
+                cannot establish the requested connected start.
+        """
         if session.world.time_s != 0:
             raise ValueError("online scenarios must be initialized at time zero")
         capabilities = session.adapter.capabilities()
@@ -341,6 +367,8 @@ class OnlineAssemblyScenario:
         self._failed = reason
         self._record("failed", reason)
         for execution in self.executions:
+            execution.clearing = False
+            execution.clearing_for = None
             if execution.phase != "complete":
                 execution.phase, execution.reason = "failed", reason
 
@@ -458,6 +486,7 @@ class OnlineAssemblyScenario:
                     start_s=now,
                     config=self.route_config,
                     pivot_offset_m=execution.controller.axle_offset_m,
+                    allow_existing_overlap_escape=execution.attempts > 0,
                 )
             except RouteUnavailable as error:
                 reason = str(error)
@@ -496,6 +525,8 @@ class OnlineAssemblyScenario:
         Clearance is an explicit, collision-checked motion, never a hidden pose write.
         Committed parent assemblies and active participants are not displaced.
         """
+        if self._has_clearance_relocator(requester):
+            return
         for obstacle in self._obstacles(requester, approach=True):
             if swept_clear(
                 staging,
@@ -523,34 +554,38 @@ class OnlineAssemblyScenario:
             members=execution.relatives,
             footprint=footprint,
             obstacles=obstacles,
-            allow_escape=execution.phase == "retreating",
+            allow_escape=execution.attempts > 0 or execution.phase == "retreating",
             departure=pose,
             pivot_offset_m=execution.controller.axle_offset_m,
         )
 
     def _move_aside(self, requester: _Execution, obstacle: Obstacle) -> bool:
         """Send ``obstacle`` to a parking spot if it is a free module that has not started."""
+        if self._has_clearance_relocator(requester):
+            return False
         blocker = next(
             (
                 e
                 for e in self.executions
                 if e.action.moving == obstacle.id
                 and e.phase in {"pending", "waiting"}
+                and not e.clearing
                 and e is not requester
             ),
             None,
         )
         if blocker is None:
             return False
-        if any(
-            e.action.parent == obstacle.id
-            and e.phase in {"navigating", "aligning", "approaching", "holding", "retreating"}
-            for e in self.executions
-        ):
-            return False
         assembly = self.session.world.assemblies.assembly_of(ModuleInstanceId(obstacle.id))
         members = tuple(sorted(self.session.world.assemblies.members(assembly)))
         if len(members) != 1:
+            return False
+        if any(
+            set(members) & (set(e.members) | {ModuleInstanceId(e.action.parent)})
+            for e in self.executions
+            if e is not blocker
+            and e.phase in {"navigating", "aligning", "approaching", "holding", "retreating"}
+        ):
             return False
         root = module_pose(self.session, self.plan.root_module)
         pose = module_pose(self.session, obstacle.id)
@@ -574,6 +609,7 @@ class OnlineAssemblyScenario:
                     obstacles=self._obstacles(blocker),
                     start_s=self.session.world.time_s,
                     config=replace(self.route_config, max_expansions=1200),
+                    allow_existing_overlap_escape=blocker.attempts > 0,
                 )
             except RouteUnavailable:
                 continue
@@ -583,6 +619,7 @@ class OnlineAssemblyScenario:
                 "Moving aside for approach clearance",
                 True,
             )
+            blocker.clearing_for = requester.action.id
             blocker.started_s = blocker.last_progress_s = self.session.world.time_s
             blocker.best_error = math.inf
             self._revision += 1
@@ -590,7 +627,24 @@ class OnlineAssemblyScenario:
             return True
         return False
 
+    def _has_clearance_relocator(self, requester: _Execution) -> bool:
+        return any(
+            execution.clearing and execution.clearing_for == requester.action.id
+            for execution in self.executions
+        )
+
     def _retry(self, execution: _Execution, reason: str) -> None:
+        execution.clearing = False
+        execution.clearing_for = None
+        for relocator in self.executions:
+            if relocator.clearing_for == execution.action.id:
+                relocator.clearing = False
+                relocator.clearing_for = None
+                relocator.phase, relocator.reason, relocator.path = (
+                    "waiting",
+                    "Clearance request changed; waiting to replan",
+                    (),
+                )
         execution.attempts += 1
         self._replans += 1
         self._revision += 1
@@ -668,6 +722,9 @@ class OnlineAssemblyScenario:
             ):
                 self._retry(execution, "receiving assembly moved")
                 continue
+            if self._has_clearance_relocator(execution):
+                execution.last_progress_s = now
+                continue
             if execution.phase in {"navigating", "aligning"}:
                 waypoint = execution.path[execution.index]
                 axle = Pose2(x=execution.controller.axle_offset_m, y=0.0)
@@ -676,11 +733,28 @@ class OnlineAssemblyScenario:
                 progress_error = error + (heading_error * 0.05 if waypoint.direction == 0 else 0.0)
                 if progress_error < execution.best_error - 0.002:
                     execution.best_error, execution.last_progress_s = progress_error, now
-                if (
+                reached = (
                     error < (0.06 if waypoint.direction == 0 else 0.03)
                     and (waypoint.direction != 0 or heading_error < 0.20)
                     and (waypoint.direction != 0 or now >= waypoint.time_s)
-                ):
+                )
+                if reached and execution.index + 1 < len(execution.path):
+                    following = execution.path[execution.index + 1]
+                    # A broad waypoint radius must not start the next turn
+                    # while a released train still needs straight clearance.
+                    reached = swept_clear(
+                        pose,
+                        following.pose,
+                        members=execution.relatives,
+                        footprint=self.footprint,
+                        obstacles=self._obstacles(execution),
+                        start_s=now,
+                        end_s=max(now, following.time_s),
+                        departure=pose,
+                        pivot_offset_m=execution.controller.axle_offset_m,
+                        allow_escape=execution.attempts > 0,
+                    )
+                if reached:
                     execution.index += 1
                     execution.best_error, execution.last_progress_s = math.inf, now
                     if execution.index == len(execution.path) and execution.clearing:
@@ -689,6 +763,7 @@ class OnlineAssemblyScenario:
                             "Clearance complete; waiting for dependencies",
                         )
                         execution.clearing, execution.started_s, execution.path = False, None, ()
+                        execution.clearing_for = None
                         self._record("clearance_complete", execution.action.id)
                     elif execution.index == len(execution.path):
                         execution.phase, execution.reason = (
@@ -790,9 +865,11 @@ class OnlineAssemblyScenario:
             # A short swept guard stops motion into measured occupancy, even when
             # a reservation was invalidated by contact or another module arriving late.
             lookahead = min(1.0, 0.025 / max(0.025, pose.distance(target)))
-            from modsim_robotics.planning.routing import interpolate
+            from modsim_robotics.planning.routing import interpolate_about_axle
 
-            guard_end = interpolate(pose, target, lookahead)
+            guard_end = interpolate_about_axle(
+                pose, target, lookahead, execution.controller.axle_offset_m
+            )
             guard_footprint = replace(self.footprint, margin=0.0) if approach else self.footprint
             guard_obstacles = self._obstacles(
                 execution, approach=approach or execution.phase == "retreating"
@@ -815,7 +892,9 @@ class OnlineAssemblyScenario:
                     ) and self._move_aside(execution, obstacle):
                         break
             execution.reason = (
-                "Measured clearance blocked; holding"
+                "Measured clearance relocation in progress; holding"
+                if self._has_clearance_relocator(execution)
+                else "Measured clearance blocked; holding"
                 if not safe
                 else "Moving aside for approach clearance"
                 if execution.clearing
@@ -828,7 +907,7 @@ class OnlineAssemblyScenario:
                 waypoint=(target.x, target.y, target.yaw),
                 direction=direction,
                 approach=approach,
-                stopped=not safe,
+                stopped=not safe or self._has_clearance_relocator(execution),
                 turn_only=waypoint is not None and waypoint.direction == 0,
             ):
                 commands[command.joint] = command

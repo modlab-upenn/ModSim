@@ -5,13 +5,13 @@ sidebar_label: Backend boundary
 
 A backend turns a semantic scene into mechanical state and executes physical
 constraint requests. ModSim retains the meaning of connectors, docking policy,
-connections, and assemblies. This boundary lets the mock and MuJoCo adapters
+connections, and assemblies. This boundary lets the mock, MuJoCo, and Isaac Sim adapters
 exercise the same connection lifecycle while providing very different levels
 of mechanical fidelity.
 
 The implemented interface contract remains `docs/backends.md` in the
 repository. This explanation follows `src/modsim_robotics/backends/` and
-`src/modsim_robotics_backend_mujoco/`; it complements the
+`src/modsim_robotics_backend_mujoco/` and `src/modsim_robotics_backend_isaacsim/`; it complements the
 [runtime orchestration](runtime-model.mdx) and
 [docking lifecycle](docking-lifecycle.md) pages.
 
@@ -79,11 +79,15 @@ classDiagram
     }
     class MockBackendAdapter
     class MuJoCoBackendAdapter
+    class IsaacSimBackendAdapter
     BackendAdapter <|.. MockBackendAdapter : conforms
     BackendAdapter <|.. MuJoCoBackendAdapter : conforms
+    BackendAdapter <|.. IsaacSimBackendAdapter : conforms
     SupportsJointCommands <|.. MuJoCoBackendAdapter : conforms
+    SupportsJointCommands <|.. IsaacSimBackendAdapter : conforms
     SupportsModuleKinematics <|.. MockBackendAdapter : conforms
     SupportsModuleKinematics <|.. MuJoCoBackendAdapter : conforms
+    SupportsModuleKinematics <|.. IsaacSimBackendAdapter : conforms
     BackendAdapter ..> BackendCapabilities : reports
     BackendAdapter ..> BackendHandleRegistry : load returns
     BackendAdapter ..> BackendStateSnapshot : snapshot returns
@@ -105,14 +109,25 @@ unavailable dependencies produce different backend errors. Constructor options
 are forwarded to the chosen factory, keeping engine-specific settings out of
 `BackendAdapter`.
 
-Importing the core package does not import MuJoCo or Studio. Checking whether
+Gravity, ground, and solver timestep are shared world settings in
+`SceneSpec.world`; `SceneSpec.connection_budget` supplies backend-neutral sizing
+hints for fixed and hinge storage. Explicit adapter options can override these
+values. `RuntimeSession.create()` rejects world settings outside the adapter's
+capabilities before loading. `backend_capabilities()` reads built-in declarations
+without constructing adapters or importing simulators. Demonstrations express
+physical requirements in `runtime/requirements.py`; solver tuning remains keyed
+by engine. Registry viewer runners support in-process native viewing, while
+Isaac's separate host owns its Inspector companion.
+
+Importing the core package does not import MuJoCo, Isaac, or Studio. Checking whether
 an optional backend is installed can invoke its loader, while normal named
 registration remains lazy. A new engine can register its factory without
 adding simulator imports to core modules.
 
 A plain `pip install modsim-robotics` includes Studio and the mock backend.
-Installing `modsim-robotics[mujoco]` adds the MuJoCo engine. Default installation
-contents and core import boundaries are separate contracts: installed GUI
+Installing `modsim-robotics[mujoco]` adds the MuJoCo engine.
+Isaac Sim uses a separate pinned simulator/Python environment selected at launch.
+Default installation contents and core import boundaries are separate contracts: installed GUI
 libraries are only loaded by clients that use them.
 
 Studio's **Runtime** workspace passes the **Backend** selection explicitly;
@@ -123,6 +138,13 @@ settings** loads preset defaults. The backend-independent launch helper checks
 factory importability without constructing an adapter. Asset compilation and
 physical feature support are still checked when the runtime actually loads
 and executes the selected backend.
+
+Isaac's registered factory needs a live, host-owned `IsaacSimApplication`.
+The Runtime Inspector's dedicated child constructs that application and
+injects a configured adapter into the runner; the Qt process does not start
+Kit. Studio's **Isaac Sim Python** executable choice is session-local, with an
+optional `MODSIM_ISAACSIM_PYTHON` default. **Native 3D viewer** controls the
+Isaac window, while the dedicated process is used in both display modes.
 
 Capabilities affect behavior: docking refuses before creation when runtime
 constraints are unsupported; joint-command validation checks advertised modes
@@ -146,7 +168,7 @@ are injected values, not a mechanical force solution.
 The mock explicitly refuses hinges instead of pretending a rigid weld has a
 rotational degree of freedom. Its successful fixed-style welds establish
 connection-lifecycle semantics; they are not a substitute for a dynamics test.
-Use MuJoCo for articulated motion and contact-dependent scenarios.
+Use MuJoCo or Isaac Sim for supported articulated motion and contact-dependent scenarios.
 
 ## MuJoCo compiles a whole scene once
 
@@ -242,8 +264,11 @@ relative degrees of freedom. Hinges retain collision and consume no weld
 contact-exclusion slot. They are physical hinges, not a special visualization
 of a fixed connection.
 
-Release deactivates the corresponding equality or pair, returns pool resources,
-and runs a forward calculation. Unexpected setup exceptions release claimed
+Release deactivates the corresponding equality or pair and returns pool resources.
+Connection changes take effect within the adapter's declared delay: one internal
+step for MuJoCo's default mode, or zero with `immediate_connection_changes=True`.
+Controllers use `RuntimeSession.connection_change_pending()` when the next load
+depends on a release or commit. Unexpected setup exceptions release claimed
 slots before propagating; this resource cleanup is not a promise that every
 other engine-side effect is transactionally reversible. Pool exhaustion or a
 normal unsupported request returns a refusal, which core records as a failed
@@ -251,10 +276,14 @@ dock without adding a logical edge.
 
 ## Forces, controls, and present limits
 
-A weld's reported scalar force is the norm of its translational equality-force
-rows. A hinge reports the norm of the vector sum of its two point forces.
-Moments are not folded into a quantity expressed in newtons. These readings
-support the core overload path; they are not a complete connector wrench.
+Snapshots expose each active MuJoCo connection's world-frame force and moment
+as a `ConstraintWrench`. The force acts on module A's connected link; the moment
+is taken about connector A's origin. Weld rotational rows and hinge point-force
+lever arms contribute the moment. `resolved_in(connector_frame)` yields normal
+and shear force plus twist and bending moment. The derived `constraint_forces_n`
+view still supplies force magnitudes for break-force overload handling; moments
+are not mixed into a value expressed in newtons. Isaac Sim does not yet report
+connection force or moment feedback.
 
 `SupportsModuleKinematics` permits explicit root pose/twist control for setup
 and authored scenarios. This differs from robot actuator commands.
@@ -272,6 +301,50 @@ names must match the chosen asset, and a connector specified only by a named
 `frame` is refused by the current MuJoCo path. Numeric `local_pose` is the
 supported connector placement route. A simulation-profile validation pass does
 not remove these implementation limits.
+
+## Isaac Sim keeps the application and PhysX clock explicit
+
+`IsaacSimBackendAdapter` imports URDF mechanics after its owning application
+has started. It keeps semantic module/link/joint IDs mapped to namespaced USD
+prims and native articulations. CPU PhysX advances through explicit
+fixed-interval `simulate()`/`fetch_results()` calls while Kit's timeline stays
+stopped. Application updates process rendering and input separately from the
+physics clock.
+
+Snapshots read native body tensors, convert scalar-last quaternions into
+ModSim's `wxyz` convention, and shift world COM velocity to the semantic link
+origin. Revolute and continuous joint measurements use radians. The optional
+joint interface applies persistent atomic `effort` batches through native
+articulation channels; readback is actuator effort rather than joint reaction.
+Setup APIs can reposition whole modules or set root twists; persistent external wrenches
+act at the root body's world centre of mass.
+
+A fixed connection is a runtime `UsdPhysics.FixedJoint` outside the robots'
+articulations. Its two local frames reproduce the accepted connector-relative
+pose. The joint disables collision only between its linked bodies. Flushing
+USD edits must produce a native PhysX creation notification before the
+adapter accepts; removal likewise requires native destruction before core
+releases the logical edge. Failed creation removes the partial joint and
+returns a refusal. Existing collision filters are preserved.
+
+The seven-module `smores_driver_to_snake` route uses the same
+`ScriptedReconfigurationScenario` under all three engines. It stages whole
+assemblies through root kinematics, preserving the core connection lifecycle.
+The two online SMORES demos instead use the same feedback planner and wheel
+effort controllers as MuJoCo, with an explicit temporary Isaac tire/skid/contact
+profile. Low native isotropic tire friction (`0.05`) permits lateral slip;
+a private dissipative longitudinal law adds force from actual wheel-ground
+contact load, with gain `20 N/(m/s)` and a `0.95 × normal load` cap. Applying
+that force at the measured contact point produces wheel torque through the
+lever arm. There is no extra traction without measured positive contact load,
+and no root steering wrench or state write. This differs from native material
+anisotropy and MuJoCo's tire-pair model. The internal contact buffers are not
+public contact-force feedback. Neither the source URDF nor semantic pack data is rewritten,
+and implicit PD drives are disabled. The authored physical SMORES presets
+use capability checks; their physical execution under Isaac Sim remains unverified. Nominal snapping, hinges, compliance,
+position/velocity commands, and constraint-force reporting remain unsupported. See the
+[Isaac implementation guide](../contribute/isaacsim-backend.md) for the host
+sequence, setup, and native acceptance tests.
 
 For a new adapter, implement the protocol, report capabilities honestly, map
 stable IDs to native handles, and exercise the shared lifecycle in

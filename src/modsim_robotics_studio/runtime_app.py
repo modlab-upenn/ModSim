@@ -32,6 +32,7 @@ def main(
     *,
     home: str | Path | None = None,
     preferences: UnitPreferences | None = None,
+    isaacsim_python: str | Path | None = None,
 ) -> int:
     """Play the startup intro, then show the inspector and auto-start ``config``.
 
@@ -43,6 +44,9 @@ def main(
         config: Canonical SI runtime request.
         home: ModSim home used to restore local display units.
         preferences: Optional session-only display overrides, such as CLI choices.
+        isaacsim_python: Optional dedicated Isaac Python for this launch. None
+            uses MODSIM_ISAACSIM_PYTHON. The override stays local to the child
+            process and is ignored for other backends.
 
     Returns:
         The Qt exit status or the Inspector's execution result.
@@ -97,7 +101,7 @@ def main(
         units = units_manager(home)
         if preferences is not None:
             units.set_preferences(preferences, persist=False)
-        window = RuntimeInspectorWindow(config, units=units)
+        window = RuntimeInspectorWindow(config, units=units, isaacsim_python=isaacsim_python)
         if not splash.present(window):
             window.close()
             return 0

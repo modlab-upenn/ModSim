@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -38,6 +40,7 @@ from modsim_robotics_studio.quantity_widgets import OptionalQuantityEdit
 from modsim_robotics_studio.runtime_launch import (
     add_default_topology_view,
     runtime_config_defaults,
+    runtime_has_native_viewer,
     runtime_recipes,
     validate_runtime_launch,
 )
@@ -145,10 +148,30 @@ class RuntimeWorkspace(QWidget):
         settings_layout.setContentsMargins(0, 0, 0, 0)
         form = property_group("Simulation", settings_layout)
         self.backend = _choice("Backend")
-        for backend in available_backends():
-            self.backend.addItem("MuJoCo" if backend == "mujoco" else backend.title(), backend)
+        for backend in dict.fromkeys((*available_backends(), "isaacsim")):
+            label = {"mujoco": "MuJoCo", "isaacsim": "Isaac Sim"}.get(backend, backend.title())
+            self.backend.addItem(label, backend)
         self.backend.setCurrentIndex(self.backend.findData("mujoco"))
         form.addRow("Backend", self.backend)
+        self.isaacsim_python_row = QWidget()
+        interpreter_layout = QHBoxLayout(self.isaacsim_python_row)
+        interpreter_layout.setContentsMargins(0, 0, 0, 0)
+        self.isaacsim_python = QLineEdit(os.environ.get("MODSIM_ISAACSIM_PYTHON", ""))
+        self.isaacsim_python.setAccessibleName("Isaac Sim Python")
+        self.isaacsim_python.setPlaceholderText("Dedicated Isaac Sim environment's Python")
+        self.isaacsim_python.setToolTip(
+            "Select the Python executable from the separate Isaac Sim environment. "
+            "This launch setting stays in the current Studio session. "
+            "A blank field uses MODSIM_ISAACSIM_PYTHON."
+        )
+        self.isaacsim_python.textChanged.connect(self._invalidate_readiness)
+        interpreter_layout.addWidget(self.isaacsim_python, 1)
+        self.isaacsim_python_browse = QPushButton("Browse")
+        self.isaacsim_python_browse.clicked.connect(self._select_isaacsim_python)
+        interpreter_layout.addWidget(self.isaacsim_python_browse)
+        form.addRow("Isaac Sim Python", self.isaacsim_python_row)
+        self._simulation_form = form
+        form.setRowVisible(self.isaacsim_python_row, False)
         self.demo = _choice("Demonstration")
         for demo in RuntimeDemo:
             self.demo.addItem(demo.value.replace("_", " ").capitalize(), demo.value)
@@ -424,7 +447,7 @@ class RuntimeWorkspace(QWidget):
         self.ground.setChecked(config.ground)
         self.initial_height.setValue(config.height_m)
         self.viewer.setChecked(config.viewer_enabled)
-        self.viewer.setEnabled(config.backend == "mujoco")
+        self._update_backend_controls()
         self.orientation.setValue(config.orientation_rad)
         self.approach.setValue(config.approach_m_s)
         for field, value in (
@@ -444,10 +467,40 @@ class RuntimeWorkspace(QWidget):
     def _backend_changed(self, *_args: object) -> None:
         # Comparing engines should preserve the user's scenario and tuning.
         # Only changing the demonstration or explicitly resetting replaces them.
-        native_viewer = self.backend.currentData() == "mujoco"
+        native_viewer = runtime_has_native_viewer(self.backend.currentData())
         self.viewer.setEnabled(native_viewer)
         self.viewer.setChecked(native_viewer)
+        self._update_backend_controls()
         self._invalidate_readiness()
+
+    def _update_backend_controls(self) -> None:
+        isaacsim = self.backend.currentData() == "isaacsim"
+        self._simulation_form.setRowVisible(self.isaacsim_python_row, isaacsim)
+        self.viewer.setEnabled(runtime_has_native_viewer(self.backend.currentData()))
+        self.viewer.setText(
+            "Open Isaac Sim's native 3D companion"
+            if isaacsim
+            else f"Open {self.backend.currentText()}'s native 3D companion"
+        )
+
+    def _select_isaacsim_python(self) -> None:
+        # Reuse the themed dialog and hidden-folder toggle from the Builder.
+        from modsim_robotics_studio.main_window import (
+            _select_path,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        selected = _select_path(
+            self, "Select Isaac Sim Python", self.isaacsim_python.text().strip()
+        )
+        if selected:
+            self.isaacsim_python.setText(selected)
+
+    def _isaacsim_python_override(self) -> str | None:
+        return (
+            self.isaacsim_python.text().strip() or None
+            if self.backend.currentData() == "isaacsim"
+            else None
+        )
 
     def launch_config(self) -> RuntimeInspectorConfig:
         """Return the form's literal launch request, with SI units throughout.
@@ -536,7 +589,11 @@ class RuntimeWorkspace(QWidget):
         if project is None or self._active:
             return None
         try:
-            report = validate_runtime_launch(project.loaded, self.launch_config())
+            report = validate_runtime_launch(
+                project.loaded,
+                self.launch_config(),
+                isaacsim_python=self._isaacsim_python_override(),
+            )
         except Exception as error:
             _LOGGER.exception("Runtime preflight could not complete")
             self.readiness_label.setText("Runtime needs attention")
@@ -579,7 +636,9 @@ class RuntimeWorkspace(QWidget):
             # A worker reads files independently. Recheck the exact on-disk
             # input after saving, rather than launching stale in-memory data.
             loaded = RobotPackLoader().load(config.pack_path)
-            report = validate_runtime_launch(loaded, config)
+            report = validate_runtime_launch(
+                loaded, config, isaacsim_python=self._isaacsim_python_override()
+            )
             self._show_report(report)
             if not report.valid:
                 return
@@ -587,7 +646,12 @@ class RuntimeWorkspace(QWidget):
 
             self._discard_inspector()
             self.inspector = RuntimeInspectorWindow(
-                config, self.live_page, embedded=True, auto_start=False, units=self._units
+                config,
+                self.live_page,
+                embedded=True,
+                auto_start=False,
+                units=self._units,
+                isaacsim_python=self._isaacsim_python_override(),
             )
             self.inspector.execution_finished.connect(self._execution_finished)
             self.inspector.execution_failed.connect(self._execution_failed)

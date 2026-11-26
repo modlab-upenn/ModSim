@@ -2,6 +2,7 @@
   "include": [
     "src/modsim_robotics_backend_mujoco",
     "tests/test_mujoco_backend.py",
+    "tests/test_mujoco_anisotropic_contacts.py",
     "tests/test_mujoco_contact_mechanics.py",
     "tests/test_mujoco_docking.py",
     "tests/test_mujoco_hinges.py",

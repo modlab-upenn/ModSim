@@ -13,7 +13,8 @@ selected model-view recipe:
   simulation time, and source revision counters.
 
 The experimental `smores_online_assembly` and `smores_online_driver_to_snake`
-demos place target topology next to live topology in **Runtime state**, using
+demos run the same feedback planner with MuJoCo or Isaac Sim and place target
+topology next to live topology in **Runtime state**, using
 the same node-and-edge graphics and layout. Their **Planning** tab shows measured
 XY footprints, goals, generated paths, action dependencies/status, and action
 history. **Event log** is its own tab with canonical events and a separate planner
@@ -29,9 +30,9 @@ generated pivot and clearance overlays, actuator telemetry, and the same event
 log and completion states. See [M-Blocks planning](mblocks_planning.md) for the
 passing four- and six-block presets and experimental elbow/larger-cluster limitations.
 
-With the MuJoCo backend, **Native 3D viewer** opens MuJoCo's 3D companion;
-standalone runtime commands enable it by default. The two windows show the same authoritative
-runtime in parallel: MuJoCo renders the physical model while Studio renders the
+With MuJoCo or Isaac Sim selected, **Native 3D viewer** opens that engine's 3D
+companion; standalone runtime commands enable it by default. The two windows
+show the same authoritative runtime in parallel: the backend renders the physical model while Studio renders the
 selected generated view and canonical events. The native viewer is a separate
 process and window, not an embedded widget or a second simulation.
 
@@ -73,7 +74,9 @@ Open a pack with `modsim-robotics studio` and switch from **Robot Pack** to
 **Model view**. Set duration and playback speed; expand **Advanced runtime
 settings** for connector selection, physics timing, gravity/ground, and
 scenario-specific approach and release settings. **Native 3D viewer** enables
-the MuJoCo companion window.
+the selected engine's companion window. With **Isaac Sim**, select the installed
+environment's executable in **Isaac Sim Python**, using **Browse** or the
+default from `MODSIM_ISAACSIM_PYTHON`. The path is local to this desktop session.
 
 Use **Add topology view** if the pack has no suitable recipe. This explicitly
 adds a generic runtime topology recipe to the authoring document; it does not
@@ -92,7 +95,7 @@ before creating execution resources.
 The embedded Inspector retains its existing Pause/Resume, Stop, loading,
 planning, and event-log behavior. Final results stay visible. **Back to setup**
 is available after execution finishes so another run can be configured in the
-same Studio session. A MuJoCo companion can hold the final scene after the
+same Studio session. A native companion can hold the final scene after the
 demonstration completes; use **Stop** or close the companion before returning
 to setup if its execution resources are still active. Only one run is active
 at a time. Opening/creating,
@@ -153,12 +156,51 @@ selector, even if only one pack is installed.
 uses `MODSIM_PATH`, then legacy `MODSIM_HOME`, then `~/.modsim`. These launch
 commands do not initialize the home implicitly.
 
+For Isaac Sim, select its separate Python environment and the same scripted
+SMORES demonstration from the terminal:
+
+```bash
+modsim-robotics runtime smores_ep \
+  --backend isaacsim --demo smores_driver_to_snake \
+  --isaacsim-python /absolute/path/to/isaac-environment/bin/python \
+  --duration 14 --dt 0.002
+```
+
+The interpreter can instead come from `MODSIM_ISAACSIM_PYTHON`. Isaac Sim
+6.2.0.0 and its Python 3.12 environment are installed separately; see
+[Isaac Sim setup](contribute/isaacsim-backend.md#run-through-studio-or-the-runtime-inspector).
+The example selects an obtained SMORES-EP pack by its installed library ID;
+an explicit pack directory works as well. Running the pack does not require
+cloning ModSim, and SMORES assets are not bundled with the Python package.
+Add `--no-viewer` to omit Isaac's 3D window. The engine still runs in its
+dedicated child process and the Qt Inspector retains the final semantic view
+and events after that child exits. With the native viewer enabled, the host
+holds the completed scene until **Stop** or native-window closure.
+
+The two online SMORES demos also run under Isaac with actual wheel-effort
+feedback and the host's explicit temporary tire/skid/contact profile:
+
+```bash
+modsim-robotics runtime smores_ep \
+  --backend isaacsim --demo smores_online_assembly \
+  --isaacsim-python /absolute/path/to/isaac-environment/bin/python
+```
+
+Use `--demo smores_online_driver_to_snake` for online reconfiguration. Select
+the same entries in Studio's **Demonstration** picker; their presets enable
+gravity and ground, use height 0.05 m and timestep 0.002 s, and provide a 360 s
+budget. **Planning** exposes generated paths, feedback progress, and recovery.
+The separate authored physical SMORES presets are capability-gated; their
+physical execution under Isaac Sim remains unverified. See
+[online planning](planning.md) for the measured-contact tire/slip model, effort
+readback semantics, measured two-module result, and seven-module validation status.
+
 The Runtime Inspector uses MuJoCo by default and opens both the semantic window
 and native viewer. Use `--no-viewer` when only the semantic view and event log
 are wanted or the backend should run without its native 3D window. Pass
 `--backend mock` for a fast kinematic UI check; the mock has no native viewer,
 so omitting the viewer option opens only the Runtime Inspector. Explicit
-`--viewer` with a non-MuJoCo backend is rejected rather than silently ignored.
+`--viewer` with the mock backend is rejected rather than silently ignored.
 The semantic window still requires a desktop display or Xvfb; use the existing
 non-GUI `modsim-robotics run` workflow for a fully headless process.
 
@@ -168,8 +210,8 @@ with the same demo defaults, physics validation, and `--speed` /
 scene defaults. Either form accepts a library name or path, supplied positionally
 or with `--pack`; neither form chooses a robot implicitly.
 
-The command-line default is backend-aware: omitted means enabled for MuJoCo and
-disabled otherwise. Programmatic `RuntimeInspectorConfig` construction keeps
+The command-line default is backend-aware: omitted means enabled for MuJoCo
+and Isaac Sim, and disabled for Mock. Programmatic `RuntimeInspectorConfig` construction keeps
 `viewer_enabled=False` as its conservative backward-compatible default, so API
 clients opt into creating a native companion explicitly.
 
@@ -212,6 +254,8 @@ this requirement belongs to the Inspector's visualization workflow.
 The useful scenario controls are:
 
 ```text
+--backend mock|mujoco|isaacsim
+--isaacsim-python PYTHON_EXECUTABLE
 --demo dock|dock_undock|mblocks_five_module_pivot|mblocks_momentum_pivot|mblocks_physical_twelve_module_line|mblocks_physical_twelve_module_staircase|mblocks_twelve_module_line|mblocks_twelve_module_staircase|smores_diff_drive_dock_undock|smores_driver_to_snake|smores_physical_driver_to_snake
 --connector-gap METRES
 --orientation RADIANS
@@ -257,8 +301,10 @@ to a viewer-owned physics loop, whereas ModSim deliberately uses MuJoCo's
 passive viewer and owns every physics and semantic step. The ModSim button,
 **Space** shortcut, and `RUNNING`/`PAUSED` native-viewer overlay provide the
 equivalent synchronized control without transferring runtime ownership. The
-`--no-viewer` worker-thread path exposes the same Inspector button; it simply
-has no native window or keyboard shortcut. The native overlay is
+MuJoCo `--no-viewer` worker-thread path exposes the same Inspector button; it
+has no native window or keyboard shortcut. Isaac also uses the Inspector's
+button in both display modes; its headless mode retains the dedicated child.
+The MuJoCo native overlay is
 feature-detected because older supported MuJoCo releases may not expose public
 text overlays; the synchronized controls remain available without it.
 
@@ -626,7 +672,7 @@ and recovery from arbitrary lateral/yaw offsets remain outside this slice.
 ### `smores_driver_to_snake`
 
 The included SMORES-EP Robot Pack can run a seven-module Driver-to-Snake
-reconfiguration demonstration:
+reconfiguration demonstration under Mock, MuJoCo, or Isaac Sim:
 
 ```bash
 modsim-robotics runtime examples/robot_packs/smores_ep \
@@ -643,6 +689,14 @@ Do not add `--ground`: this demonstration requires gravity and the ground
 plane to remain disabled. The graph holds the initial seven-node, six-edge
 Driver topology, then shows four separate `6 → 5 → 6` edge-count
 transitions as one connection is released and its replacement is committed.
+The final result has six connections in one seven-module assembly: ten total
+docking commits include the six initial links and four replacement links,
+alongside four releases. For Isaac, replace `--backend mujoco` with
+`--backend isaacsim` and supply `--isaacsim-python` or
+`MODSIM_ISAACSIM_PYTHON` as described above. This is the same scripted
+whole-assembly route across the three engines. The separate
+`smores_physical_driver_to_snake` wheel-driven demonstration is capability-gated,
+with physical execution under Isaac Sim still unverified.
 It finishes as the physical-module chain
 `module_1–module_3–module_2–module_4–module_5–module_6–module_7`. The event log
 and metrics show every ordinary undock, assembly split, dock, and assembly
@@ -688,14 +742,25 @@ delay, weld removal, wheel-driven clearance/navigation, measured-frame final
 approach, compatibility and acceptance evaluation, fixed-weld commit, and a
 short connected hold. Active pan-face roll is aligned through its articulated
 joint before capture. The graph and event table therefore show four physical
-`6 → 5 → 6` transitions and the same final chain as the scripted demo.
+`6 → 5 → 6` transitions on a successful run. Completion requires the same
+exact final chain as the scripted demo.
 
-The CLI allocates a 210-second simulated display run; the current reference
-trace reaches the final connected hold in about 177 simulated seconds. At 4×,
-those correspond nominally to 52.5 and about 44 wall-clock seconds. The physics
-trajectory is unchanged from 1×, and the native viewer retains the completed
-configuration until Stop or close. Actual throughput can be lower than the
+The CLI allocates a 270-second simulation budget, nominally 67.5 wall-clock
+seconds at 4×. A time-limit stop alone does not establish successful completion;
+check the scenario result, committed connections, and final topology. Playback
+speed leaves the physics timestep unchanged, and the native viewer retains
+the final scene until Stop or close. Actual throughput can be lower than the
 requested factor on a compute- or render-limited machine.
+
+**Known limitation:** a recorded run of this older authored MuJoCo preset exhausted
+a 210 s budget during the second replacement's reverse final approach, moving
+module 7 onto module 6. With
+corrected connector-roll measurement and tire-friction directions, the latest
+run stopped about 16.7 mm from the receiving face with a 0.339 rad axis error.
+The current 270 s default is not evidence of completion. It is not a validated
+full Driver-to-Snake workflow. Use
+`smores_online_driver_to_snake` with Isaac for the separately verified online
+workflow; see [online planning](planning.md) for its measured result.
 
 The 2019 paper specifies the endpoint topologies and connector replacements,
 not an end-to-end hardware trajectory for this Driver-to-Snake task. ModSim's
@@ -871,11 +936,12 @@ SMORES joint/wheel locomotion.
 
 ### Viewer and display behavior
 
-Each `modsim-robotics runtime` command above opens the Qt Runtime Inspector and MuJoCo's
-native viewer, backed by one authoritative runtime. Add `--no-viewer` to hide
-only the MuJoCo window; Qt still requires a display or Xvfb. Use the documented
+The selected MuJoCo or Isaac backend opens its native viewer alongside the Qt
+Runtime Inspector, backed by one authoritative runtime. Add `--no-viewer` to
+hide the native window; Qt still requires a display or Xvfb. Isaac retains its
+dedicated process in this mode. Use the documented
 `modsim-robotics run` command for a completely non-GUI process. On macOS, the runtime
-launcher automatically selects `mjpython` for its viewer child.
+launcher automatically selects `mjpython` for a MuJoCo viewer child.
 
 ## What happens during a connector-pair run
 
@@ -984,19 +1050,37 @@ execution ownership, frame validation, and event ordering.
 
 ## Process, thread, and data boundary
 
-The Qt thread never reads a live `WorldState`, `RuntimeSession`, or MuJoCo
-object. With the companion viewer enabled, one child process exclusively owns
-pack loading, backend creation, the native viewer, physics stepping, docking,
-model-view generation, and backend shutdown. It sends versioned, frozen
-`RuntimeInspectorFrame` values to the Qt process. On macOS the launcher
-automatically starts that child with the `mjpython` installed beside the active
-environment's Python, because MuJoCo's Cocoa viewer must own its process main
-thread. The public command remains the same on macOS and Linux; users do not
+The Qt thread never reads a live `WorldState`, `RuntimeSession`, or simulator
+object. Runtime execution follows the selected backend:
+
+| Backend | Runtime owner |
+| --- | --- |
+| Mock | A worker thread in the Qt process. |
+| MuJoCo | A dedicated child with the native viewer, or a worker thread when that viewer is disabled. |
+| Isaac Sim | A dedicated child using **Isaac Sim Python**, whether or not the native viewer is enabled. |
+
+An execution owner loads the pack, creates the backend, steps the scenario and
+physics, processes docking, generates model views, and shuts down its backend.
+Isaac's host additionally owns the native application on its main thread and
+injects its configured adapter into `RuntimeInspectorRunner`. The runner owns
+the session and adapter. The launcher stages only ModSim core and the Isaac
+backend into the external interpreter's import path; Studio's Qt environment
+is not copied into NVIDIA's environment.
+
+For worker-thread runs, completion is published only after the native thread
+has joined, including deferred worker deletion. The controller retries that
+join without blocking the GUI; running-state and Stop/close checks use the
+same cleanup boundary. Qt's earlier `finished` signal alone does not establish
+that teardown has ended; see [Qt's thread lifecycle documentation](https://doc.qt.io/qtforpython-6/PySide6/QtCore/QThread.html).
+
+Child processes exchange protocol-version-4 messages through stdin/stdout.
+Isaac's Kit and Python diagnostics are redirected to stderr before startup,
+leaving stdout exclusively for protocol records. On macOS MuJoCo's viewer
+child uses the `mjpython` installed beside the active environment's Python,
+because its Cocoa viewer must own that process's main thread. Users do not
 need to launch or synchronize a second command.
 
-With `--no-viewer`, the existing worker-thread path owns the same runtime
-responsibilities inside the Qt process. Both paths publish only frozen frames
-containing:
+Every execution path publishes only frozen frames containing:
 
 - an immutable `ModuleTopologyGraphView` or `CubicLatticeView`;
 - a `DockingMetrics` snapshot;
@@ -1014,17 +1098,18 @@ projecting the newest accepted state. PyQtGraph and Qt remain in
 does not create a second `RuntimeSession`; the semantic view, events, and native
 3D image always describe the same simulation.
 
-Pause requests from the Inspector and **Space** presses from the native viewer
-converge on one playback state owned by the runtime child. At a pause boundary,
+Pause requests from the Inspector and, for MuJoCo, **Space** presses from its
+native viewer converge on one playback state owned by the runtime. At a pause boundary,
 the owner publishes the exact frozen frame before acknowledging the new state.
-With `--no-viewer`, the worker thread follows the same step-boundary and
-acknowledgement contract without the process boundary.
+The worker-thread and Isaac headless-child paths follow the same step-boundary
+and acknowledgement contract. The Isaac host keeps Kit's timeline stopped;
+ModSim's explicit PhysX calls own the simulation clock.
 
 ## Window lifetime and logging
 
 The scenario is paced to the requested wall-clock real-time factor while both
 windows are open. The factor is fixed for one launch and applies equally to the
-native-viewer process and `--no-viewer` worker path. Pausing freezes simulated
+native-viewer process and execution without a native viewer. Pausing freezes simulated
 time while the windows continue servicing input; resuming resets the pacing
 origin. Interactive hosts stop stepping when the scenario reports completion or
 failure, or when the configured simulated duration ends. The final state remains
@@ -1061,13 +1146,14 @@ session log retains the full local traceback or child diagnostic.
 ## Current boundary
 
 The Runtime Inspector window shows ModSim semantics, not the backend's 3D
-geometry, contacts, or forces. Its separately launched native MuJoCo companion
-remains the 3D physics view. On macOS the internal companion must run under
+geometry, contacts, or forces. The selected engine's separately launched
+native companion provides the 3D physics view. On macOS the MuJoCo companion must run under
 `mjpython`; ModSim resolves and launches it automatically. If it is unavailable,
 the launch fails with an installation-oriented message instead of a raw Cocoa
 or GLFW traceback. If only the MuJoCo native window is unavailable, leave
 **Native 3D viewer** unchecked in Studio, or use `--no-viewer` for a standalone
-launch; the Qt semantic window still needs a display or Xvfb.
+launch; the Qt semantic window still needs a display or Xvfb. For Isaac Sim,
+disabling the native viewer also retains its dedicated external process.
 
 The inspector has topology and cubic-lattice renderers, one event table, a
 generic scripted scenario engine with small connector-pair plan builders,

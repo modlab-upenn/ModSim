@@ -30,8 +30,9 @@ mechanical changes in the URDF and deliberately import/update the model.
 
 ## Declare an effort-controlled joint
 
-MuJoCo currently executes scalar **effort** commands. For a continuous wheel
-joint, an example configuration is:
+MuJoCo and Isaac Sim currently execute scalar **effort** commands. Isaac's
+current bridge supports revolute and continuous angular joints. For a continuous
+wheel joint, an example configuration is:
 
 | Inspector field | Example value |
 | --- | --- |
@@ -88,9 +89,7 @@ For a readable command value, normalize its declared quantity once:
 ```python
 from modsim_robotics.units import joint_value_to_si
 
-wheel_effort_nm = joint_value_to_si(
-    800, "N*mm", joint_type="continuous", control_mode="effort"
-)
+wheel_effort_nm = joint_value_to_si(800, "N*mm", joint_type="continuous", control_mode="effort")
 assert wheel_effort_nm == 0.8
 ```
 
@@ -100,7 +99,7 @@ shared quantity contract.
 
 Commands persist until replaced or cleared. Use `clear_joint_commands()` to
 clear selected targets or all targets, then release the backend in a
-`finally` block. MuJoCo clears effort targets to zero; it does not reset joint
+`finally` block. MuJoCo and Isaac clear effort targets to zero without resetting joint
 position or velocity. The mock backend does not implement joint commands.
 
 Continue with [Write a runtime experiment](write-runtime-experiment.md) for

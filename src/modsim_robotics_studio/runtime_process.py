@@ -3,7 +3,8 @@
 
 The ordinary controller keeps the existing headless runtime in a ``QThread``.
 The companion-process controller launches a separate Python interpreter for
-MuJoCo's native viewer.  That child is the sole owner of the simulation and
+MuJoCo's native viewer or Isaac Sim with or without a window. That child owns
+the simulation and
 publishes the same immutable frames over a strict local pipe protocol.
 """
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QThread, QTimer, Signal, Slot
@@ -34,6 +36,10 @@ from modsim_robotics.runtime.inspection_protocol import (
     RuntimeStop,
     encode_runtime_message,
 )
+from modsim_robotics_backend_isaacsim.process import (
+    IsaacSimProcessError,
+    isaacsim_runtime_launch,
+)
 from modsim_robotics_studio.runtime_worker import RuntimeInspectorWorker
 
 _LOGGER = logging.getLogger("modsim_robotics.runtime_inspector")
@@ -46,7 +52,12 @@ class RuntimeViewerLaunchError(RuntimeError):
 
 
 class RuntimeInspectorThreadController(QObject):
-    """Adapt the existing worker thread to the common execution-source API."""
+    """Adapt the worker thread and publish completion after native cleanup.
+
+    ``finished`` is emitted only after the native thread can be joined, including
+    deferred worker deletion. GUI completion handlers may then safely change or
+    destroy Qt objects without racing worker-thread destruction.
+    """
 
     frame_ready = Signal(object)
     status_changed = Signal(str)
@@ -60,6 +71,9 @@ class RuntimeInspectorThreadController(QObject):
         self._finished_emitted = False
         self._thread = QThread(self)
         self._thread.setObjectName("ModSimRuntimeInspector")
+        self._finish_timer = QTimer(self)
+        self._finish_timer.setSingleShot(True)
+        self._finish_timer.timeout.connect(self._emit_finished)
         self._worker = RuntimeInspectorWorker(config)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
@@ -86,30 +100,63 @@ class RuntimeInspectorThreadController(QObject):
 
     def set_paused(self, paused: bool) -> None:
         """Request a thread-safe worker playback-state change."""
-        if not self.is_running():
+        if not self._thread.isRunning():
             return
         self._worker.set_paused(paused)
 
     def is_running(self) -> bool:
-        return self._thread.isRunning()
+        """Return whether stepping or native-thread cleanup still owns resources.
+
+        Returns:
+            False before startup or after a successful native-thread join. Qt's
+            earlier ``isRunning()`` transition alone does not permit destruction.
+        """
+        return self._thread.isRunning() or not self._thread.wait(0)
 
     def stop_and_wait(self, timeout_ms: int = 10_000) -> bool:
-        if not self._thread.isRunning():
-            return True
-        self.request_interruption()
-        self._thread.quit()
+        """Request shutdown and wait for stepping and native cleanup to finish.
+
+        Args:
+            timeout_ms: Maximum native-thread join wait in milliseconds, including
+                deferred deletion after Qt reports that stepping has finished.
+
+        Returns:
+            Whether the native thread was joined and its Qt owner can be destroyed.
+        """
+        if self._thread.isRunning():
+            self.request_interruption()
+            self._thread.quit()
         return self._thread.wait(timeout_ms)
 
     @Slot()
     def _emit_finished(self) -> None:
         if self._finished_emitted:
             return
+        # QThread.finished precedes deferred QObject deletion and thread-local
+        # cleanup. Returning to the GUI loop also releases the GIL needed by
+        # Python-backed worker destructors; no GUI completion handlers run until
+        # a nonblocking join confirms those destructors have finished.
+        if not self._thread.wait(0):
+            self._finish_timer.start(1)
+            return
+        self._finish_timer.stop()
         self._finished_emitted = True
         self.finished.emit()
 
 
 class RuntimeInspectorProcessController(QObject):
-    """Supervise the one-session MuJoCo viewer host through ``QProcess``."""
+    """Supervise a native runtime host through immutable-frame pipe messages.
+
+    Isaac Sim always runs in its dedicated interpreter, even without a viewer.
+    Temporary core/backend sources remain staged until the child is reaped.
+
+    Args:
+        config: Literal runtime request sent after process startup.
+        parent: Qt execution owner.
+        command: Optional shell-free command override, primarily for host tests.
+        isaacsim_python: Dedicated Isaac interpreter for this launch. None uses
+            MODSIM_ISAACSIM_PYTHON. Ignored for MuJoCo or an explicit command.
+    """
 
     frame_ready = Signal(object)
     status_changed = Signal(str)
@@ -123,10 +170,14 @@ class RuntimeInspectorProcessController(QObject):
         parent: QObject | None = None,
         *,
         command: tuple[str, ...] | None = None,
+        isaacsim_python: str | Path | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
         self._command = command
+        self._isaacsim_python = isaacsim_python
+        self._launch_resources = ExitStack()
+        self._host_name = "Isaac Sim runtime" if config.backend == "isaacsim" else "MuJoCo viewer"
         self._started = False
         self._hello_received = False
         self._terminal_received = False
@@ -159,21 +210,33 @@ class RuntimeInspectorProcessController(QObject):
         if self._started:
             return
         self._started = True
-        if not self._config.viewer_enabled:
+        if not self._config.viewer_enabled and self._config.backend != "isaacsim":
             self._fail("The native-viewer process was selected with viewer_enabled false.")
             self._emit_finished()
             return
-        if self._config.backend != "mujoco":
-            self._fail("The native Runtime Inspector viewer requires the MuJoCo backend.")
+        if self._config.backend not in {"mujoco", "isaacsim"}:
+            self._fail("The native Runtime Inspector process requires MuJoCo or Isaac Sim.")
             self._emit_finished()
             return
         try:
-            command = self._command or runtime_viewer_host_command()
-        except RuntimeViewerLaunchError as error:
+            if self._command is not None:
+                command = self._command
+            elif self._config.backend == "isaacsim":
+                command, child_environment, directory = self._launch_resources.enter_context(
+                    isaacsim_runtime_launch(self._isaacsim_python)
+                )
+                environment = QProcessEnvironment()
+                for key, value in child_environment.items():
+                    environment.insert(key, value)
+                self._process.setProcessEnvironment(environment)
+                self._process.setWorkingDirectory(str(directory))
+            else:
+                command = runtime_viewer_host_command()
+        except (RuntimeViewerLaunchError, IsaacSimProcessError, OSError) as error:
             self._fail(str(error))
             self._emit_finished()
             return
-        self.status_changed.emit("Starting native MuJoCo viewer process…")
+        self.status_changed.emit(f"Starting native {self._host_name} process…")
         self._process.setProgram(command[0])
         self._process.setArguments(list(command[1:]))
         self._process.start()
@@ -199,6 +262,7 @@ class RuntimeInspectorProcessController(QObject):
     def stop_and_wait(self, timeout_ms: int = 10_000) -> bool:
         """Stop the host and synchronously reap it during application teardown."""
         if not self.is_running():
+            self._release_launch_resources()
             return True
         self.request_interruption()
         if self._process.waitForFinished(timeout_ms):
@@ -237,7 +301,7 @@ class RuntimeInspectorProcessController(QObject):
                     self._protocol_failure(RuntimeProtocolError("duplicate runtime hello"))
                     return
                 self._hello_received = True
-                self.status_changed.emit("Native MuJoCo viewer connected…")
+                self.status_changed.emit(f"Native {self._host_name} connected…")
             elif isinstance(message, RuntimeStatus):
                 if not self._require_hello(message.kind):
                     return
@@ -277,20 +341,20 @@ class RuntimeInspectorProcessController(QObject):
         raw_output = self._process.readAllStandardError().data()
         output = bytes(raw_output).decode("utf-8", errors="replace")
         if output:
-            _LOGGER.warning("MuJoCo viewer host: %s", output.rstrip())
+            _LOGGER.warning("%s host: %s", self._host_name, output.rstrip())
 
     @Slot(QProcess.ProcessError)
     def _process_error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
             self._fail(
-                f"Native MuJoCo viewer process could not start: {self._process.errorString()}"
+                f"Native {self._host_name} process could not start: {self._process.errorString()}"
             )
             QTimer.singleShot(0, self._emit_finished)
         elif error not in (
             QProcess.ProcessError.Crashed,
             QProcess.ProcessError.Timedout,
         ):
-            _LOGGER.warning("MuJoCo viewer process error: %s", self._process.errorString())
+            _LOGGER.warning("%s process error: %s", self._host_name, self._process.errorString())
 
     @Slot(int, QProcess.ExitStatus)
     def _process_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
@@ -301,15 +365,15 @@ class RuntimeInspectorProcessController(QObject):
         try:
             self._framer.finish()
         except RuntimeProtocolError as error:
-            self._fail(f"Native MuJoCo viewer protocol ended unexpectedly: {error}")
+            self._fail(f"Native {self._host_name} protocol ended unexpectedly: {error}")
         if exit_status != QProcess.ExitStatus.NormalExit or exit_code != 0:
             self._fail(
-                "Native MuJoCo viewer process exited unexpectedly "
+                f"Native {self._host_name} process exited unexpectedly "
                 f"(exit code {exit_code}). See the session log for details."
             )
         elif not self._terminal_received:
             self._fail(
-                "Native MuJoCo viewer process exited without a completion message. "
+                f"Native {self._host_name} process exited without a completion message. "
                 "See the session log for details."
             )
         self._emit_finished()
@@ -325,7 +389,7 @@ class RuntimeInspectorProcessController(QObject):
             return
         written = self._process.write(encoded)
         if written < 0:
-            self._fail("Could not send a control message to the native MuJoCo viewer process.")
+            self._fail(f"Could not send a control message to the native {self._host_name} process.")
             self._terminate_if_running()
 
     def _require_hello(self, kind: str) -> bool:
@@ -337,7 +401,7 @@ class RuntimeInspectorProcessController(QObject):
         return False
 
     def _protocol_failure(self, error: Exception) -> None:
-        self._fail(f"Native MuJoCo viewer protocol failed: {error}")
+        self._fail(f"Native {self._host_name} protocol failed: {error}")
         self.request_interruption()
 
     def _fail(self, message: str) -> None:
@@ -352,9 +416,9 @@ class RuntimeInspectorProcessController(QObject):
             RuntimeFinishedReason.COMPLETED: "Run complete; final state remains available",
             RuntimeFinishedReason.STOPPED: "Run stopped",
             RuntimeFinishedReason.VIEWER_CLOSED: (
-                "MuJoCo viewer closed; final state remains available"
+                f"{self._host_name.removesuffix(' runtime')} closed; final state remains available"
             ),
-            RuntimeFinishedReason.FAILED: "Native MuJoCo viewer run failed",
+            RuntimeFinishedReason.FAILED: f"Native {self._host_name} run failed",
         }
         if reason == RuntimeFinishedReason.FAILED and not self._failure_emitted:
             self._fail(messages[reason])
@@ -365,7 +429,7 @@ class RuntimeInspectorProcessController(QObject):
     def _terminate_if_running(self) -> None:
         if not self.is_running():
             return
-        _LOGGER.warning("Native MuJoCo viewer did not stop cooperatively; terminating it")
+        _LOGGER.warning("Native %s did not stop cooperatively; terminating it", self._host_name)
         self._process.terminate()
         self._kill_timer.start(_TERMINATE_GRACE_MS)
 
@@ -373,7 +437,7 @@ class RuntimeInspectorProcessController(QObject):
     def _kill_if_running(self) -> None:
         if not self.is_running():
             return
-        _LOGGER.error("Native MuJoCo viewer did not terminate; killing it")
+        _LOGGER.error("Native %s did not terminate; killing it", self._host_name)
         self._process.kill()
 
     @Slot()
@@ -381,7 +445,14 @@ class RuntimeInspectorProcessController(QObject):
         if self._finished_emitted:
             return
         self._finished_emitted = True
+        self._release_launch_resources()
         self.finished.emit()
+
+    def _release_launch_resources(self) -> None:
+        try:
+            self._launch_resources.close()
+        except OSError as error:
+            self._fail(f"Could not clean up {self._host_name} launch files: {error}")
 
 
 def resolve_runtime_viewer_python(

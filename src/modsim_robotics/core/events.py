@@ -165,15 +165,24 @@ class ConnectorOverloaded(Event):
 class EventLog:
     """Append-only, sequence-numbered log of world events."""
 
-    __slots__ = ("_events",)
+    __slots__ = ("_counts_by_type", "_events", "_sequences_dense")
 
     def __init__(self, events: Iterable[Event] = ()) -> None:
         self._events: list[Event] = list(events)
+        self._counts_by_type: dict[type[Event], int] = {}
+        self._sequences_dense = True
+        for index, event in enumerate(self._events):
+            event_type = type(event)
+            self._counts_by_type[event_type] = self._counts_by_type.get(event_type, 0) + 1
+            if event.sequence != index:
+                self._sequences_dense = False
 
     def append(self, event: Event) -> Event:
         """Assign the next sequence number and append the event."""
         numbered = replace(event, sequence=len(self._events))
         self._events.append(numbered)
+        event_type = type(numbered)
+        self._counts_by_type[event_type] = self._counts_by_type.get(event_type, 0) + 1
         return numbered
 
     def extend(self, events: Iterable[Event]) -> tuple[Event, ...]:
@@ -190,11 +199,36 @@ class EventLog:
         return tuple(event for event in self._events if isinstance(event, kinds))
 
     def count_of(self, *kinds: type[Event]) -> int:
-        """Return how many recorded events match one of the given classes."""
-        return len(self.of_kind(*kinds))
+        """Return how many recorded events match one of the given classes.
+
+        Args:
+            *kinds: Event classes to match, including their subclasses. Overlapping
+                classes count each event once; no classes match no events.
+
+        Returns:
+            The number of matching events, including constructor-supplied events.
+        """
+        if any(type(kind) is not type for kind in kinds):
+            # Custom instance checks can depend on event values, not just classes.
+            return sum(isinstance(event, kinds) for event in self._events)
+        return sum(
+            count
+            for event_type, count in self._counts_by_type.items()
+            if issubclass(event_type, kinds)
+        )
 
     def since(self, sequence: int) -> tuple[Event, ...]:
-        """Return every event recorded at or after ``sequence``."""
+        """Return events whose stored sequence is at least ``sequence``.
+
+        Args:
+            sequence: Inclusive lower sequence bound. Constructor-supplied sequence
+                numbers are preserved, including unordered or non-dense numbers.
+
+        Returns:
+            Matching retained events in commit order.
+        """
+        if self._sequences_dense:
+            return tuple(self._events[max(0, sequence) :])
         return tuple(event for event in self._events if event.sequence >= sequence)
 
     def __len__(self) -> int:

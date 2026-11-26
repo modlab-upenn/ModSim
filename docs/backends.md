@@ -1,28 +1,33 @@
 # Backends
 
 ModSim owns modular-robot semantics; a backend owns physics. This document
-covers how backends are selected, what an adapter must provide, and how the two
-that ship today differ.
+covers how backends are selected, what an adapter must provide, and how the
+three available engines differ.
 
 The default `pip install modsim-robotics` installation includes Studio and the
 mock backend. Physics backends remain additional dependencies; install MuJoCo
 with `pip install "modsim-robotics[mujoco]"`. The Studio backend picker can list
 MuJoCo before it is installed; choose **Mock** for supported kinematic demos or
-add MuJoCo before starting a physics run.
+add MuJoCo before starting a physics run. Isaac Sim uses its own separately
+installed Python environment and a dedicated runtime process.
 
 ## Selecting a backend
 
 In Studio, open the Robot Pack and switch to **Runtime**. The **Backend** field
 explicitly chooses the execution engine; it initially selects **MuJoCo**.
 Select a demonstration and model view, then **Validate runtime** and
-**Start simulation**. The native 3D companion is available only for MuJoCo.
+**Start simulation**. MuJoCo and Isaac Sim support a native 3D companion.
+Selecting Isaac Sim also exposes **Isaac Sim Python**: select that environment's
+Python executable with **Browse**, or set `MODSIM_ISAACSIM_PYTHON` as its default.
+This interpreter choice is local to the Studio session, not Robot Pack data.
 Changing the backend preserves the current duration, timestep, connectors, and
 other scenario tuning; it updates the companion-viewer choice and invalidates
 the previous readiness report. Changing the demonstration or clicking
 **Reset demonstration settings** applies the demonstration's preset defaults.
 
 Studio's preflight checks whether the selected backend's factory can be
-imported, without constructing it. A pass does not prove that its mechanical
+imported, without constructing it, and checks the selected Isaac interpreter
+when applicable. A pass does not prove that its mechanical
 assets compile or that it supports every requested physical feature. Those
 remain backend-loading and execution boundaries. See
 [the Studio workflow](studio.md#author-and-run-in-one-window).
@@ -46,21 +51,26 @@ the selector as an option. Ambiguous names report an error; a missing selector
 does not choose a default robot.
 
 `--home PATH` selects the home explicitly; otherwise `MODSIM_PATH`, legacy
-`MODSIM_HOME`, and `~/.modsim_robotics` are tried in that order. `[paths].robot_packs`
+`MODSIM_HOME`, and `~/.modsim` are tried in that order. `[paths].robot_packs`
 locates the library relative to that home or by an absolute directory. An
 absolute pack path or one beginning with `./` bypasses library configuration.
 Commands do not run setup implicitly.
 
+Given a validated `loaded_pack` from `RobotPackLoader.load()` and the MuJoCo
+extra, create a session and release its resources after use:
+
 ```python
 from modsim_robotics import RuntimeSession, SceneSpec
 from modsim_robotics.core.scene import WorldSettings
-from modsim_robotics.backends import create_backend
 
 scene = SceneSpec.grid("generic_cube", 2, spacing_m=0.1).with_world(
     WorldSettings(gravity_m_s2=(0.0, 0.0, -9.81), ground=True, timestep_s=0.002)
 )
 session = RuntimeSession.create(loaded_pack, scene, "mujoco")
-adapter = create_backend()  # honours MODSIM_BACKEND
+try:
+    session.step(0.002)
+finally:
+    session.shutdown()
 ```
 
 `RuntimeSession.create` accepts an adapter instance, a registered backend name,
@@ -128,13 +138,94 @@ in `modsim_robotics.runtime.requirements.DEMO_REQUIREMENTS`, for example gravity
 plane, contact dynamics, hinge connections and effort joint control. Any adapter
 whose capabilities cover a demo's requirements can run it. A native viewer is
 found through the registry entry's `viewer_loader`, gated on
-`supports_external_viewer`.
+`supports_external_viewer`. This is the in-process viewer contract used by
+headless `run --view`. Isaac Sim's Inspector companion is opened by its
+dedicated host instead; its registry entry has no in-process viewer runner.
 
 Entries load lazily. Importing `modsim_robotics` does not import MuJoCo or Studio.
 The default distribution installs desktop dependencies, while core imports
 remain independent of GUI and simulator libraries. Non-physics tests
 and headless mock execution can run without the MuJoCo extra.
 
+### Isaac Sim development
+
+`src/modsim_robotics_backend_isaacsim/` contains an incremental adapter targeting
+Isaac Sim 6.2.0.0 on Python 3.12. A dedicated host starts the application, loads
+the Generic Cube or SMORES-EP Robot Pack through `RuntimeSession.create()`, and
+advances it through `RuntimeSession.step()`. The adapter imports the pack's URDF mechanical
+asset, returns stable ModSim-to-USD link handles, and reports measured PhysX
+state to canonical `WorldState`.
+
+This increment uses CPU PhysX for single-link URDF modules and rooted URDF
+trees with fixed, revolute, or continuous joints. Imported articulated robots
+retain their native joints and floating-base articulations. All mapped links
+and joints receive stable handles; snapshots include joint positions and
+velocities in rad and rad/s. The optional joint-command interface supports
+`effort` only, with atomic persistent targets and native actuation-channel
+readback. This effort is not a joint reaction or connector force. Gravity and an optional ground plane are available. Constructor
+options are `gravity`, `timestep_s`,
+`ground`, `ground_height_m`, and the explicit `contact_profile`. `step(dt_s)` uses whole fixed solver steps,
+rounding a positive requested interval to the nearest step count with a minimum
+of one; half-step ties round up. Zero is a no-op. Snapshots report the actual
+simulated time, world link poses in metres and `wxyz` quaternions, and world
+linear/angular velocities in m/s and rad/s. Linear velocity is measured at the
+link origin rather than the centre of mass.
+
+The adapter calls PhysX directly while the application timeline remains
+stopped. Application updates service Kit and rendering; they do not provide
+the physics clock. Measured-pose fixed docking joints and their removal are
+supported: PhysX must confirm the native joint before ModSim commits its
+logical connection. The joint disables collision only between its two linked
+bodies. Nominal snapping, compliance, hinges, and constraint-force feedback
+remain unsupported. Setup APIs can set a whole module's pose or twist; a
+persistent world wrench acts at its root body's centre of mass each solver step.
+
+The bounded `--demo dock_undock` developer command stages two modules once,
+coasts into contact without gravity, holds the fixed joint, releases it, and
+separates with an external force. It does not model wheels or magnetic
+attraction. The registered `isaacsim` backend is available in Studio's picker.
+Its live runtime host always uses the selected external interpreter, including
+when **Native 3D viewer** is disabled. The host owns the Isaac application;
+`RuntimeInspectorRunner` receives an explicit adapter instance and owns its
+session cleanup. The adapter releases its scene and physics resources before
+the host closes Isaac. Core registry construction requires the owning
+application explicitly; importing the registry does not start Kit.
+
+The same seven-module `smores_driver_to_snake` scripted route runs under Mock,
+MuJoCo, and Isaac Sim. Its four edge replacements use whole-assembly root
+kinematics. The two online SMORES presets run the shared feedback planner under
+MuJoCo or Isaac using wheel efforts. Isaac selects a temporary `smores_ep`
+contact profile for those two identifiers: tire/skid primitives, filtered face
+contacts, passive drivetrain armature/friction, and provisional tire traction.
+Native tire friction is isotropic `0.05`; a private longitudinal slip law adds
+force with gain `20 N/(m/s)`, capped at `0.95 × measured normal load`, at the
+actual wheel contact point. It creates wheel reaction torque without root
+control and applies no extra force without positive measured contact load.
+This is not native anisotropic material support. Internal tire contact buffers
+do not enable public contact-force snapshots. Source URDF files are unchanged
+and implicit PD drives remain disabled.
+The authored `smores_diff_drive_dock_undock` and
+`smores_physical_driver_to_snake` presets are capability-gated, but their
+authored physical execution under Isaac Sim remains unverified. See
+[online planning](planning.md) for commands, parameters, and measured validation limits.
+
+```bash
+modsim-robotics runtime smores_ep \
+  --backend isaacsim --demo smores_driver_to_snake \
+  --isaacsim-python /absolute/path/to/isaac-environment/bin/python \
+  --duration 14 --dt 0.002
+```
+
+The Inspector exchanges protocol-4 frames and playback commands with the
+Isaac host. Kit diagnostics use stderr, while stdout carries only protocol
+records. Add `--no-viewer` to omit the native 3D window; Isaac still runs in its
+own process and the Qt Inspector retains its display requirement.
+Here `smores_ep` selects an obtained pack in the local library; an explicit
+pack directory is also accepted, without requiring a repository checkout.
+Loading requires a fresh dedicated stage and sets its global units to metres
+and kilograms with a Z-up axis; merging arbitrary pre-existing USD scenes is
+outside this slice.
+Follow [the implementation and review sequence](contribute/isaacsim-backend.md).
 
 ## The adapter contract
 
@@ -158,7 +249,8 @@ it; the mock ignores it, which is why the mock can run from an in-memory pack.
 `supports_runtime_constraints` before attempting a commit. A backend that
 reports `False` causes `DockFailed` rather than a silently faked connection.
 Capabilities must not depend on a loaded scene, because callers query them
-before loading (`backend_capabilities` constructs an unloaded adapter).
+before loading. Built-in entries declare them without constructing adapters;
+a custom entry without a declaration is queried through an unloaded default adapter.
 
 | Capability | Meaning |
 |---|---|
@@ -320,28 +412,29 @@ snapshot (body positions and quaternions, inertial-frame positions `xipos`,
 on first lookup with the same MuJoCo routines the eager code used, so they are
 bit-identical to it. As before, a `BodyState` pose is the body frame (`xpos`,
 `xquat`) while its twist is that of the body's inertial frame, matching
-`mj_objectVelocity(mjOBJ_BODY)` (`tests/test_lazy_kinematic_sampling.py`). Because the rows
+`mj_objectVelocity(mjOBJ_BODY)` (`tests/test_mujoco_lazy_sampling.py`). Because the rows
 are copied, later steps and dock commits cannot change an issued snapshot.
 Constraint forces stay eager, since overload evaluation reads each active one
 every step; their solver rows are grouped by equality in one pass per snapshot
 rather than rescanned per connection.
 
-## The two backends today
+## Backend comparison
 
-| | `mock` | `mujoco` |
-|---|---|---|
-| Dependencies | none | `modsim-robotics[mujoco]` |
-| Dynamics | none — kinematic | full rigid-body |
-| Gravity, contacts, mass | no | yes |
-| Articulated kinematics | no | yes |
-| Joint state | omitted | position, velocity, actuator effort |
-| Joint commands | no | declared scalar effort modes |
-| Connector frames | composed from local pose | measured from sites |
-| Runtime docking | fixed only; every other type explicitly refused | fixed welds, two-point hinges and one-point balls |
-| Connection retarget | yes; moves side A's welded component, refuses loops | yes; rewrites the weld relpose, the solver moves the bodies, loops allowed |
-| Constraint wrenches | injectable force (scalar or vector), moment unmeasured | full force and moment for active welds, hinges and balls |
-| Connection change delay | 0 | 1 internal step by default; 0 with `immediate_connection_changes=True` |
-| Contact exclusion on dock | not applicable | the welded body pair plus any requested extra pairs, from entries reserved per weld slot; none for hinges or balls |
+| | `mock` | `mujoco` | `isaacsim` |
+|---|---|---|---|
+| Dependencies | none | `modsim-robotics[mujoco]` | Separate Isaac Sim 6.2.0.0 / Python 3.12 environment |
+| Dynamics | kinematic | rigid-body | CPU PhysX rigid-body |
+| Gravity, contacts, mass | no | yes | yes |
+| Articulated kinematics | no | yes | native URDF articulations |
+| Joint state | omitted | position, velocity, actuator effort | angular position/velocity and native actuator-channel effort |
+| Joint commands | no | declared scalar effort modes | declared scalar effort mode |
+| Connector frames | composed from local pose | measured from sites | composed from measured link pose and local offset |
+| Runtime docking | fixed only; other types explicitly refused | fixed welds, two-point hinges and one-point balls | native-confirmed measured fixed joints |
+| Connection retarget | yes; moves side A's welded component, refuses loops | yes; rewrites the weld relpose, solver moves bodies, loops allowed | not supported |
+| Constraint wrenches | injectable force, moment unmeasured | full force and moment for active welds, hinges and balls | not reported |
+| Connection change delay | 0 | 1 internal step by default; 0 with `immediate_connection_changes=True` | 0; joint changes act on the next solver call |
+| Contact exclusion on dock | not applicable | welded pair and requested extra pairs, reserved per weld; none for hinges or balls | joint disables collision between its linked bodies only |
+| Inspector execution | Qt worker | Qt worker or native-viewer child | dedicated child, with or without native viewer |
 
 ### mock
 
@@ -606,8 +699,10 @@ resulting state, keeping the Inspector button and native-viewer overlay in
 sync. The `--no-viewer` worker-thread arrangement honors the same Inspector
 control and pause semantics without launching the companion process.
 
-Studio's **Native 3D viewer** checkbox selects the same process arrangement;
-clearing it uses the worker-thread arrangement. This does not make the Qt
+For MuJoCo, Studio's **Native 3D viewer** checkbox selects the same process
+arrangement; clearing it uses the worker-thread arrangement. Isaac Sim always
+uses its dedicated runtime child, with the checkbox controlling only the
+native 3D window. This does not make the Qt
 Inspector headless, and it does not remove that consumer's model-view
 requirement. Core `RuntimeSession` execution and native-only `run --view` do
 not require a model-view recipe.
@@ -790,6 +885,13 @@ after initial placement. Because magnetic attraction is deferred, the physical
 controller adds a 1 mm near-contact latch gate inside the pack's broader
 acceptance region; the tuned model supports solver steps up to 0.005 s.
 
+MuJoCo aligns each configured anisotropic tire contact's friction basis with
+the measured wheel axle and rolling direction. After changing that basis, the
+adapter rebuilds the contact constraint Jacobian and dependent solver data
+before completing the physics step, so the solver uses those same directions.
+Combining these tire contacts with an implicit flex metric is currently
+unsupported and raises `BackendError`.
+
 The tire/skid friction, effort gains and limits, damping, armature, and skid
 shape are provisional simulation parameters. The 40 mm wheel radius and 67.2
 mm track come from the Fusion-derived geometry; the 90°/s wheel cap comes from
@@ -850,6 +952,12 @@ tuning are ModSim-authored physics-demo inputs, not trajectories supplied by
 the 2019 topology-planning paper and not autonomous reconfiguration planning.
 The MuJoCo adapter remains the authoritative runtime owner, so the 3D viewer,
 semantic view, event log, and metrics still describe one session.
+
+The older authored `smores_physical_driver_to_snake` controller currently times
+out during its second replacement's reverse final approach under corrected
+connector-roll and tire-friction handling in a recorded 210 s run. The current
+CLI reserves 270 s; that larger budget is not a completion claim. This known legacy-controller limitation is separate from the two
+verified Isaac online presets documented in [online planning](planning.md).
 
 ## Cross-backend conformance
 

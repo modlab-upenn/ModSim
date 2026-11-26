@@ -77,14 +77,24 @@ class RuntimeEventTableModel(QAbstractTableModel):
 
     def set_events(self, events: tuple[RuntimeEventRow, ...]) -> None:
         """Replace or append the complete ordered presentation event list."""
-        sequences = tuple(event.sequence for event in events)
-        if sequences != tuple(sorted(set(sequences))):
-            raise ValueError("runtime event rows must have unique ascending sequence numbers")
-        if events == self._events:
+        if events is self._events or events == self._events:
             return
 
         old_count = len(self._events)
-        if len(events) >= old_count and events[:old_count] == self._events:
+        append = len(events) > old_count and all(
+            previous is current or previous == current
+            for previous, current in zip(self._events, events, strict=False)
+        )
+        # An unchanged prefix was already validated when it entered the model.
+        # Validate only appended rows, without copying or sorting the history.
+        first = old_count if append else 0
+        previous_sequence = events[first - 1].sequence if first else None
+        for index in range(first, len(events)):
+            sequence = events[index].sequence
+            if previous_sequence is not None and sequence <= previous_sequence:
+                raise ValueError("runtime event rows must have unique ascending sequence numbers")
+            previous_sequence = sequence
+        if append:
             self.beginInsertRows(QModelIndex(), old_count, len(events) - 1)
             self._events = events
             self.endInsertRows()
@@ -119,13 +129,14 @@ class RuntimeEventTableModel(QAbstractTableModel):
             return None
         event = self._events[index.row()]
         if role == int(Qt.ItemDataRole.DisplayRole):
-            values = (
-                str(event.sequence),
-                f"{from_si(event.time_s, self._units.time_unit):.6g}",
-                event.kind,
-                self._detail(event),
-            )
-            return values[index.column()] if 0 <= index.column() < len(values) else None
+            column = index.column()
+            if column == 0:
+                return str(event.sequence)
+            if column == 1:
+                return f"{from_si(event.time_s, self._units.time_unit):.6g}"
+            if column == 2:
+                return event.kind
+            return self._detail(event) if column == 3 else None
         if role == int(Qt.ItemDataRole.ToolTipRole):
             return self._detail(event) or event.kind
         if role == int(Qt.ItemDataRole.TextAlignmentRole) and index.column() in (0, 1):
@@ -178,6 +189,8 @@ class RuntimeEventLogWidget(QWidget):
 
     def set_events(self, events: tuple[RuntimeEventRow, ...]) -> None:
         """Display a complete accumulated event sequence."""
+        if events is self.model.events:
+            return
         scrollbar = self.table.verticalScrollBar()
         follow_tail = scrollbar.value() >= scrollbar.maximum() - 1
         self.model.set_events(events)

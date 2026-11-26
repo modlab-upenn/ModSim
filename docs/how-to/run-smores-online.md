@@ -1,0 +1,133 @@
+---
+title: Run SMORES online planning
+sidebar_label: Run SMORES online
+---
+
+Run the feedback-driven SMORES-EP planner from Studio or the standalone Runtime
+Inspector. These demonstrations generate routes and drive wheel joints through
+bounded efforts after initial staging. The separate **Smores driver to snake**
+preset is a scripted reference with whole-assembly root motion.
+
+## Prepare the pack and backend
+
+Install ModSim and obtain a compatible SMORES-EP RobotPack containing its URDF,
+meshes, connectors, four actuated joints, and runtime topology view. SMORES
+assets are not bundled with the Python package. Use an exported pack, an
+installed library pack, or the repository example.
+
+Choose [MuJoCo](installation.md#install-mujoco) in the ModSim environment, or
+prepare the separate [Isaac Sim environment](../contribute/isaacsim-backend.md#prepare-the-dedicated-interpreter).
+Isaac uses its own Python executable; Studio and the engine remain separate
+processes. A visible Inspector requires a desktop display.
+
+## Configure Studio
+
+Open the pack explicitly:
+
+```bash
+modsim-robotics studio /absolute/path/to/smores_ep
+```
+
+1. Choose **Runtime** in the workspace toolbar, then select **MuJoCo** or
+   **Isaac Sim** as **Backend**. For Isaac, set **Isaac Sim Python** with
+   **Browse**, or use the `MODSIM_ISAACSIM_PYTHON` default.
+2. Select the `smores_ep` module type and **SMORES Topology**
+   (`smores_topology`) model view.
+3. Choose **Smores online assembly** (`smores_online_assembly`) or
+   **Smores online driver to snake** (`smores_online_driver_to_snake`).
+   Keep gravity and ground enabled, initial height `0.05 m`, timestep `0.002 s`,
+   and duration `360 s`. Leave connector, gap, and release overrides at their
+   preset values; the planner owns staging and routes.
+4. Enable **Native 3D viewer** when wanted. Click **Validate runtime**, then
+   **Start simulation**; confirm **Save and start** if authoring edits need saving.
+
+**Runtime state** displays measured and target topology. **Planning** displays
+generated paths, action progress, and recovery; **Event log** records committed
+connection changes. The native window displays the same runtime's mechanical
+scene. Use **Pause**/**Resume** and **Stop** in the Inspector.
+
+The two online presets use different dependency schedules. Fresh assembly
+works outward through depth and root-face groups. Driver-to-Snake keeps bonds
+that already match the goal, completes each moving subassembly from its leaves,
+then attaches that subassembly toward the root. A waiting action can therefore
+be intentional even when another module is already near its final position.
+These schedules come from the goal and existing connections, rather than a
+fixed list of robot IDs or paths.
+
+If a free participant blocks an approach, the planner can give it a generated
+parking route. Its requesting assembly brakes until that relocation finishes;
+the decision log explains the clearance wait. This pauses progress-stall
+detection while preserving the total action deadline. A clearance wait alone
+is not a failed run.
+
+## Launch from the terminal
+
+The same Isaac workflows accept an explicit pack directory:
+
+```bash
+modsim-robotics runtime /absolute/path/to/smores_ep \
+  --backend isaacsim --demo smores_online_assembly \
+  --isaacsim-python /absolute/path/to/isaac-environment/bin/python
+modsim-robotics runtime /absolute/path/to/smores_ep \
+  --backend isaacsim --demo smores_online_driver_to_snake \
+  --isaacsim-python /absolute/path/to/isaac-environment/bin/python
+```
+
+An installed pack ID such as `smores_ep` can replace the directory. Omit
+`--isaacsim-python` when its environment variable is configured. For MuJoCo,
+choose `--backend mujoco` and remove the Isaac interpreter option.
+`--no-viewer` omits the native window; Isaac still uses its dedicated process
+and the Qt Inspector still requires a display. `--speed` changes playback
+pacing without changing the physics timestep.
+
+## Interpret the result
+
+Opening the engine, moving a robot, and generating a route are separate from
+reaching the requested topology. **Target reached · Simulation complete**
+requires planner completion and the exact committed goal connections. These
+seven-module tree goals finish with six goal connections and one assembly.
+A failure, manual stop, or time-limit banner is a different result.
+
+Both seven-module presets completed under the current Isaac tire model through
+the real Studio host/protocol:
+
+| Preset | Simulated completion time | Replans | Goal actions |
+| --- | --- | --- | --- |
+| Online assembly | 120.926 s | 0 | Six new attachments |
+| Online Driver-to-Snake | 135.462 s | 2 | Four releases and four new attachments; two correct bonds preserved |
+
+Each run finished with the exact six goal connections in one seven-module
+assembly, no docking/undocking failures, and unchanged source files. The model
+also passed genuine two-module docking and instrumented wheel-motion tests.
+These observed results do not guarantee arbitrary layouts or hardware motion;
+train tracking and crowded clearance still have finite recovery and time bounds.
+
+The older authored **Smores physical driver to snake** MuJoCo preset currently
+times out during its second replacement's final approach. Use the online presets
+on this page for generated-route workflows; the measured seven-module results
+above apply to Isaac. They do not establish full seven-module completion for
+that separate authored MuJoCo controller.
+
+## Understand the contact approximation
+
+Only the two online identifiers select Isaac's temporary SMORES contact profile.
+It retains URDF visuals, inertials, links, and joints while adding tire/skid
+primitives and filtered face contacts. Source pack files remain unchanged.
+Native isotropic friction coefficients are ground `1.0`, tires `0.05`, skid
+`0.08`, and faces `0.35`, combined multiplicatively. A private slip law adds
+longitudinal grip from actual positive wheel-ground contact loads: force opposes
+slip with gain `20 N/(m/s)`, capped at `0.95 × normal load`. It acts at the
+measured wheel contact point, producing wheel reaction torque without root
+steering forces or state writes. No extra traction acts without measured
+contact/load. This is a provisional tire model, not native anisotropic material
+support or a direct copy of MuJoCo's tire-pair model.
+
+Passive armature and viscous friction regularize the drivetrain. No implicit
+engine PD drive is enabled. ModSim submits effort commands; Isaac's effort
+readback is its native actuation channel, not joint-reaction or connector load.
+The tire law's normal-contact data is internal; public contact-force reporting
+remains unsupported.
+The authored physical two-module and Driver-to-Snake presets remain MuJoCo-only.
+
+Continue with [planning and scenario architecture](../explanation/planning-and-scenarios.md)
+to trace the goal, route, controller, measured state, and canonical event flow.

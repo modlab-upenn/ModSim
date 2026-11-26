@@ -25,6 +25,8 @@ from modsim_robotics.core import (
     WorldState,
     WorldStateRevision,
 )
+from modsim_robotics.core.ids import ModuleInstanceId
+from modsim_robotics.core.snapshot import BodyState
 from modsim_robotics.robot_packs.schema import RobotPack
 
 MODULE_TYPE = "generic_cube"
@@ -36,6 +38,38 @@ CONNECTION = ConnectionId(f"{FRONT_0}<->{REAR_1}")
 def make_world(pack: RobotPack) -> WorldState:
     """Return a two-module world without starting a backend."""
     return WorldState.from_scene(pack, SceneSpec.grid(MODULE_TYPE, 2, spacing_m=0.1))
+
+
+@pytest.mark.parametrize("mutation", ["replace_inner", "clear_outer", "replace_outer"])
+def test_lazy_world_values_copy_plain_snapshot_mappings(
+    example_pack: RobotPack, mutation: str
+) -> None:
+    world = make_world(example_pack)
+    module_id = ModuleInstanceId("generic_cube_0")
+    pose = Transform.from_translation((1.0, 2.0, 3.0))
+    measured = Transform.from_translation((1.2, 2.0, 3.0))
+    body = BodyState(pose=pose, linear_velocity_m_s=(4.0, 5.0, 6.0))
+    links = {"base_link": body}
+    frames = {"front": measured}
+    link_states = {module_id: links}
+    connector_frames = {module_id: frames}
+    world.ingest(BackendStateSnapshot(link_states=link_states, connector_frames=connector_frames))
+    # None of the lazy root/connector properties has been read since ingest.
+    if mutation == "replace_inner":
+        links["base_link"] = BodyState()
+        frames["front"] = Transform.identity()
+    elif mutation == "clear_outer":
+        link_states.clear()
+        connector_frames.clear()
+    else:
+        link_states[module_id] = {}
+        connector_frames[module_id] = {}
+    assert world.modules[module_id].pose == pose
+    assert world.modules[module_id].linear_velocity_m_s == (4.0, 5.0, 6.0)
+    assert world.modules[module_id].link_poses["base_link"] == pose
+    connector = world.connector(FRONT_0)
+    assert connector.world_pose == measured
+    assert connector.world_velocity_m_s == body.velocity_at(measured.translation)
 
 
 def committed_event() -> DockCommitted:

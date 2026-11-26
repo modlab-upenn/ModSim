@@ -17,7 +17,7 @@ from typing import cast
 from modsim_robotics.core.entities import JointCommand
 from modsim_robotics.core.events import Event
 from modsim_robotics.core.ids import JointInstanceId, ModuleInstanceId
-from modsim_robotics.core.transforms import Transform, quat_rotate, vec_norm
+from modsim_robotics.core.transforms import Transform, quat_rotate, vec_norm, vec_sub
 from modsim_robotics.planning.mblocks import (
     LatticeGoal,
     LatticePivot,
@@ -38,6 +38,7 @@ from modsim_robotics.runtime.mblocks_lattice import (
     DEFAULT_QUARTER_SPEED_RAD_S,
     PLAN_ID,
     PLAN_NAME,
+    block_pose,
     face_pairs,
     line_goal,
     make_pivot_plan,
@@ -83,6 +84,8 @@ MAX_RECOVERY_IMPULSES = 2
 RECOVERY_MIN_RPM = 3000.0
 RECOVERY_SETTLED_RAD_S = 1.0
 RECOVERY_SPINUP_TOLERANCE_RAD_S = 5.0
+
+_GOAL_POSITION_TOLERANCE_M = 0.003
 
 
 @dataclass(slots=True)
@@ -282,7 +285,11 @@ class OnlineLatticeScenario:
 
     @property
     def recovery_impulses(self) -> int:
-        """Stalled-landing recovery impulses fired so far in this run."""
+        """Return the number of stalled-landing recovery impulses fired.
+
+        Returns:
+            Total impulses started across all pivots in this execution.
+        """
         return self._recoveries_total
 
     @property
@@ -453,9 +460,46 @@ class OnlineLatticeScenario:
         ) % math.tau - math.pi
 
     def _capture_ready(self) -> bool:
-        # A relative pivot-angle gate alone can accumulate alignment error along
-        # a line. Also check the moving cube against the anchor's measured frame.
-        return abs(self._landing_yaw_error()) <= CAPTURE_YAW_GATE_RAD
+        # Capture the settled full-pose goal rather than an intermediate pose
+        # crossed during the pivot. The coordinator still checks semantic face
+        # acceptance, its tighter face gap, and its measured pivot angle. Retain
+        # the 0.75-degree yaw gate so a settled near miss gets a fine impulse.
+        assert self._expected is not None
+        if not self._is_settled() or abs(self._landing_yaw_error()) > CAPTURE_YAW_GATE_RAD:
+            return False
+        try:
+            observed, _ = observe_lattice(
+                self.session,
+                self.frame_transform,
+                self.plan.goal.pitch_m,
+                position_tolerance_m=_GOAL_POSITION_TOLERANCE_M,
+            )
+        except ReconfigurationScenarioError:
+            return False
+        return observed == self._expected
+
+    def _landing_pose_error(self) -> float:
+        """Combine yaw correction with reachable position correction about the hinge."""
+        assert self._active is not None and self._expected is not None
+        assert self._controller is not None
+        error = self._landing_yaw_error()
+        moving = self.session.world.modules[ModuleInstanceId(self._active.moving)].pose
+        expected = next(block for block in self._expected.blocks if block.id == self._active.moving)
+        target = block_pose(expected, self.frame_transform, self.plan.goal.pitch_m).translation
+        if vec_norm(vec_sub(target, moving.translation)) <= _GOAL_POSITION_TOLERANCE_M:
+            return error
+        # Each compiled online controller executes one pivot. Its measured
+        # support-side hinge is the actual centre of the available motion.
+        pivot = self.session.world.connector(
+            self._controller.plan.actions[0].momentum.edge_hinge.fixed_connector
+        ).world_pose.translation
+        arm_x, arm_y = moving.translation[0] - pivot[0], moving.translation[1] - pivot[1]
+        target_x, target_y = target[0] - pivot[0], target[1] - pivot[1]
+        if math.hypot(arm_x, arm_y) > 1e-12 and math.hypot(target_x, target_y) > 1e-12:
+            error += math.atan2(
+                arm_x * target_y - arm_y * target_x, arm_x * target_x + arm_y * target_y
+            )
+        return error
 
     def _apply_landing_feedback(self) -> None:
         """Simulation control extension: bounded motor reaction after the brake.
@@ -473,14 +517,21 @@ class OnlineLatticeScenario:
             return
         moving = self.session.world.modules[ModuleInstanceId(self._active.moving)]
         anchor = self.session.world.modules[ModuleInstanceId(self.plan.anchor)]
-        error = self._landing_yaw_error()
+        error = self._landing_pose_error()
         rate = moving.angular_velocity_rad_s[2] - anchor.angular_velocity_rad_s[2]
         if self._recovery is not None:
             self._advance_recovery(telemetry.flywheel_speeds_rad_s[0][1])
             return
         if self._detect_stall(error, rate):
             return
-        self._landing_integral = max(-0.5, min(0.5, self._landing_integral + error * self.dt_s))
+        # Earlier overshoot must not leave integral effort fighting the current
+        # correction after the cube contacts its landing support.
+        if error * self._landing_integral < 0.0:
+            self._landing_integral = 0.0
+        integral = max(-0.5, min(0.5, self._landing_integral + error * self.dt_s))
+        requested = 0.12 * error + 0.04 * integral - 0.008 * rate
+        if abs(requested) <= 0.03 or error * requested <= 0.0:
+            self._landing_integral = integral
         effort = max(
             -0.03, min(0.03, -(0.12 * error + 0.04 * self._landing_integral - 0.008 * rate))
         )
@@ -519,12 +570,16 @@ class OnlineLatticeScenario:
         # the correcting direction as the sign of the yaw error.
         direction = 1 if error > 0 else -1
         fraction = min(1.0, abs(error) / (math.pi / 2))
-        rpm = (
-            FINE_RECOVERY_RPM
+        target_rad_s = (
+            FINE_RECOVERY_RPM * math.tau / 60.0
             if abs(error) <= STALL_ERROR_RAD
-            else max(RECOVERY_MIN_RPM, self.quarter_rpm * math.sqrt(fraction))
+            else max(
+                RECOVERY_MIN_RPM * math.tau / 60.0,
+                self.quarter_speed_rad_s * math.sqrt(fraction),
+            )
         )
-        self._recovery = ("spinup", rpm * math.tau / 60, direction)
+        self._recovery = ("spinup", target_rad_s, direction)
+        rpm = from_si(target_rad_s, "rpm", kind=QuantityKind.ANGULAR_VELOCITY)
         self._recoveries_this_pivot += 1
         self._recoveries_total += 1
         self._stall_since = None

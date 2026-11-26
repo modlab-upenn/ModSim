@@ -1,0 +1,70 @@
+name: Quality evidence
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Lint, types, coverage, and advisory complexity
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install headless desktop runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.31"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked quality environment
+        run: uv sync --locked --extra dev --extra mujoco --group quality --group perf --python 3.12
+
+      - name: Test quality report integrity
+        run: uv run --no-sync python -m unittest discover -s tools/quality/tests -p 'test_*.py'
+
+      - name: Test evidence summary integrity
+        run: uv run --no-sync python -m unittest discover -s tools/performance/tests -p 'test_*.py'
+
+      - name: Run checks and retain all results
+        # Native Isaac Sim tests are excluded. Ordinary Isaac backend unit tests
+        # use mocks; this job makes no native simulator or GPU validation claim.
+        run: uv run --no-sync python tools/quality/run.py --output-dir artifacts/quality
+
+      - name: Publish quality summary
+        if: always()
+        run: |
+          if test -f artifacts/quality/report.md; then
+            cat artifacts/quality/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Quality runner did not produce a report; see the failed setup/check step." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Retain check logs, coverage, JUnit, and complexity
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quality-${{ github.sha }}
+          path: |
+            artifacts/quality/*.json
+            artifacts/quality/*.md
+            artifacts/quality/*.xml
+            artifacts/quality/*.log
+            artifacts/quality/htmlcov/
+          if-no-files-found: warn
+          retention-days: 14

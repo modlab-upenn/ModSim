@@ -7,8 +7,8 @@ event log is a complete and replayable description of everything that happened.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, replace
 
 from modsim_robotics.core.assemblies import AssemblyIndex
 from modsim_robotics.core.entities import (
@@ -37,10 +37,24 @@ from modsim_robotics.core.ids import (
     split_joint_instance_id,
 )
 from modsim_robotics.core.scene import SceneSpec
-from modsim_robotics.core.snapshot import BackendStateSnapshot, FrozenMapping, JointState, LinkPoseView
-from modsim_robotics.core.surface import SurfaceAttachment, attachment_from_contact, surface_contact
+from modsim_robotics.core.snapshot import (
+    BackendStateSnapshot,
+    FrozenMapping,
+    JointState,
+    LinkPoseView,
+)
+from modsim_robotics.core.surface import (
+    SurfaceAttachment,
+    attachment_from_contact,
+    surface_contact,
+)
 from modsim_robotics.core.transforms import Transform, Vec3, quat_rotate
-from modsim_robotics.robot_packs.schema import ConnectorSpec, ConnectorTypeSpec, JointSpec, RobotPack
+from modsim_robotics.robot_packs.schema import (
+    ConnectorSpec,
+    ConnectorTypeSpec,
+    JointSpec,
+    RobotPack,
+)
 
 
 class WorldStateError(RuntimeError):
@@ -69,6 +83,7 @@ class WorldState:
         "_assemblies",
         "_attachments",
         "_connections",
+        "_connector_specs_by_type",
         "_connectors",
         "_connectors_by_module",
         "_event_log",
@@ -91,6 +106,9 @@ class WorldState:
         self._modules: dict[ModuleInstanceId, ModuleInstance] = {}
         self._connectors: dict[ConnectorInstanceId, ConnectorInstance] = {}
         self._connectors_by_module: dict[ModuleInstanceId, tuple[ConnectorInstanceId, ...]] = {}
+        self._connector_specs_by_type: dict[
+            str, tuple[tuple[ConnectorSpec, ...], dict[str, ConnectorSpec]]
+        ] = {}
         self._connections: dict[ConnectionId, ConnectionRuntime] = {}
         # Module adjacency maintained per dock/undock: neighbour -> number of
         # active connections between the pair (two modules may share several).
@@ -193,6 +211,9 @@ class WorldState:
         Counted at ingest, so it is the same however a caller drives the
         backend. Several backend steps between two ingests count once, which
         errs on the side of treating a recent connection change as pending.
+
+        Returns:
+            Number of ingests whose timestamp exceeded the preceding timestamp.
         """
         return self._advancing_samples
 
@@ -330,8 +351,12 @@ class WorldState:
         """Return the Robot Pack declaration of one connector instance."""
         instance = self.connector(connector)
         module = self.module(instance.module_id)
-        module_type = self._pack.hardware_catalog.module_types[module.module_type_id]
-        return self._connector_spec(module_type.connectors, instance.connector_id)
+        try:
+            return self._indexed_connector_specs(module.module_type_id)[instance.connector_id]
+        except KeyError as error:
+            raise WorldStateError(
+                f"module type no longer defines connector '{instance.connector_id}'"
+            ) from error
 
     def magnet_height_m(self, connector: ConnectorInstanceId) -> float | None:
         """Return a point connector's magnet height from its declared lift joint.
@@ -407,6 +432,31 @@ class WorldState:
         from this sample the first time they are read, and the values are the
         same as an eager copy would produce.
         """
+        # Lazy resolvers must read the observation as it was at ingest, even
+        # when a caller later mutates the ordinary dictionaries it supplied.
+        # FrozenMapping promises that its nested values are already immutable.
+        if not isinstance(snapshot.link_states, FrozenMapping) or not isinstance(
+            snapshot.connector_frames, FrozenMapping
+        ):
+            snapshot = replace(
+                snapshot,
+                link_states=(
+                    snapshot.link_states
+                    if isinstance(snapshot.link_states, FrozenMapping)
+                    else {
+                        module_id: links if isinstance(links, FrozenMapping) else dict(links)
+                        for module_id, links in snapshot.link_states.items()
+                    }
+                ),
+                connector_frames=(
+                    snapshot.connector_frames
+                    if isinstance(snapshot.connector_frames, FrozenMapping)
+                    else {
+                        module_id: frames if isinstance(frames, FrozenMapping) else dict(frames)
+                        for module_id, frames in snapshot.connector_frames.items()
+                    }
+                ),
+            )
         if snapshot.time_s > self._time_s:
             self._advancing_samples += 1
         self._time_s = snapshot.time_s
@@ -444,12 +494,21 @@ class WorldState:
         self._advance_revision(sample=True)
 
     def _connector_parent_links(self, module_type_id: str) -> tuple[str, ...]:
-        cached = self._parent_links_by_type.get(module_type_id)
-        if cached is None:
-            connectors = self._pack.hardware_catalog.module_types[module_type_id].connectors
-            cached = tuple(dict.fromkeys(spec.parent_link for spec in connectors))
-            self._parent_links_by_type[module_type_id] = cached
-        return cached
+        self._indexed_connector_specs(module_type_id)
+        return self._parent_links_by_type[module_type_id]
+
+    def _indexed_connector_specs(self, module_type_id: str) -> dict[str, ConnectorSpec]:
+        """Index each immutable catalog tuple once, including replaced catalogs."""
+        connectors = self._pack.hardware_catalog.module_types[module_type_id].connectors
+        cached = self._connector_specs_by_type.get(module_type_id)
+        if cached is None or cached[0] is not connectors:
+            specs = {spec.id: spec for spec in connectors}
+            self._connector_specs_by_type[module_type_id] = connectors, specs
+            self._parent_links_by_type[module_type_id] = tuple(
+                dict.fromkeys(spec.parent_link for spec in specs.values())
+            )
+            return specs
+        return cached[1]
 
     def _refresh_connector_frames(self) -> None:
         """Mark every connector frame stale against the current sample."""
@@ -476,8 +535,12 @@ class WorldState:
         if link_pose is None:
             connector.store_frame(resolved=False)
             return
-        module_type = self._pack.hardware_catalog.module_types[module.module_type_id]
-        spec = self._connector_spec(module_type.connectors, connector.connector_id)
+        try:
+            spec = self._indexed_connector_specs(module.module_type_id)[connector.connector_id]
+        except KeyError as error:
+            raise WorldStateError(
+                f"module type no longer defines connector '{connector.connector_id}'"
+            ) from error
 
         measured = None
         if snapshot is not None:
@@ -531,13 +594,6 @@ class WorldState:
                 changed = True
         if changed:
             self._advance_revision(docking=True)
-
-    @staticmethod
-    def _connector_spec(specs: Iterable[ConnectorSpec], connector_id: str) -> ConnectorSpec:
-        for spec in specs:
-            if spec.id == connector_id:
-                return spec
-        raise WorldStateError(f"module type no longer defines connector '{connector_id}'")
 
     # ------------------------------------------------------------------
     # event application

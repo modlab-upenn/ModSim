@@ -132,7 +132,14 @@ class BackendCapabilities:
             raise ValueError("connection_change_delay_substeps must be non-negative")
 
     def world_support_problems(self, world: WorldSettings) -> tuple[str, ...]:
-        """Return why this backend cannot honour ``world``, or nothing if it can."""
+        """Describe requested world features this backend cannot provide.
+
+        Args:
+            world: Scene gravity and ground settings to check before loading.
+
+        Returns:
+            Descriptions of unsupported requests, or an empty tuple.
+        """
         problems: list[str] = []
         if world.requests_gravity and not self.supports_gravity:
             problems.append(f"backend '{self.name}' does not simulate gravity")

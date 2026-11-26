@@ -18,7 +18,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast, runtime_checkable
 
-from modsim_robotics.backends.base import BackendError
+from modsim_robotics.backends.base import BackendAdapter, BackendError
 from modsim_robotics.backends.registry import backend_capabilities, create_backend
 from modsim_robotics.connectors.compatibility import evaluate_compatibility
 from modsim_robotics.core.events import Event
@@ -203,8 +203,34 @@ class RuntimeInspectorRunner:
         config: RuntimeInspectorConfig,
         *,
         status_callback: StatusCallback | None = None,
+        backend_adapter: BackendAdapter | None = None,
     ) -> RuntimeInspectorRunner:
-        """Load, validate, stage, and start the configured demonstration."""
+        """Load, validate, stage, and start the configured demonstration.
+
+        Args:
+            config: Complete launch request with canonical SI physics settings.
+            status_callback: Optional observer for human-readable setup progress.
+            backend_adapter: Optional fresh adapter configured by its execution
+                host. Its backend name must match ``config.backend``. The host
+                sets engine-specific options such as gravity and timestep before
+                injection. The runner loads the scene and owns adapter shutdown;
+                the host retains ownership of its engine application. Required
+                for Isaac Sim so Kit is started only in the dedicated host's
+                main thread. None constructs other backends through the registry.
+                Online SMORES execution also requires measured link/joint state,
+                bounded effort commands, and a wheel/ground contact model prepared
+                by the host; it never substitutes scripted root motion.
+
+        Returns:
+            Execution owner with an initialized scenario and canonical session.
+
+        Raises:
+            RuntimeInspectorSetupError: Configuration, pack readiness, model view,
+                or injected backend identity is invalid, or Isaac has no host adapter.
+            modsim_robotics.backends.base.BackendError: Engine construction or
+                scene loading fails. A loaded adapter is cleaned up on failure.
+            AssertionError: A packaged demonstration violates an internal setup invariant.
+        """
         report_status = status_callback if status_callback is not None else _ignore_status
         report_status("Loading and validating Robot Pack…")
         validate_runtime_inspector_config(config)
@@ -387,7 +413,11 @@ class RuntimeInspectorRunner:
             )
 
         report_status(f"Starting {config.backend} backend…")
-        session = _create_session(loaded, scene, config)
+        session = (
+            _create_session(loaded, scene, config)
+            if backend_adapter is None
+            else _create_session(loaded, scene, config, backend_adapter=backend_adapter)
+        )
         try:
             if demo in {
                 RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,
@@ -606,7 +636,16 @@ class RuntimeInspectorRunner:
 
 
 def validate_runtime_inspector_config(config: RuntimeInspectorConfig) -> None:
-    """Validate execution fields without interpreting presentation mode."""
+    """Validate execution fields without interpreting presentation mode.
+
+    Args:
+        config: Literal launch request in canonical SI units. Demo-specific
+            restrictions are checked before general numeric constraints.
+
+    Raises:
+        RuntimeInspectorSetupError: The backend, paired connector selection,
+            demonstration settings, or numeric execution fields are invalid.
+    """
     if not config.backend.strip():
         raise RuntimeInspectorSetupError("backend must not be empty")
     if (config.fixed_connector is None) != (config.moving_connector is None):
@@ -616,93 +655,15 @@ def validate_runtime_inspector_config(config: RuntimeInspectorConfig) -> None:
     demo = _resolve_demo(config.demo)
     _require_demo_capabilities(demo, config.backend)
     if demo is RuntimeDemo.SMORES_DRIVER_TO_SNAKE:
-        if config.fixed_connector is not None or config.moving_connector is not None:
-            raise RuntimeInspectorSetupError(
-                "smores_driver_to_snake defines its connector actions; do not supply "
-                "fixed_connector or moving_connector"
-            )
-        if config.undock_at_s is not None:
-            raise RuntimeInspectorSetupError(
-                "smores_driver_to_snake defines its own releases; do not supply undock_at_s"
-            )
-        if config.orientation_rad != 0.0:
-            raise RuntimeInspectorSetupError(
-                "smores_driver_to_snake uses the paper's nominal orientations; "
-                "orientation_rad must be zero"
-            )
-        if config.gravity or config.ground:
-            raise RuntimeInspectorSetupError(
-                "smores_driver_to_snake currently requires gravity and ground disabled; "
-                "the scripted topology demo does not yet model supported locomotion"
-            )
+        _validate_scripted_smores_config(config)
     elif demo in {
         RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,
         RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE,
         RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE,
     }:
-        demo_name = demo.value
-        if config.fixed_connector is not None or config.moving_connector is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines its connector actions; do not supply fixed_connector "
-                "or moving_connector"
-            )
-        if config.undock_at_s is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines its own releases; do not supply undock_at_s"
-            )
-        if config.connector_gap_m is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines exact edge-pivot routes; leave connector_gap_m unspecified"
-            )
-        if config.retract_m_s is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines exact edge-pivot routes; leave retract_m_s unspecified"
-            )
-        if config.orientation_rad != 0.0:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines its face orientations; orientation_rad must be zero"
-            )
-        if config.gravity or config.ground:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} is explicitly kinematic and requires gravity and ground disabled"
-            )
+        _validate_kinematic_mblocks_config(config, demo)
     elif demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT:
-        if config.fixed_connector is not None or config.moving_connector is not None:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot defines its face and edge connector transitions; "
-                "do not supply fixed_connector or moving_connector"
-            )
-        if config.undock_at_s is not None:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot controls its own releases; do not supply undock_at_s"
-            )
-        if config.connector_gap_m is not None:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot defines its initial face-connected scene; leave "
-                "connector_gap_m unspecified"
-            )
-        if config.retract_m_s is not None:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot is flywheel-driven; leave retract_m_s unspecified"
-            )
-        if config.orientation_rad != 0.0:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot defines its cube orientation; orientation_rad must be zero"
-            )
-        if not config.gravity or not config.ground:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot requires gravity and the ground plane; enable both options"
-            )
-        if config.height_m < 0.025:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot requires height_m >= 0.025 so the support cube "
-                "starts on or above the ground"
-            )
-        if config.dt_s > MAX_MOMENTUM_TIMESTEP_S:
-            raise RuntimeInspectorSetupError(
-                "mblocks_momentum_pivot requires dt_s <= "
-                f"{MAX_MOMENTUM_TIMESTEP_S:g} for the flywheel brake impulse"
-            )
+        _validate_momentum_mblocks_config(config, demo)
     elif demo in {
         RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE,
         RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE,
@@ -710,117 +671,295 @@ def validate_runtime_inspector_config(config: RuntimeInspectorConfig) -> None:
         RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE,
         RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW,
     }:
-        demo_name = demo.value
-        if config.fixed_connector is not None or config.moving_connector is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines its connector transitions; "
-                "do not supply fixed_connector or moving_connector"
-            )
-        if config.undock_at_s is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} controls its own releases; do not supply undock_at_s"
-            )
-        if config.connector_gap_m is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines its initial scene; leave connector_gap_m unspecified"
-            )
-        if config.retract_m_s is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} is flywheel-driven; leave retract_m_s unspecified"
-            )
-        if config.orientation_rad != 0.0:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} defines its cube orientations; orientation_rad must be zero"
-            )
-        if not config.gravity or not config.ground:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} requires gravity and the ground plane; enable both options"
-            )
-        if config.height_m < 0.025:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} requires height_m >= 0.025 so the "
-                "lowest cube starts on or above the ground"
-            )
-        if config.dt_s > MAX_MOMENTUM_TIMESTEP_S:
-            raise RuntimeInspectorSetupError(
-                f"{demo_name} requires dt_s <= "
-                f"{MAX_MOMENTUM_TIMESTEP_S:g} for its flywheel brake impulses"
-            )
+        _validate_physical_mblocks_config(config, demo)
     elif demo is RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK:
-        if config.fixed_connector is not None or config.moving_connector is not None:
-            raise RuntimeInspectorSetupError(
-                "smores_diff_drive_dock_undock uses fixed bottom and moving pan; "
-                "do not supply fixed_connector or moving_connector"
-            )
-        if config.undock_at_s is not None:
-            raise RuntimeInspectorSetupError(
-                "smores_diff_drive_dock_undock performs its own post-contact release; "
-                "do not supply undock_at_s"
-            )
-        if config.orientation_rad != 0.0:
-            raise RuntimeInspectorSetupError(
-                "smores_diff_drive_dock_undock keeps both modules upright; "
-                "orientation_rad must be zero"
-            )
-        if not config.gravity or not config.ground:
-            raise RuntimeInspectorSetupError(
-                "smores_diff_drive_dock_undock requires gravity and the ground plane; "
-                "enable both options"
-            )
-        if config.height_m < 0.04:
-            raise RuntimeInspectorSetupError(
-                "smores_diff_drive_dock_undock requires height_m >= 0.04 so the tires "
-                "start above the ground"
-            )
-        if config.dt_s > MAX_PHYSICAL_TIMESTEP_S:
-            raise RuntimeInspectorSetupError(
-                "smores_diff_drive_dock_undock requires dt_s <= "
-                f"{MAX_PHYSICAL_TIMESTEP_S:g} for the tuned contact/controller model"
-            )
-        if config.retract_m_s == 0.0:
-            raise RuntimeInspectorSetupError(
-                "smores_diff_drive_dock_undock requires a positive retract_m_s"
-            )
+        _validate_smores_pair_config(config, demo)
     elif demo in {
         RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
         RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
         RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
     }:
-        if config.fixed_connector is not None or config.moving_connector is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} defines its connector actions; do not "
-                "supply fixed_connector or moving_connector"
-            )
-        if config.undock_at_s is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} defines its own releases; do not supply undock_at_s"
-            )
-        if config.connector_gap_m is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} defines its initial seven-module "
-                "staging; leave connector_gap_m unspecified"
-            )
-        if config.retract_m_s is not None:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} defines its wheel-driven routes; leave retract_m_s unspecified"
-            )
-        if config.orientation_rad != 0.0:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} keeps the staged modules upright; orientation_rad must be zero"
-            )
-        if not config.gravity or not config.ground:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} requires gravity and the ground plane; enable both options"
-            )
-        if config.height_m < 0.04:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} requires height_m >= 0.04 so the tires start above the ground"
-            )
-        if config.dt_s > MAX_PHYSICAL_TIMESTEP_S:
-            raise RuntimeInspectorSetupError(
-                f"{demo.value} requires dt_s <= "
-                f"{MAX_PHYSICAL_TIMESTEP_S:g} for the tuned contact/controller model"
-            )
+        _validate_smores_routes_config(config, demo)
+    _validate_runtime_numeric_fields(config)
+
+
+def _validate_scripted_smores_config(config: RuntimeInspectorConfig) -> None:
+    """Check the scripted SMORES route owns connector actions and staging.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+
+    Raises:
+        RuntimeInspectorSetupError: A scenario-owned setting is overridden or
+            its backend, ground support, or timestep requirements are unmet.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        raise RuntimeInspectorSetupError(
+            "smores_driver_to_snake defines its connector actions; do not supply "
+            "fixed_connector or moving_connector"
+        )
+    if config.undock_at_s is not None:
+        raise RuntimeInspectorSetupError(
+            "smores_driver_to_snake defines its own releases; do not supply undock_at_s"
+        )
+    if config.orientation_rad != 0.0:
+        raise RuntimeInspectorSetupError(
+            "smores_driver_to_snake uses the paper's nominal orientations; "
+            "orientation_rad must be zero"
+        )
+    if config.gravity or config.ground:
+        raise RuntimeInspectorSetupError(
+            "smores_driver_to_snake currently requires gravity and ground disabled; "
+            "the scripted topology demo does not yet model supported locomotion"
+        )
+
+
+def _validate_kinematic_mblocks_config(config: RuntimeInspectorConfig, demo: RuntimeDemo) -> None:
+    """Check kinematic M-Blocks routes own their geometry without dynamics.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+        demo: Resolved demonstration whose settings are being checked.
+
+    Raises:
+        RuntimeInspectorSetupError: A scenario-owned setting is overridden or
+            its backend, ground support, or timestep requirements are unmet.
+    """
+    demo_name = demo.value
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines its connector actions; do not supply fixed_connector "
+            "or moving_connector"
+        )
+    if config.undock_at_s is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines its own releases; do not supply undock_at_s"
+        )
+    if config.connector_gap_m is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines exact edge-pivot routes; leave connector_gap_m unspecified"
+        )
+    if config.retract_m_s is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines exact edge-pivot routes; leave retract_m_s unspecified"
+        )
+    if config.orientation_rad != 0.0:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines its face orientations; orientation_rad must be zero"
+        )
+    if config.gravity or config.ground:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} is explicitly kinematic and requires gravity and ground disabled"
+        )
+
+
+def _validate_momentum_mblocks_config(config: RuntimeInspectorConfig, demo: RuntimeDemo) -> None:
+    """Check the momentum pivot owns transitions and has supported dynamics.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+        demo: Resolved demonstration whose settings are being checked.
+
+    Raises:
+        RuntimeInspectorSetupError: A scenario-owned setting is overridden or
+            its backend, ground support, or timestep requirements are unmet.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        raise RuntimeInspectorSetupError(
+            "mblocks_momentum_pivot defines its face and edge connector transitions; "
+            "do not supply fixed_connector or moving_connector"
+        )
+    if config.undock_at_s is not None:
+        raise RuntimeInspectorSetupError(
+            "mblocks_momentum_pivot controls its own releases; do not supply undock_at_s"
+        )
+    if config.connector_gap_m is not None:
+        raise RuntimeInspectorSetupError(
+            "mblocks_momentum_pivot defines its initial face-connected scene; leave "
+            "connector_gap_m unspecified"
+        )
+    if config.retract_m_s is not None:
+        raise RuntimeInspectorSetupError(
+            "mblocks_momentum_pivot is flywheel-driven; leave retract_m_s unspecified"
+        )
+    if config.orientation_rad != 0.0:
+        raise RuntimeInspectorSetupError(
+            "mblocks_momentum_pivot defines its cube orientation; orientation_rad must be zero"
+        )
+    _validate_mblocks_ground_dynamics(config, demo)
+
+
+def _validate_physical_mblocks_config(config: RuntimeInspectorConfig, demo: RuntimeDemo) -> None:
+    """Check physical M-Blocks sequences own transitions and staging.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+        demo: Resolved demonstration whose settings are being checked.
+
+    Raises:
+        RuntimeInspectorSetupError: A scenario-owned setting is overridden or
+            its backend, ground support, or timestep requirements are unmet.
+    """
+    demo_name = demo.value
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines its connector transitions; "
+            "do not supply fixed_connector or moving_connector"
+        )
+    if config.undock_at_s is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} controls its own releases; do not supply undock_at_s"
+        )
+    if config.connector_gap_m is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines its initial scene; leave connector_gap_m unspecified"
+        )
+    if config.retract_m_s is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} is flywheel-driven; leave retract_m_s unspecified"
+        )
+    if config.orientation_rad != 0.0:
+        raise RuntimeInspectorSetupError(
+            f"{demo_name} defines its cube orientations; orientation_rad must be zero"
+        )
+    _validate_mblocks_ground_dynamics(config, demo)
+
+
+def _validate_smores_pair_config(config: RuntimeInspectorConfig, demo: RuntimeDemo) -> None:
+    """Check the authored SMORES pair owns contacts and release timing.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+        demo: Resolved demonstration whose settings are being checked.
+
+    Raises:
+        RuntimeInspectorSetupError: A scenario-owned setting is overridden or
+            its backend, ground support, or timestep requirements are unmet.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        raise RuntimeInspectorSetupError(
+            "smores_diff_drive_dock_undock uses fixed bottom and moving pan; "
+            "do not supply fixed_connector or moving_connector"
+        )
+    if config.undock_at_s is not None:
+        raise RuntimeInspectorSetupError(
+            "smores_diff_drive_dock_undock performs its own post-contact release; "
+            "do not supply undock_at_s"
+        )
+    if config.orientation_rad != 0.0:
+        raise RuntimeInspectorSetupError(
+            "smores_diff_drive_dock_undock keeps both modules upright; orientation_rad must be zero"
+        )
+    _validate_smores_ground_dynamics(config, demo)
+    if config.retract_m_s == 0.0:
+        raise RuntimeInspectorSetupError(
+            "smores_diff_drive_dock_undock requires a positive retract_m_s"
+        )
+
+
+def _validate_smores_routes_config(config: RuntimeInspectorConfig, demo: RuntimeDemo) -> None:
+    """Check wheel-driven SMORES routes own their initial scene and actions.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+        demo: Resolved demonstration whose settings are being checked.
+
+    Raises:
+        RuntimeInspectorSetupError: A scenario-owned setting is overridden or
+            its backend, ground support, or timestep requirements are unmet.
+    """
+    if config.fixed_connector is not None or config.moving_connector is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} defines its connector actions; do not "
+            "supply fixed_connector or moving_connector"
+        )
+    if config.undock_at_s is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} defines its own releases; do not supply undock_at_s"
+        )
+    if config.connector_gap_m is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} defines its initial seven-module "
+            "staging; leave connector_gap_m unspecified"
+        )
+    if config.retract_m_s is not None:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} defines its wheel-driven routes; leave retract_m_s unspecified"
+        )
+    if config.orientation_rad != 0.0:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} keeps the staged modules upright; orientation_rad must be zero"
+        )
+    _validate_smores_ground_dynamics(config, demo)
+
+
+def _validate_mblocks_ground_dynamics(config: RuntimeInspectorConfig, demo: RuntimeDemo) -> None:
+    """Check ground support and the flywheel timestep for physical M-Blocks.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+        demo: Resolved physical M-Blocks demonstration.
+
+    Raises:
+        RuntimeInspectorSetupError: Ground support, root height in metres, or
+            the maximum solver timestep in seconds is unsupported.
+    """
+    if not config.gravity or not config.ground:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} requires gravity and the ground plane; enable both options"
+        )
+    if config.height_m < 0.025:
+        cube = "support cube" if demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT else "lowest cube"
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} requires height_m >= 0.025 so the {cube} starts on or above the ground"
+        )
+    if config.dt_s > MAX_MOMENTUM_TIMESTEP_S:
+        impulse = (
+            "the flywheel brake impulse"
+            if demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT
+            else "its flywheel brake impulses"
+        )
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} requires dt_s <= {MAX_MOMENTUM_TIMESTEP_S:g} for {impulse}"
+        )
+
+
+def _validate_smores_ground_dynamics(config: RuntimeInspectorConfig, demo: RuntimeDemo) -> None:
+    """Check the ground, tire clearance and contact timestep for SMORES.
+
+    Args:
+        config: Literal launch request in canonical SI units.
+        demo: Resolved physical SMORES demonstration.
+
+    Raises:
+        RuntimeInspectorSetupError: Ground support, root height in metres, or
+            the maximum solver timestep in seconds is unsupported.
+    """
+    if not config.gravity or not config.ground:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} requires gravity and the ground plane; enable both options"
+        )
+    if config.height_m < 0.04:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} requires height_m >= 0.04 so the tires start above the ground"
+        )
+    if config.dt_s > MAX_PHYSICAL_TIMESTEP_S:
+        raise RuntimeInspectorSetupError(
+            f"{demo.value} requires dt_s <= "
+            f"{MAX_PHYSICAL_TIMESTEP_S:g} for the tuned contact/controller model"
+        )
+
+
+def _validate_runtime_numeric_fields(config: RuntimeInspectorConfig) -> None:
+    """Check finite SI launch values in their established diagnostic order.
+
+    Args:
+        config: Literal launch request with optional gap, retract and release.
+
+    Raises:
+        RuntimeInspectorSetupError: A required value is non-finite or violates
+            its positivity constraint. The underlying ValueError is chained.
+    """
     try:
         if config.connector_gap_m is not None:
             require_finite_nonnegative(config.connector_gap_m, "connector_gap_m")
@@ -955,7 +1094,16 @@ def _require_demo_capabilities(demo: RuntimeDemo | None, backend: str) -> None:
 
 
 def runtime_world_settings(config: RuntimeInspectorConfig) -> WorldSettings:
-    """Return the world settings a Runtime Inspector configuration asks for."""
+    """Return backend-neutral physical world settings for one launch.
+
+    Args:
+        config: Inspector launch settings with gravity/ground switches and an SI
+            physics timestep. This function does not create a backend or viewer.
+
+    Returns:
+        Immutable scene settings with gravity in world m/s², a ground flag, and
+        timestep in simulation seconds.
+    """
     return WorldSettings(
         gravity_m_s2=(0.0, 0.0, -9.81) if config.gravity else (0.0, 0.0, 0.0),
         ground=config.ground,
@@ -967,20 +1115,39 @@ def _create_session(
     loaded: LoadedRobotPack,
     scene: SceneSpec,
     config: RuntimeInspectorConfig,
+    *,
+    backend_adapter: BackendAdapter | None = None,
 ) -> RuntimeSession:
+    if backend_adapter is not None and backend_adapter.capabilities().name != config.backend:
+        raise RuntimeInspectorSetupError(
+            f"The injected backend adapter must match the configured backend '{config.backend}'."
+        )
+    if config.backend == "isaacsim" and backend_adapter is None:
+        raise RuntimeInspectorSetupError(
+            "Isaac Sim requires a backend adapter supplied by its dedicated host; "
+            "launch through Studio or the Runtime Inspector process."
+        )
     demo = _resolve_demo(config.demo)
     scene = scene.with_world(runtime_world_settings(config))
     budget = DEMO_CONNECTION_BUDGETS.get(demo)
     if budget is not None:
         scene = scene.with_connection_budget(budget)
     try:
-        capabilities = backend_capabilities(config.backend)
+        capabilities = (
+            backend_adapter.capabilities()
+            if backend_adapter is not None
+            else backend_capabilities(config.backend)
+        )
     except BackendError as error:
         raise RuntimeInspectorSetupError(str(error)) from error
     problems = capabilities.world_support_problems(scene.world)
     if problems:
         raise RuntimeInspectorSetupError("; ".join(problems))
-    adapter = create_backend(config.backend, **engine_tuning(demo, config.backend))
+    adapter = (
+        backend_adapter
+        if backend_adapter is not None
+        else create_backend(config.backend, **engine_tuning(demo, config.backend))
+    )
     try:
         return RuntimeSession.create(loaded, scene, adapter)
     except Exception:

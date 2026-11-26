@@ -10,10 +10,14 @@ from typing import Any
 
 import pytest
 
+from modsim_robotics.backends.base import BackendCapabilities
 from modsim_robotics.backends.mock import MockBackendAdapter
+from modsim_robotics.core.entities import JointCommand
 from modsim_robotics.core.events import Event
+from modsim_robotics.core.ids import JointInstanceId
 from modsim_robotics.core.scene import SceneSpec
-from modsim_robotics.robot_packs import LoadedRobotPack
+from modsim_robotics.core.snapshot import BackendStateSnapshot, JointState
+from modsim_robotics.robot_packs import ControlMode, LoadedRobotPack
 from modsim_robotics.runtime import (
     ReconfigurationPhase,
     ReconfigurationStatus,
@@ -24,8 +28,10 @@ from modsim_robotics.runtime import (
     ScriptedReconfigurationScenario,
 )
 from modsim_robotics.runtime.inspector_runner import validate_runtime_inspector_config
+from modsim_robotics.runtime.online_planning import OnlineAssemblyScenario
 from modsim_robotics.runtime.physical_reconfiguration import (
     DifferentialDriveReconfigurationConfig,
+    DifferentialDriveReconfigurationScenario,
 )
 from modsim_robotics.runtime.reconfiguration import ReconfigurationPlan
 from modsim_robotics.runtime.session import RuntimeSession
@@ -137,6 +143,239 @@ def test_runner_loads_packaged_smores_plan(smores_pack_dir: Path) -> None:
         assert len(runner.session.world.connections) == 6
     finally:
         runner.shutdown()
+
+
+class _HostIsaacReferenceAdapter(MockBackendAdapter):
+    """Exercise host injection without importing or starting NVIDIA's engine."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shutdown_count = 0
+
+    def capabilities(self) -> BackendCapabilities:
+        return replace(
+            super().capabilities(),
+            name="isaacsim",
+            supports_gravity=True,
+            supports_ground_plane=True,
+        )
+
+    def shutdown(self) -> None:
+        self.shutdown_count += 1
+        super().shutdown()
+
+
+class _EffortIsaacReferenceAdapter(_HostIsaacReferenceAdapter):
+    """Check online dispatch/effort boundaries without claiming native dynamics."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.command_batches: list[tuple[JointCommand, ...]] = []
+
+    def capabilities(self) -> BackendCapabilities:
+        return replace(
+            super().capabilities(),
+            supports_joint_commands=True,
+            supported_joint_control_modes=frozenset({ControlMode.EFFORT}),
+        )
+
+    def snapshot(self) -> BackendStateSnapshot:
+        snapshot = super().snapshot()
+        return replace(
+            snapshot,
+            joint_states={
+                module: dict.fromkeys(
+                    ("joint_left_wheel", "joint_right_wheel", "joint_tilt", "joint_pan"),
+                    JointState(),
+                )
+                for module in snapshot.link_states
+            },
+        )
+
+    def set_joint_commands(self, commands: tuple[JointCommand, ...]) -> None:
+        self.command_batches.append(commands)
+
+    def clear_joint_commands(self, joints: tuple[JointInstanceId, ...] | None = None) -> None:
+        del joints
+
+
+@pytest.mark.parametrize(
+    "demo", [RuntimeDemo.SMORES_ONLINE_ASSEMBLY, RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE]
+)
+def test_isaac_online_demos_use_feedback_planning_and_effort_commands(
+    smores_pack_dir: Path, demo: RuntimeDemo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = _EffortIsaacReferenceAdapter()
+    runner = RuntimeInspectorRunner.create(
+        RuntimeInspectorConfig(
+            pack_path=smores_pack_dir,
+            demo=demo,
+            backend="isaacsim",
+            gravity=True,
+            ground=True,
+            height_m=0.05,
+            dt_s=0.002,
+        ),
+        backend_adapter=adapter,
+    )
+    try:
+        assert isinstance(runner.scenario, OnlineAssemblyScenario)
+        assert len(runner.session.world.modules) == 7
+        assert len(runner.session.world.connections) == (
+            6 if demo is RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE else 0
+        )
+        assert adapter.command_batches
+        for command in adapter.command_batches[-1]:
+            assert command.mode is ControlMode.EFFORT
+            bound = 0.04 if "wheel" in str(command.joint) else 0.1
+            assert abs(command.value) <= bound
+
+        def forbidden_root_control(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("Online execution must use joint efforts after initialization")
+
+        for method in ("set_module_pose", "set_module_twist", "apply_module_wrench"):
+            monkeypatch.setattr(adapter, method, forbidden_root_control, raising=False)
+        runner.step()
+        assert runner.session.world.time_s == pytest.approx(0.002)
+        frame = runner.frame()
+        assert frame.planning is not None
+        assert frame.backend_name == "isaacsim"
+        assert frame.planning.sample_sequence == frame.view.source.sample_sequence
+    finally:
+        runner.shutdown()
+    assert adapter.shutdown_count == 1
+
+
+@pytest.mark.parametrize(
+    "demo", [RuntimeDemo.SMORES_ONLINE_ASSEMBLY, RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE]
+)
+@pytest.mark.parametrize(
+    "settings, message",
+    [
+        ({"backend": "mock"}, "needs a backend with"),
+        ({"gravity": False}, "requires gravity and the ground"),
+        ({"ground": False}, "requires gravity and the ground"),
+        ({"height_m": 0.03}, "height_m >= 0.04"),
+        ({"dt_s": 0.006}, "dt_s <= 0.005"),
+    ],
+)
+def test_isaac_online_config_keeps_physical_requirements(
+    smores_pack_dir: Path, demo: RuntimeDemo, settings: dict[str, Any], message: str
+) -> None:
+    config = RuntimeInspectorConfig(
+        pack_path=smores_pack_dir,
+        demo=demo,
+        backend="isaacsim",
+        gravity=True,
+        ground=True,
+        height_m=0.05,
+        dt_s=0.002,
+    )
+    with pytest.raises(RuntimeInspectorSetupError, match=message):
+        validate_runtime_inspector_config(replace(config, **settings))
+
+
+def test_runner_uses_the_host_adapter_and_owns_its_shutdown(
+    example_pack_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import modsim_robotics.runtime.inspector_runner as runner_module
+
+    def unexpected_factory(*args: object, **kwargs: object) -> None:
+        raise AssertionError("The host adapter must bypass registry construction")
+
+    monkeypatch.setattr(runner_module, "create_backend", unexpected_factory)
+    adapter = _HostIsaacReferenceAdapter()
+    runner = RuntimeInspectorRunner.create(
+        RuntimeInspectorConfig(
+            pack_path=example_pack_dir,
+            backend="isaacsim",
+            dt_s=0.01,
+            gravity=True,
+            ground=True,
+            height_m=1.0,
+        ),
+        backend_adapter=adapter,
+    )
+    assert runner.session.adapter is adapter
+    assert adapter.shutdown_count == 0
+    runner.step()
+    assert runner.session.world.time_s == pytest.approx(0.01)
+    runner.shutdown()
+    runner.shutdown()
+    assert adapter.shutdown_count == 1
+
+
+def test_isaac_runner_requires_the_dedicated_host_adapter(example_pack_dir: Path) -> None:
+    with pytest.raises(RuntimeInspectorSetupError, match="supplied by its dedicated host"):
+        RuntimeInspectorRunner.create(
+            RuntimeInspectorConfig(pack_path=example_pack_dir, backend="isaacsim")
+        )
+
+
+def test_runner_rejects_an_adapter_for_a_different_backend(example_pack_dir: Path) -> None:
+    with pytest.raises(RuntimeInspectorSetupError, match="must match the configured backend"):
+        RuntimeInspectorRunner.create(
+            RuntimeInspectorConfig(pack_path=example_pack_dir, backend="isaacsim"),
+            backend_adapter=MockBackendAdapter(),
+        )
+
+
+def test_scripted_driver_to_snake_completes_through_a_host_adapter(
+    smores_pack_dir: Path,
+) -> None:
+    adapter = _HostIsaacReferenceAdapter()
+    runner = RuntimeInspectorRunner.create(
+        RuntimeInspectorConfig(
+            pack_path=smores_pack_dir,
+            demo=RuntimeDemo.SMORES_DRIVER_TO_SNAKE,
+            backend="isaacsim",
+            duration_s=20.0,
+            dt_s=0.01,
+        ),
+        backend_adapter=adapter,
+    )
+    try:
+        assert len(runner.session.world.modules) == 7
+        assert len(runner.session.world.connections) == 6
+        for _ in range(runner.step_count):
+            runner.step()
+            if runner.execution_finished:
+                break
+        assert runner.scenario.status.phase is ReconfigurationPhase.COMPLETE
+        metrics = runner.session.metrics()
+        assert metrics.connection_count_active == 6
+        assert metrics.assembly_count == 1
+        assert metrics.docking_success_count == 10
+        assert metrics.undocking_success_count == 4
+        assert metrics.docking_failure_count == metrics.undocking_failure_count == 0
+    finally:
+        runner.shutdown()
+    assert adapter.shutdown_count == 1
+
+
+def test_physical_driver_to_snake_accepts_a_capable_injected_host_adapter(
+    smores_pack_dir: Path,
+) -> None:
+    adapter = _EffortIsaacReferenceAdapter()
+    runner = RuntimeInspectorRunner.create(
+        RuntimeInspectorConfig(
+            pack_path=smores_pack_dir,
+            demo=RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
+            backend="isaacsim",
+            gravity=True,
+            ground=True,
+            height_m=0.05,
+            dt_s=0.002,
+        ),
+        backend_adapter=adapter,
+    )
+    try:
+        assert runner.session.adapter is adapter
+        assert isinstance(runner.scenario, DifferentialDriveReconfigurationScenario)
+        assert len(runner.session.world.connections) == 6
+    finally:
+        runner.shutdown()
+    assert adapter.shutdown_count == 1
 
 
 def test_runner_loads_smores_plan_for_a_staged_pack_copy(

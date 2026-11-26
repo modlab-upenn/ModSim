@@ -7,6 +7,7 @@ and reconfiguration rather than about bodies and contacts.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass
 
 from modsim_robotics.core.entities import ConnectorLifecycleState
@@ -69,7 +70,7 @@ def collect_metrics(world: WorldState) -> DockingMetrics:
         for connection in world.connections.values()
         for module_id in (connection.module_a, connection.module_b)
     }
-    states = [connector.lifecycle_state for connector in world.connectors.values()]
+    states = Counter(connector.lifecycle_state for connector in world.connectors.values())
     successes = log.count_of(DockCommitted)
     failures = log.count_of(DockFailed)
     return DockingMetrics(
@@ -80,12 +81,12 @@ def collect_metrics(world: WorldState) -> DockingMetrics:
         assembly_count=world.assemblies.count,
         largest_assembly_size=world.assemblies.largest_size,
         connection_count_active=len(world.connections),
-        connector_count_total=len(states),
-        connector_count_free=states.count(ConnectorLifecycleState.FREE),
-        connector_count_candidate=states.count(ConnectorLifecycleState.CANDIDATE_DETECTED)
-        + states.count(ConnectorLifecycleState.IN_ACCEPTANCE_REGION),
-        connector_count_docked=states.count(ConnectorLifecycleState.DOCKED)
-        + states.count(ConnectorLifecycleState.LOAD_BEARING),
+        connector_count_total=len(world.connectors),
+        connector_count_free=states[ConnectorLifecycleState.FREE],
+        connector_count_candidate=states[ConnectorLifecycleState.CANDIDATE_DETECTED]
+        + states[ConnectorLifecycleState.IN_ACCEPTANCE_REGION],
+        connector_count_docked=states[ConnectorLifecycleState.DOCKED]
+        + states[ConnectorLifecycleState.LOAD_BEARING],
         docking_success_count=successes,
         docking_failure_count=failures,
         docking_attempt_count=successes + failures,

@@ -29,8 +29,9 @@ The guides below build on these five ideas:
 ModSim decides **whether two connectors should dock** and tracks their
 connections and assemblies. The **backend** handles motion and physical
 constraints: `mock` provides deterministic kinematic checks without physical
-dynamics, while `mujoco` simulates rigid-body physics and contacts. A connection
-is committed only after the backend confirms that its constraint was created. Support for IssacSim is coming soon.
+dynamics, while MuJoCo and Isaac Sim provide rigid-body physics and contacts.
+Isaac runs in its separate simulator environment. A connection is committed
+only after the backend confirms that its constraint was created.
 
 ## Follow the authoring workflow
 
@@ -59,6 +60,8 @@ directory rather than relying on `~` or an environment-variable name to expand.
 
 ## Extend the workflow
 
+- [Run SMORES online planning](run-smores-online.md) with a compatible SMORES-EP
+  pack and the shared wheel-effort planner under MuJoCo or Isaac Sim.
 - [Configure joint control](configure-joints.md) for a model with actuated joints.
 - [Write a runtime experiment](write-runtime-experiment.md) to create your own scene
   and react to docking events in Python.

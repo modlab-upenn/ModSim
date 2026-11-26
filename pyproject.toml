@@ -58,8 +58,17 @@ dev = [
 modsim-robotics = "modsim_robotics.cli:app"
 modsim-robotics-studio = "modsim_robotics_studio.launcher:cli"
 
+[tool.hatch.build]
+# Ignored test/build scratch trees can contain symlinks back into source trees.
+skip-excluded-dirs = true
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/modsim_robotics", "src/modsim_robotics_studio", "src/modsim_robotics_backend_mujoco"]
+packages = [
+  "src/modsim_robotics",
+  "src/modsim_robotics_studio",
+  "src/modsim_robotics_backend_mujoco",
+  "src/modsim_robotics_backend_isaacsim",
+]
 
 [tool.hatch.build.targets.wheel.force-include]
 "examples/robot_packs/generic_cube" = "modsim_robotics/data/robot_packs/generic_cube"
@@ -70,7 +79,6 @@ path = "src/modsim_robotics/__init__.py"
 [tool.hatch.build.targets.sdist]
 include = [
   "/src",
-  "/examples/robot_packs/generic_cube",
   "/examples/scenarios",
   "/docs",
   "/tools/release",
@@ -83,6 +91,10 @@ exclude = [
   "/docs/technical_report",
   "/docs/reference/api",
 ]
+
+# Preserve the exact starter-pack tree when rebuilding a wheel from the sdist.
+[tool.hatch.build.targets.sdist.force-include]
+"examples/robot_packs/generic_cube" = "examples/robot_packs/generic_cube"
 
 [tool.ruff]
 target-version = "py311"
@@ -143,6 +155,7 @@ exclude = [
   # standard strictness where the optional dependency is installed.
   "src/modsim_robotics_backend_mujoco",
   "tests/test_mujoco_backend.py",
+  "tests/test_mujoco_anisotropic_contacts.py",
   "tests/test_mujoco_contact_mechanics.py",
   "tests/test_mujoco_docking.py",
   "tests/test_mujoco_hinges.py",
@@ -168,6 +181,8 @@ venv = ".venv"
 venvPath = "."
 
 [tool.pytest.ini_options]
+# Repository benchmark/tool helpers must resolve for both pytest entry points.
+pythonpath = ["."]
 addopts = [
   "-ra",
   "--strict-config",
@@ -180,6 +195,7 @@ addopts = [
 testpaths = ["tests"]
 markers = [
   "mujoco: exercises the MuJoCo backend; tests/conftest.py applies it to every module that mentions MuJoCo",
+  "isaacsim: opt-in GPU tests using MODSIM_ISAACSIM_PYTHON in a separate process",
 ]
 
 [tool.coverage.run]
@@ -195,6 +211,18 @@ show_missing = true
 skip_covered = true
 
 [dependency-groups]
+quality = [
+    "radon>=6,<7",
+]
+# Install explicitly for profiling; these tools are never runtime dependencies.
+perf = [
+    "asv>=0.6,<1",
+    "matplotlib>=3.9,<4",
+    "psutil>=6,<8",
+    "py-spy>=0.4,<1",
+    "memray>=1.15,<2; (sys_platform == 'linux' or sys_platform == 'darwin') and (platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64')",
+    "pytest-memray>=1.7,<2; (sys_platform == 'linux' or sys_platform == 'darwin') and (platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'arm64')",
+]
 docs = [
     "pylint>=4,<5",
     "sphinx>=8.2,<10",

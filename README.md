@@ -8,7 +8,7 @@ ModSim is an open-source Python framework for modular reconfigurable robots and
 multi-robot systems. Build and validate **RobotPacks** from URDF assets in
 **ModSim Studio**, then switch to its **Runtime** workspace to configure and run
 docking, undocking, and reconfiguration with a backend-neutral runtime and
-**MuJoCo** physics.
+**MuJoCo** or **Isaac Sim** physics.
 
 **[Documentation](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/index.md)**
 · **[Project website](https://modlab-upenn.github.io/ModSim/)**
@@ -17,6 +17,7 @@ docking, undocking, and reconfiguration with a backend-neutral runtime and
 
 Install with `pip install modsim-robotics`; Studio and the mock backend are
 included. Add MuJoCo physics with `pip install "modsim-robotics[mujoco]"`.
+Isaac Sim uses a [separate simulator environment](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/contribute/isaacsim-backend.md).
 
 ModSim requires **Python 3.11+**. Follow
 [Installation](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/how-to/installation.md)

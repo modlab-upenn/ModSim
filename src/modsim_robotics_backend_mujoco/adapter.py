@@ -289,6 +289,18 @@ class MuJoCoBackendAdapter:
         the rows first, so the change acts at once. Constraint forces
         are captured after the final ``mj_step2``, before ``mj_step1``
         rebuilds the constraint rows.
+
+        Rigid tire contacts rotate their anisotropic friction basis before
+        rebuilding the constraint Jacobian and its dependent solver data.
+
+        Args:
+            dt_s: Requested interval in seconds. Zero refreshes forward
+                dynamics without advancing time; positive intervals cover at
+                least one fixed solver step, rounded to the nearest step count.
+
+        Raises:
+            BackendError: The interval is negative, or anisotropic tire
+                contacts are combined with an unsupported implicit flex metric.
         """
         if dt_s < 0.0:
             raise BackendError("cannot step backwards")
@@ -299,12 +311,16 @@ class MuJoCoBackendAdapter:
             return
         steps = max(1, math.floor(dt_s / model.opt.timestep + 0.5))
         anisotropic = bool(self._require_compiled().anisotropic_ground_geoms)
+        if anisotropic and getattr(data, "efm_active", False):
+            raise BackendError(
+                "anisotropic tire contacts with an implicit flex metric are unsupported"
+            )
         if self._rows_stale and self._immediate_connection_changes:
             # A connection changed after the rows for this step were built:
             # rebuild them (and the contacts, since exclusions changed too).
             mujoco.mj_step1(model, data)
             if anisotropic:
-                self._align_anisotropic_ground_contacts(model, data)
+                self._prepare_anisotropic_ground_contacts(model, data)
         self._rows_stale = False
         for index in range(steps):
             mujoco.mj_step2(model, data)
@@ -315,14 +331,29 @@ class MuJoCoBackendAdapter:
                 # MuJoCo's plane collision frame is world-aligned. Rotate tire
                 # contacts' tangent onto the axle before the next mj_step2
                 # consumes anisotropic pair friction.
-                self._align_anisotropic_ground_contacts(model, data)
+                self._prepare_anisotropic_ground_contacts(model, data)
 
     def _after_forward(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
         """Restore the between-steps invariant after a full ``mj_forward``."""
         self._rows_stale = False
         self._forces = self._constraint_forces(data)
         if self._require_compiled().anisotropic_ground_geoms:
-            self._align_anisotropic_ground_contacts(model, data)
+            self._prepare_anisotropic_ground_contacts(model, data)
+
+    def _prepare_anisotropic_ground_contacts(
+        self, model: mujoco.MjModel, data: mujoco.MjData
+    ) -> None:
+        """Align tire friction and rebuild every solver cache using that frame."""
+        if not self._align_anisotropic_ground_contacts(model, data):
+            return
+        if getattr(data, "efm_active", False):
+            raise BackendError(
+                "anisotropic tire contacts with an implicit flex metric are unsupported"
+            )
+        mujoco.mj_makeConstraint(model, data)
+        mujoco.mj_island(model, data)
+        mujoco.mj_projectConstraint(model, data)
+        mujoco.mj_referenceConstraint(model, data)
 
     def snapshot(self) -> BackendStateSnapshot:
         """Report link poses, world twists, joint states, and connector site frames.
@@ -1125,11 +1156,12 @@ class MuJoCoBackendAdapter:
         self,
         model: mujoco.MjModel,
         data: mujoco.MjData,
-    ) -> None:
-        """Align tire pair friction with each wheel's current world-frame axle."""
+    ) -> bool:
+        """Align tire friction and report whether its constraints need rebuilding."""
         compiled = self._require_compiled()
         tire_geoms = set(compiled.anisotropic_ground_geoms)
         ground_id = model.geom(GROUND_GEOM).id
+        aligned = False
         for contact in data.contact:
             first, second = int(contact.geom[0]), int(contact.geom[1])
             if first == ground_id and second in tire_geoms:
@@ -1150,6 +1182,8 @@ class MuJoCoBackendAdapter:
             tangent /= magnitude
             frame[1] = tangent
             frame[2] = np.cross(normal, tangent)
+            aligned = True
+        return aligned
 
 
 def _vec3(values: object) -> Vec3:

@@ -2,6 +2,7 @@
 
 API_MODULES = {
     "runtime/session.py",
+    "runtime/requirements.py",
     "runtime/metrics.py",
     "core/scene.py",
     "core/state.py",
@@ -11,6 +12,7 @@ API_MODULES = {
     "core/snapshot.py",
     "core/transforms.py",
     "backends/base.py",
+    "backends/registry.py",
     "robot_packs/schema.py",
     "units/definitions.py",
     "units/conversion.py",
@@ -30,10 +32,22 @@ PARSED_MODULES = API_MODULES | {
     "robot_packs/validator.py",
     "robot_packs/writer.py",
     "core/assemblies.py",
-    "backends/registry.py",
+    "runtime/demos.py",
     "connectors/docking.py",
     "connectors/acceptance.py",
     "connectors/broadphase.py",
     "connectors/compatibility.py",
     "connectors/guards.py",
 }
+
+# Optional backend APIs live outside the core namespace. Values use paths
+# relative to each named src/ package; parsing never imports a simulator.
+EXTRA_API_MODULES = {
+    "modsim_robotics_backend_isaacsim": {
+        "adapter.py",
+        "application.py",
+        "process.py",
+        "runtime_inspector_process.py",
+    },
+}
+EXTRA_PARSED_MODULES = EXTRA_API_MODULES

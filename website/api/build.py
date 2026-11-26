@@ -37,10 +37,12 @@ def main() -> int:
     shutil.copytree(API_SOURCE / "source", staged_source)
     # The publication scope is the only module registry. Adding a published
     # source file also adds its generated page to Sphinx's temporary toctree.
-    published = runpy.run_path(str(API_SOURCE / "scope.py"))["API_MODULES"]
+    scope = runpy.run_path(str(API_SOURCE / "scope.py"))
+    published = {"modsim_robotics": scope["API_MODULES"], **scope["EXTRA_API_MODULES"]}
     toctree = ".. toctree::\n   :maxdepth: 1\n\n" + "\n".join(
-        "   autoapi/modsim_robotics/" + path.removesuffix(".py") + "/index"
-        for path in sorted(published)
+        "   autoapi/" + package + "/" + path.removesuffix(".py") + "/index"
+        for package, paths in sorted(published.items())
+        for path in sorted(paths)
     )
     index = staged_source / "index.rst"
     index.write_text(

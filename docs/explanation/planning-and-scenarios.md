@@ -148,12 +148,15 @@ flowchart TD
   A[Goal tree and measured module poses] --> B[Choose graph centroid and physical root]
   B --> C[Unfold targets from connector geometry]
   C --> D[Assign modules or validate fixed mapping]
-  D --> E[Depth groups, dependencies and releases]
-  E --> F[Bounded space-time routes and reservations]
-  F --> G[Wheel feedback and connector requests]
+  D --> E{Existing connections?}
+  E -->|No| F[Fresh-assembly depth and face groups]
+  E -->|Yes| K[Preserve correct components and build leaf-inward dependencies]
+  F --> L[Bounded space-time routes and reservations]
+  K --> L
+  L --> G[Wheel feedback and connector requests]
   G --> H{Measured committed goal reached?}
   H -->|Yes| I[Complete]
-  H -->|Recoverable drift or stall| F
+  H -->|Recoverable drift or stall| L
   H -->|Bound or connection failure| J[Failed with diagnostics]
 ```
 
@@ -161,9 +164,16 @@ flowchart TD
 mapping, the physical root is nearest the average XY module location, and
 `minimum_assignment()` uses deterministic Hungarian assignment to minimize
 straight-line distance. It does not optimize obstacle-aware travel time.
-`plan_assembly()` unfolds target poses and orders depth groups; explicit
-fixed mappings support reconfiguration while preserving already-correct bonds.
-General initial-to-goal graph correspondence search is outside this baseline.
+`plan_assembly()` unfolds target poses. Fresh, unconnected assembly retains
+depth barriers and root-face groups from the parallel assembly algorithm.
+Connected starts require a fixed module correspondence: already-correct bonds
+are preserved and contracted into components. The scheduler first builds each
+component from its required children, then attaches the completed component
+toward the goal root. Each action depends only on attachments into its own
+moving component, allowing independent branches to run concurrently. Batches
+come from these dependencies, without benchmark IDs or authored routes. This
+connected-start policy is a ModSim extension; it does not implement general
+initial-to-goal graph correspondence search.
 
 `planning/routing.py` performs bounded space-time search over translation,
 rolling turns, pivots, and waits. `Footprint`, `Obstacle`, and `Reservation`
@@ -180,13 +190,34 @@ physics step once. Planner search runs synchronously in that owner, so physics
 does not race an observation during a search, although costly searches can
 slow wall-clock playback.
 
+For a moving train, the controller follows its drive-centre waypoint using
+measured heading correction and one cosine attenuation of forward speed.
+Runtime clearance uses the same axle-centred interpolation as route sweeping.
+A nearby waypoint is consumed only when the following leg is clear from the
+current measured pose, preventing an early turn across an obstacle.
+
 Receiving targets are recomputed from measured connector frames. Tracking or
 alignment stalls can trigger wheel-driven retreat and replanning. Recovery
-attempts and action times are finite. Losing a preserved or completed bond,
+routes can enable `allow_existing_overlap_escape`, which defaults to false.
+It budgets conservative footprint overlap separately at each motion leg's
+departure: an existing overlap may remain or shrink, even beyond the ordinary
+6 mm face-release exception, with at most 0.5 mm numerical slack. An obstacle clear at departure
+has zero allowance. The next-waypoint and measured-motion guards apply the
+same recovery rule; timed reservations retain their clearance checks. This
+allows a robot to leave conservative padding without enlarging all route
+margins. Recovery attempts and action times are finite. Losing a preserved or completed bond,
 refusing a required release, or finishing with the wrong committed topology
 produces failure. The final mating corridor treats the intended receiving
 module differently from other obstacles so legitimate close-packed docking
 can occur; footprint and dynamics approximations still limit route guarantees.
+
+A free future participant may receive a wheel-driven parking route to clear
+an approach. That execution records its requesting action in `clearing_for`.
+While the participant moves aside, the requester brakes its entire component.
+Only one relocator may belong to a requester, and ownership checks cover every
+member of active components. Progress-stall timing pauses during this wait;
+the 180 s total action bound still applies. Completion, retry, and failure
+release ownership. Clearance never uses a hidden root pose or velocity write.
 
 ## M-Blocks geometric planning and measured execution
 
@@ -232,9 +263,23 @@ sequenceDiagram
 the anchor. `make_pivot_plan()` compiles geometric action identities into actual
 face/hinge connector pairs. The coordinated momentum controller releases
 incident faces, uses a transient hinge and bounded flywheel efforts, and
-captures landing faces through normal acceptance checks. Other committed
-faces must remain correct. There is no root pose, twist, or wrench correction
-after initialization in this physical path.
+captures landing faces after physical settling and exact expected-lattice
+observation within the existing 3 mm position and 5 degree full-quaternion
+orientation bounds, together with a stricter 0.75 degree canonical-yaw gate.
+Semantic acceptance, the 1 mm face-gap gate, and the measured pivot-angle check
+still apply. Other committed faces must remain
+correct. There is no root pose, twist, or wrench correction after initialization
+in this physical path.
+
+Bounded landing motor feedback corrects canonical yaw and, while outside the
+3 mm valid position region, the angular root-position error about the measured
+hinge. Once inside that region it stops pursuing an exact centre that may be
+unreachable on the actual hinge circle. Integral anti-windup removes history
+opposing the current correction and avoids further accumulation into torque
+saturation. Outside the 0.75 degree yaw gate, stalled fine correction uses
+1,000 RPM feedback and at most two motor/brake impulses. The 20,000 RPM speed
+ceiling, 0.03 N m motor and 2.6 N m brake limits,
+and goal-observation bounds remain unchanged.
 
 After capture, the scenario waits for settling and verifies observed cells,
 orientation, and exact face adjacency. A valid deviation may invoke cooperative
@@ -256,10 +301,18 @@ presets, requiring 8 and 21 generated pivots respectively. They verify measured
 goal cells, final face topology without a transient hinge, bounded effort, and
 the absence of runtime root control. The elbow reversal and broader clusters
 remain experimental: geometric plans can exist while physical capture or
-actuator limits prevent completion. The connected SMORES online
-Driver-to-Snake case also remains a debugging route; train tracking and crowded
-approaches can exhaust recovery bounds. A successful geometric search alone
-does not establish physical completion.
+actuator limits prevent completion.
+
+Both seven-module SMORES online benchmarks completed under Isaac's
+measured-contact tire law through the real Studio host/protocol. Assembly
+finished at 120.926 simulated seconds with six new attachments and no replans.
+Driver-to-Snake finished at 135.462 simulated seconds with two replans, four
+new attachments, four releases, and two correct bonds preserved. Each run
+reached its exact six-edge goal in one seven-module assembly without
+docking/undocking failures or source-file changes. Train tracking and crowded
+approaches still have finite recovery bounds; these measured integrations do
+not establish completion for arbitrary layouts. A successful geometric search
+alone does not establish physical completion.
 
 `PlanningSnapshot` and `LatticePlanningSnapshot` carry decisions, action
 histories, plan revisions, and measured diagnostics. They remain separate from

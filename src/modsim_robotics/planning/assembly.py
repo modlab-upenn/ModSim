@@ -105,19 +105,35 @@ def plan_assembly(
     existing: tuple[GoalEdge, ...] = (),
     move_single_modules: bool = False,
 ) -> AssemblyPlan:
-    """Generate assignments and depth barriers; preserve already-correct bonds.
+    """Assign physical modules and schedule measured connector attachments.
 
-    Existing edges name physical modules. A mapping is required for reconfiguration;
-    this deliberately does not claim the 2019 common-subconfiguration algorithm.
+    Fresh assembly uses depth barriers. Connected bond-preserving starts build
+    preserved subassemblies inward before attaching them toward the root.
+    Single-module mode instead attaches each parent before its children so no
+    later action drives an already attached train.
 
-    With ``move_single_modules``, an already-correct bond is kept only when the module
-    it hangs from never moves: the root, or a module itself held by a kept bond.
-    Otherwise the bond is released and re-made as its own dock, so every action
-    drives one module. Rigid differential-drive trains scrub sideways when they
-    turn and cannot follow planned routes, while single modules can turn in place.
-    If that releases every existing bond, which module fills which goal node no
-    longer matters, so all but the root module are reassigned by minimum travel,
-    as for an unconnected start. This avoids sending modules across each other.
+    Args:
+        goal: Tree topology with unique face use and distinct planar targets.
+        poses: Physical module root poses in world metres and radians, one per
+            goal node. Input mappings are not mutated.
+        faces: Local mating-face transforms in metres and radians.
+        fixed_mapping: Goal-node to physical-module bijection. Required for a
+            connected start; None chooses a deterministic minimum-travel mapping.
+        existing: Current physical-module edges whose correct bonds can be kept.
+        move_single_modules: Keep only matching bonds anchored to the root and
+            release/remake other bonds so each action drives one module. If all
+            existing bonds release, reassign non-root modules by minimum travel.
+            False preserves every already-correct bond and permits moving trains.
+
+    Returns:
+        Immutable assignments, releases, attachment actions, and dependency
+        barriers. Assignment cost is straight-line travel in metres; it excludes
+        obstacles and dynamics. Root choice and assignment ties are deterministic.
+
+    Raises:
+        ValueError: Module counts, mapping, or unfolded geometry are invalid;
+            a connected start lacks a mapping; or a moving wheel-face attachment
+            would require an unsupported helping module.
     """
     plan = _plan_assembly(
         goal,
@@ -258,10 +274,13 @@ def _plan_assembly(
             if child_face in {"left", "right"}:
                 raise ValueError(f"{action.id} requires a helping module for wheel-face docking")
             actions.append(action)
-    actions = [
-        a.model_copy(update={"dependencies": tuple(b.id for b in actions if b.batch < a.batch)})
-        for a in actions
-    ]
+    if existing and not move_single_modules:
+        actions = _schedule_reconfiguration(actions, existing, preserved_keys, tuple(poses))
+    else:
+        actions = [
+            a.model_copy(update={"dependencies": tuple(b.id for b in actions if b.batch < a.batch)})
+            for a in actions
+        ]
     return AssemblyPlan(
         goal=goal,
         root=root,
@@ -271,3 +290,46 @@ def _plan_assembly(
         releases=tuple(e for e in existing if e.key not in preserved_keys),
         assignment_cost_m=sum(poses[a.module_id].distance(a.target) for a in assignments),
     )
+
+
+def _schedule_reconfiguration(
+    actions: list[AssemblyAction],
+    existing: tuple[GoalEdge, ...],
+    preserved_keys: set[tuple[str, str]],
+    module_ids: Sequence[str],
+) -> list[AssemblyAction]:
+    """Complete preserved goal subassemblies before attaching them toward the root."""
+    neighbors: dict[str, list[str]] = {module: [] for module in module_ids}
+    for edge in existing:
+        if edge.key in preserved_keys:
+            neighbors[edge.a].append(edge.b)
+            neighbors[edge.b].append(edge.a)
+    component: dict[str, str] = {}
+    for seed in sorted(module_ids):
+        if seed in component:
+            continue
+        pending = [seed]
+        while pending:
+            module = pending.pop()
+            if module not in component:
+                component[module] = seed
+                pending.extend(neighbors[module])
+
+    # Each remaining goal edge enters one non-root component. Its outgoing
+    # action waits only for edges entering that component from its children.
+    children_by_component: dict[str, list[str]] = {}
+    for action in actions:
+        children_by_component.setdefault(component[action.parent], []).append(action.id)
+    dependencies_by_component = {
+        identifier: tuple(sorted(children))
+        for identifier, children in children_by_component.items()
+    }
+    del children_by_component
+    scheduled: dict[str, AssemblyAction] = {}
+    for action in sorted(actions, key=lambda item: (-item.depth, item.id)):
+        dependencies = dependencies_by_component.get(component[action.moving], ())
+        batch = 1 + max((scheduled[child].batch for child in dependencies), default=-1)
+        scheduled[action.id] = action.model_copy(
+            update={"dependencies": dependencies, "batch": batch}
+        )
+    return sorted(scheduled.values(), key=lambda item: (item.batch, item.id))

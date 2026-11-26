@@ -33,8 +33,16 @@ and worker/viewer shutdown.
 Public Python API changes must also follow
 [API documentation](api-documentation.md), including source docstrings, type
 annotations, scope registration, and the required documentation checks.
+For repository-wide checks, measured optimization, profiling, and lifecycle
+investigations, follow [Performance and code quality](performance-and-quality.md).
+It explains the retained reports, native-engine scope, and follow-up workflow
+for complexity and maintenance debt.
 Maintainers can then use the [Release process](release-process.md) to prepare
 checked distributions and configure publication.
+
+For the incremental simulator integration, follow
+[Developing the Isaac Sim backend](isaacsim-backend.md). It records the current
+implementation boundary, code review order, and separate-process engine tests.
 
 ## Work on a contribution
 

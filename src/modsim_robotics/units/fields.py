@@ -27,6 +27,7 @@ _FIELDS = MappingProxyType(
                 "spacing_m",
                 "initial_height_m",
                 "height_m",
+                "ground_height_m",
                 "connector_gap_m",
                 "landing_error_m",
                 "position_error_m",
@@ -56,6 +57,7 @@ _FIELDS = MappingProxyType(
         **dict.fromkeys(
             (
                 "linear_velocity_m_s",
+                "linear_m_s",
                 "max_relative_velocity_m_s",
                 "max_velocity_m_per_s",
                 "approach_speed_m_s",
@@ -64,12 +66,18 @@ _FIELDS = MappingProxyType(
             QuantityKind.LINEAR_VELOCITY,
         ),
         **dict.fromkeys(
-            ("angular_velocity_rad_s", "max_velocity_rad_per_s", "flywheel_angular_velocity_rad_s"),
+            (
+                "angular_velocity_rad_s",
+                "angular_rad_s",
+                "max_velocity_rad_per_s",
+                "flywheel_angular_velocity_rad_s",
+            ),
             QuantityKind.ANGULAR_VELOCITY,
         ),
         **dict.fromkeys(
             (
                 "time_s",
+                "simulation_time_s",
                 "duration_s",
                 "dt_s",
                 "timestep_s",
@@ -83,15 +91,30 @@ _FIELDS = MappingProxyType(
             QuantityKind.TIME,
         ),
         **dict.fromkeys(
-            ("max_normal_force_n", "max_shear_force_n", "max_effort_n", "break_force_n"),
+            (
+                "max_normal_force_n",
+                "max_shear_force_n",
+                "max_effort_n",
+                "break_force_n",
+                "force_n",
+                "force_magnitude_n",
+            ),
             QuantityKind.FORCE,
         ),
         **dict.fromkeys(
-            ("max_bending_moment_nm", "max_effort_nm", "landing_effort_nm"), QuantityKind.TORQUE
+            (
+                "max_bending_moment_nm",
+                "max_effort_nm",
+                "landing_effort_nm",
+                "torque_nm",
+                "torque_magnitude_nm",
+            ),
+            QuantityKind.TORQUE,
         ),
         "mass_kg": QuantityKind.MASS,
         "inertia_kg_m2": QuantityKind.INERTIA,
         "gravity_m_s2": QuantityKind.LINEAR_ACCELERATION,
+        "gravity": QuantityKind.LINEAR_ACCELERATION,
         "translational_stiffness_n_per_m": QuantityKind.LINEAR_STIFFNESS,
         "rotational_stiffness_nm_per_rad": QuantityKind.ANGULAR_STIFFNESS,
         "linear_damping_n_s_per_m": QuantityKind.LINEAR_DAMPING,
@@ -189,6 +212,8 @@ _FIELDS = MappingProxyType(
                 "finished_s",
                 "initial_hold_s",
                 "last_progress_s",
+                "blocked_since_s",
+                "guard_held_since_s",
                 "next_route_s",
                 "pivot_timeout_s",
                 "planning_period_s",
@@ -198,6 +223,8 @@ _FIELDS = MappingProxyType(
                 "separated_hold_s",
                 "settle_s",
                 "spinup_timeout_s",
+                "turn_stall_s",
+                "stall_recovery_s",
                 "start_s",
                 "started_s",
                 "world_time_s",

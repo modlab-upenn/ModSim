@@ -7,7 +7,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from tools.docs.check_api_docs import Symbol, evaluate, inspect_module, read_scope
+from tools.docs.check_api_docs import (
+    Symbol,
+    collect_symbols,
+    evaluate,
+    inspect_module,
+    read_package_scopes,
+    read_scope,
+)
 
 
 def inspect(source: str) -> list[Symbol]:
@@ -265,6 +272,52 @@ class ApiDocumentationPolicyTests(unittest.TestCase):
             path.write_text('API_MODULES = {"../outside.py"}\n')
             with self.assertRaises(ValueError):
                 read_scope(path)
+
+    def test_optional_backend_scope_is_checked_without_importing_it(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            core = root / "modsim_robotics"
+            backend = root / "example_backend"
+            core.mkdir()
+            backend.mkdir()
+            (core / "api.py").write_text('"""Core API."""\n', encoding="utf-8")
+            (backend / "application.py").write_text(
+                '"""Backend API."""\nraise RuntimeError("must not import backend")\n'
+                "def start(): pass\n",
+                encoding="utf-8",
+            )
+            scope = root / "scope.py"
+            scope.write_text(
+                'raise RuntimeError("must not execute configuration")\n'
+                'API_MODULES = {"api.py"}\n'
+                'EXTRA_API_MODULES = {"example_backend": {"application.py"}}\n',
+                encoding="utf-8",
+            )
+            symbols = collect_symbols(core, scope)
+            issues = {symbol.name: symbol for symbol in symbols}
+            self.assertIn("modsim_robotics.api", issues)
+            self.assertIn("example_backend.application", issues)
+            self.assertIn("annotation:return", issues["example_backend.application.start"].missing)
+            self.assertEqual(
+                issues["example_backend.application.start"].path,
+                "example_backend/application.py",
+            )
+            self.assertTrue(evaluate(symbols, {"schema_version": 1, "symbols": {}})[0])
+
+    def test_optional_backend_scope_rejects_unsafe_names_and_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "scope.py"
+            for extra in (
+                '{"../backend": {"application.py"}}',
+                '{"backend": {"../application.py"}}',
+                '{"backend": {"/application.py"}}',
+                '{"modsim_robotics": {"application.py"}}',
+                '{"backend": {}}',
+            ):
+                with self.subTest(extra=extra):
+                    path.write_text(f'API_MODULES = {{"api.py"}}\nEXTRA_API_MODULES = {extra}\n')
+                    with self.assertRaises(ValueError):
+                        read_package_scopes(path)
 
 
 if __name__ == "__main__":

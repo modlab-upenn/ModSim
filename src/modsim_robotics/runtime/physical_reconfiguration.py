@@ -14,7 +14,7 @@ same target if the stationary component shifts under contact.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from modsim_robotics.backends.base import BackendError
 from modsim_robotics.core.entities import JointCommand
@@ -251,6 +251,9 @@ class DifferentialDriveReconfigurationScenario:
     _maximum_requested_lateral_residual_m_s: float = 0.0
     _maximum_lateral_residual_m_s: float = 0.0
     _maximum_wheel_speed_rad_s_observed: float = 0.0
+    _captured_roll_targets: dict[ConnectorInstanceId, float] = field(
+        default_factory=dict[ConnectorInstanceId, float]
+    )
 
     @classmethod
     def create(
@@ -326,7 +329,17 @@ class DifferentialDriveReconfigurationScenario:
         return self._maximum_wheel_speed_rad_s_observed
 
     def step(self) -> tuple[Event, ...]:
-        """Advance one physics step and update the route controller."""
+        """Advance physics and update measured route and docking feedback.
+
+        A committed roll joint holds its measured capture position until its
+        connection is successfully released.
+
+        Returns:
+            Physics-step and explicit dock/undock lifecycle events.
+
+        Raises:
+            ReconfigurationScenarioError: The session rejects the joint commands.
+        """
         self._update_control_if_due()
         events: list[Event] = list(self.session.step(self.config.dt_s))
 
@@ -401,6 +414,8 @@ class DifferentialDriveReconfigurationScenario:
         if action.undock.connection_id in self.session.world.connections:
             self._fail(f"{action.label}: weld release left the connection active")
             return events
+        for connector in (action.undock.fixed_connector, action.undock.moving_connector):
+            self._captured_roll_targets.pop(connector, None)
 
         moving_module = split_connector_instance_id(action.dock.moving_connector)[0]
         moving_assembly = self.session.world.assemblies.assembly_of(moving_module)
@@ -494,6 +509,7 @@ class DifferentialDriveReconfigurationScenario:
                 f"{action.label}: physical dock failed ({failure.reason.value}): {failure.detail}"
             )
         elif action.dock.connection_id in self.session.world.connections:
+            self._capture_roll_targets(action.dock)
             self._enter_phase(
                 ReconfigurationPhase.DOCKING,
                 f"{action.label}: near-contact acceptance satisfied; weld committed",
@@ -593,7 +609,11 @@ class DifferentialDriveReconfigurationScenario:
 
     @property
     def stall_recoveries(self) -> int:
-        """Return how many turn-stall recoveries this scenario has performed."""
+        """Return the number of turn-stall recoveries performed.
+
+        Returns:
+            Total arcing back-off manoeuvres started across all action waypoints.
+        """
         return self._stall_recoveries_total
 
     def _approach_twist(self) -> tuple[float, float]:
@@ -841,7 +861,16 @@ class DifferentialDriveReconfigurationScenario:
             target_rad = target.target_rad
             if (
                 self.config.connector_roll_joint == target.joint_id
+                and self.config.connector_roll_connector is not None
+            ):
+                connector = ConnectorInstanceId(
+                    f"{module_id}/{self.config.connector_roll_connector}"
+                )
+                target_rad = self._captured_roll_targets.get(connector, target_rad)
+            if (
+                self.config.connector_roll_joint == target.joint_id
                 and roll_endpoint is not None
+                and roll_endpoint[0] not in self._captured_roll_targets
                 and module_id == split_connector_instance_id(roll_endpoint[0])[0]
                 and self._phase
                 in {
@@ -863,6 +892,18 @@ class DifferentialDriveReconfigurationScenario:
             )
             commands.append(JointCommand(joint, ControlMode.EFFORT, effort))
         return tuple(commands)
+
+    def _capture_roll_targets(self, pair: ConnectorPairRef) -> None:
+        """Preserve engaged roll-joint positions across authored actions."""
+        if self.config.connector_roll_joint is None:
+            return
+        for connector in (pair.fixed_connector, pair.moving_connector):
+            module, local = split_connector_instance_id(connector)
+            if local == self.config.connector_roll_connector:
+                joint = joint_instance_id(module, self.config.connector_roll_joint)
+                self._captured_roll_targets[connector] = self.session.world.joint_state(
+                    joint
+                ).position
 
     def _connector_roll_endpoint(
         self,
@@ -893,7 +934,7 @@ class DifferentialDriveReconfigurationScenario:
             return current_position_rad
         axis = controlled.world_docking_axis
         controlled_reference = _frame_reference(controlled.world_pose, axis)
-        other_reference = _frame_reference(other.world_pose, axis)
+        other_reference = _frame_reference(other.world_pose, other.world_docking_axis)
         roll = signed_angle_about(controlled_reference, other_reference, axis)
         correction = min(
             (wrap_angle(roll - allowed) for allowed in orientations.values_rad),
@@ -1141,7 +1182,7 @@ class PhysicalDockController(DifferentialDriveReconfigurationScenario):
         axis = controlled.world_docking_axis
         roll = signed_angle_about(
             _frame_reference(controlled.world_pose, axis),
-            _frame_reference(other.world_pose, axis),
+            _frame_reference(other.world_pose, other.world_docking_axis),
             axis,
         )
         desired = (
@@ -1218,7 +1259,7 @@ class PhysicalDockController(DifferentialDriveReconfigurationScenario):
     def _follow_point(
         self, waypoint: tuple[float, float, float], direction: int
     ) -> tuple[float, float]:
-        """Pure pursuit about the drive center; rolling turns reduce train scrub."""
+        """Follow the drive-center target with measured train heading feedback."""
         current = self.session.world.modules[self._moving_reference_module()]
         heading = _yaw_of(current.pose.rotation)
         offset = self.axle_offset_m
@@ -1243,10 +1284,10 @@ class PhysicalDockController(DifferentialDriveReconfigurationScenario):
         speed *= max(0.25, math.cos(error))
         yaw = self._bounded_yaw(2 * speed * math.sin(error) / max(distance, 0.06))
         if len(self._moving_modules) > 1:
-            # Tire scrub attenuates a train's yaw response. Close the heading
-            # loop instead of relying on the single-module curvature feedforward.
+            # Skid-steering trains need heading correction even when that
+            # requires opposite wheel directions. Retain the single speed
+            # attenuation above so a rolling path leg does not become a pivot.
             yaw = self._heading_rate(error)
-            speed *= max(0.15, math.cos(error))
         return direction * speed, yaw
 
     def parent_roll_commands(self) -> tuple[JointCommand, ...]:

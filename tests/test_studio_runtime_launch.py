@@ -10,6 +10,7 @@ from types import ModuleType
 import pytest
 from typer.testing import CliRunner
 
+from modsim_robotics.backends import registry as backend_registry
 from modsim_robotics.backends.base import BackendAdapter
 from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.backends.registry import BackendEntry
@@ -42,6 +43,36 @@ def _with_recipes(loaded: LoadedRobotPack, *recipes: ModelViewSpec) -> LoadedRob
     return replace(loaded, pack=RobotPack.model_validate(data))
 
 
+def test_studio_presets_use_registered_viewer_capabilities(
+    example_pack_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Native-viewer defaults follow capabilities without starting an engine."""
+    capabilities = replace(backend_registry.backend_capabilities("mujoco"), name="review_engine")
+
+    def forbidden_loader() -> backend_registry.BackendFactory:
+        pytest.fail("Selecting defaults must not import the native engine")
+
+    monkeypatch.setitem(
+        vars(backend_registry)["_REGISTRY"],
+        "review_engine",
+        BackendEntry(
+            name="review_engine", summary="test", loader=forbidden_loader, capabilities=capabilities
+        ),
+    )
+    config = runtime_config_defaults(example_pack_dir, backend="review_engine")
+    assert config.viewer_enabled
+    assert (
+        runtime_config_defaults(
+            example_pack_dir,
+            RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
+            backend="review_engine",
+        ).duration_s
+        == 270.0
+    )
+    assert not runtime_config_defaults(example_pack_dir, backend="unknown-engine").viewer_enabled
+
+
 def test_preflight_does_not_instantiate_backend(
     example_pack_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -58,6 +89,59 @@ def test_preflight_does_not_instantiate_backend(
     loaded = RobotPackLoader().load(example_pack_dir)
     config = runtime_config_defaults(example_pack_dir, backend="mock")
     report = validate_runtime_launch(loaded, config)
+    assert report.valid, report.errors
+
+
+def test_isaac_preflight_checks_external_python_without_importing_a_factory(
+    example_pack_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden_entry(_name: str) -> BackendEntry:
+        pytest.fail("Isaac readiness must not load a backend factory in Studio")
+
+    monkeypatch.setattr(runtime_launch, "backend_entry", forbidden_entry)
+    monkeypatch.setenv("MODSIM_ISAACSIM_PYTHON", "/missing/isaac-python")
+    before = set(sys.modules)
+    config = runtime_config_defaults(example_pack_dir, backend="isaacsim")
+    report = validate_runtime_launch(
+        RobotPackLoader().load(example_pack_dir), config, isaacsim_python=sys.executable
+    )
+    assert report.valid, report.errors
+    assert config.viewer_enabled
+    assert not any(
+        name.startswith(("isaacsim", "omni.", "pxr")) for name in set(sys.modules) - before
+    )
+
+
+def test_isaac_preflight_reports_missing_interpreter_and_accepts_headless_mode(
+    example_pack_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MODSIM_ISAACSIM_PYTHON", raising=False)
+    loaded = RobotPackLoader().load(example_pack_dir)
+    config = replace(
+        runtime_config_defaults(example_pack_dir, backend="isaacsim"), viewer_enabled=False
+    )
+    report = validate_runtime_launch(loaded, config)
+    assert any(
+        issue.code == "runtime.backend" and "MODSIM_ISAACSIM_PYTHON" in issue.message
+        for issue in report.errors
+    )
+    assert validate_runtime_launch(loaded, config, isaacsim_python=sys.executable).valid
+
+
+@pytest.mark.parametrize(
+    "demo", [RuntimeDemo.SMORES_ONLINE_ASSEMBLY, RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE]
+)
+def test_isaac_online_presets_have_physical_defaults_and_pass_studio_preflight(
+    example_pack_dir: Path, demo: RuntimeDemo
+) -> None:
+    pack_path = example_pack_dir.parent / "smores_ep"
+    config = runtime_config_defaults(pack_path, demo, backend="isaacsim")
+    assert config.gravity and config.ground
+    assert config.height_m == 0.05 and config.dt_s == 0.002 and config.duration_s == 360.0
+    assert config.connector_gap_m is None and config.retract_m_s is None
+    report = validate_runtime_launch(
+        RobotPackLoader().load(pack_path), config, isaacsim_python=sys.executable
+    )
     assert report.valid, report.errors
 
 

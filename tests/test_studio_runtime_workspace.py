@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -16,7 +17,7 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 pytest.importorskip("pyqtgraph")
 
-from PySide6.QtCore import QObject, QPoint, QSettings, Signal
+from PySide6.QtCore import QObject, QPoint, QSettings, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -161,6 +162,88 @@ def test_blank_workspace_disables_launch_until_a_pack_is_open(
     assert not workspace.is_running
 
 
+@pytest.mark.parametrize("loaded", [False, True])
+def test_workspace_navigation_stays_visible_above_narrow_authoring_center(
+    application: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    pack_path: Path,
+    loaded: bool,
+) -> None:
+    settings = QSettings(str(tmp_path / "navigation.ini"), QSettings.Format.IniFormat)
+
+    def local_settings(*_args: object, **_kwargs: object) -> QSettings:
+        return settings
+
+    monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
+    monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
+    window = main_window.MainWindow()
+    try:
+        if loaded:
+            window._set_project(StudioProject.open(pack_path))
+        window.show()
+        window.resize(700, 684)
+        window.resizeDocks(list(window._authoring_docks[:2]), [270, 300], Qt.Orientation.Horizontal)
+        QTest.qWait(30)
+        toolbar = window.workspace_toolbar
+        robot_pack = toolbar.widgetForAction(window.robot_pack_workspace_action)
+        runtime = toolbar.widgetForAction(window.runtime_workspace_action)
+        assert robot_pack is not None and runtime is not None
+        assert window.workspaces.width() < robot_pack.width() + runtime.width()
+        assert toolbar.width() > window.workspaces.width()
+        assert window.workspaces.tabBar().isHidden()
+        assert not toolbar.toggleViewAction().isVisible()
+        assert not toolbar.toggleViewAction().isEnabled()
+
+        # Older saved toolbar layouts must not remove essential navigation.
+        toolbar.hide()
+        hidden_layout = window.saveState(1)
+        window.hide()
+        assert window.restoreState(hidden_layout, 1)
+        window.show()
+        QTest.qWait(30)
+        assert toolbar.isVisible()
+        for button in (robot_pack, runtime):
+            assert button.isVisible() and button.isEnabled()
+            assert toolbar.rect().contains(button.geometry())
+
+        # Restored Qt layouts can also merge navigation into the document row.
+        window.removeToolBarBreak(toolbar)
+        application.processEvents()
+        assert toolbar.geometry().top() == window.document_toolbar.geometry().top()
+        merged_layout = window.saveState(1)
+        window.hide()
+        assert window.restoreState(merged_layout, 1)
+        window.show()
+        QTest.qWait(30)
+        assert toolbar.isVisible()
+        assert toolbar.geometry().top() > window.document_toolbar.geometry().bottom()
+        assert toolbar.width() >= window.width() - 4
+        for button in (robot_pack, runtime):
+            assert button.isVisible() and button.isEnabled()
+            assert toolbar.rect().contains(button.geometry())
+
+        QTest.mouseClick(runtime, Qt.MouseButton.LeftButton)
+        application.processEvents()
+        assert window.workspaces.currentIndex() == 1
+        assert window.runtime_workspace_action.isChecked()
+        assert not window.robot_pack_workspace_action.isChecked()
+        assert toolbar.isVisible()
+        assert all(dock.isHidden() for dock in window._authoring_docks)
+        assert window.runtime_workspace.settings.isEnabled() is loaded
+        QTest.mouseClick(robot_pack, Qt.MouseButton.LeftButton)
+        application.processEvents()
+        assert window.workspaces.currentIndex() == 0
+        assert window.robot_pack_workspace_action.isChecked()
+        window.workspaces.setCurrentIndex(1)
+        assert window.runtime_workspace_action.isChecked()
+    finally:
+        window.project = None
+        window.close()
+        window.deleteLater()
+        application.processEvents()
+
+
 def test_backend_comparison_preserves_scenario_settings(
     builder: main_window.MainWindow, pack_path: Path
 ) -> None:
@@ -181,6 +264,71 @@ def test_backend_comparison_preserves_scenario_settings(
     workspace.backend.setCurrentIndex(workspace.backend.findData("mock"))
     assert not workspace.viewer.isEnabled() and not workspace.viewer.isChecked()
     assert workspace.gap.text() == "0.007"
+
+
+def test_isaac_workspace_passes_session_local_interpreter_to_a_headless_process(
+    builder: main_window.MainWindow,
+    pack_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selected: list[str | Path | None] = []
+
+    class IsaacController(_ControllerStub):
+        def __init__(
+            self,
+            config: RuntimeInspectorConfig,
+            parent: QObject,
+            *,
+            isaacsim_python: str | Path | None = None,
+        ) -> None:
+            assert config.backend == "isaacsim" and not config.viewer_enabled
+            selected.append(isaacsim_python)
+            super().__init__(config, parent)
+
+    def forbidden_thread(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Isaac must not run in a Studio worker thread")
+
+    monkeypatch.setattr(runtime_window, "RuntimeInspectorProcessController", IsaacController)
+    monkeypatch.setattr(runtime_window, "RuntimeInspectorThreadController", forbidden_thread)
+    original_environment = os.environ.get("MODSIM_ISAACSIM_PYTHON")
+    _open(builder, pack_path)
+    workspace = builder.runtime_workspace
+    assert workspace.isaacsim_python_row.isHidden()
+    workspace.backend.setCurrentIndex(workspace.backend.findData("isaacsim"))
+    assert not workspace.isaacsim_python_row.isHidden()
+    assert workspace.viewer.isEnabled() and workspace.viewer.isChecked()
+    assert "Isaac Sim" in workspace.viewer.text()
+    workspace.isaacsim_python.setText(sys.executable)
+    workspace.backend.setCurrentIndex(workspace.backend.findData("mock"))
+    workspace.backend.setCurrentIndex(workspace.backend.findData("isaacsim"))
+    assert workspace.isaacsim_python.text() == sys.executable
+    workspace.viewer.setChecked(False)
+    report = workspace.validate_runtime()
+    assert report is not None and report.valid, None if report is None else report.errors
+    workspace.start_simulation()
+    assert workspace.inspector is not None
+    assert selected == [sys.executable]
+    assert workspace.is_running
+    assert os.environ.get("MODSIM_ISAACSIM_PYTHON") == original_environment
+
+
+def test_isaac_interpreter_browse_reuses_the_themed_hidden_folder_dialog(
+    builder: main_window.MainWindow, pack_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(builder, pack_path)
+    workspace = builder.runtime_workspace
+    selected_path = str(pack_path / ".venv" / "bin" / "python")
+    calls: list[str] = []
+
+    def choose(_parent: QWidget, caption: str, _directory: str) -> str:
+        calls.append(caption)
+        return selected_path
+
+    monkeypatch.setattr(main_window, "_select_path", choose)
+    workspace.backend.setCurrentIndex(workspace.backend.findData("isaacsim"))
+    workspace.isaacsim_python_browse.click()
+    assert workspace.isaacsim_python.text() == selected_path
+    assert calls == ["Select Isaac Sim Python"]
 
 
 @pytest.mark.parametrize("point_size", [9, 14, 18])

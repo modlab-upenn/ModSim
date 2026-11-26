@@ -8,9 +8,10 @@ live backend state while physics is stepping.
 
 from __future__ import annotations
 
-from typing import TypeAlias
+from typing import Annotated, TypeAlias, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
+from pydantic.json_schema import JsonSchemaValue
 
 from modsim_robotics.core.events import (
     AssemblyMerged,
@@ -38,6 +39,42 @@ from modsim_robotics.runtime.session import RuntimeSession
 
 RuntimeScenarioStatus = ReconfigurationStatus
 RuntimeModelView: TypeAlias = ModuleTopologyGraphView | CubicLatticeView
+
+
+def _runtime_view_tag(value: object) -> str:
+    """Select a concrete view while retaining the original untagged defaults."""
+    if isinstance(value, ModuleTopologyGraphView):
+        return "module_topology_graph"
+    if isinstance(value, CubicLatticeView):
+        return "cubic_lattice"
+    if isinstance(value, dict):
+        tag = cast(dict[str, object], value).get("view_type")
+        if isinstance(tag, str):
+            # Match the concrete DTOs' whitespace normalization, then leave all
+            # strict field and model validation to the selected DTO.
+            tag = tag.strip()
+            if tag in ("module_topology_graph", "cubic_lattice"):
+                return tag
+    return "untagged"
+
+
+_TaggedRuntimeModelView: TypeAlias = Annotated[
+    Annotated[ModuleTopologyGraphView, Tag("module_topology_graph")]
+    | Annotated[CubicLatticeView, Tag("cubic_lattice")]
+    | Annotated[RuntimeModelView, Tag("untagged")],
+    Discriminator(_runtime_view_tag),
+]
+
+
+def _runtime_view_json_schema(schema: JsonSchemaValue) -> None:
+    """Keep the original union's schema despite overlapping dispatch branches."""
+    alternatives: list[JsonSchemaValue] = []
+    for choice in cast(list[JsonSchemaValue], schema.pop("oneOf", [])):
+        for alternative in cast(list[JsonSchemaValue], choice.get("anyOf", [choice])):
+            if alternative not in alternatives:
+                alternatives.append(alternative)
+    if alternatives:
+        schema["anyOf"] = alternatives
 
 
 class RuntimeInspectionError(RuntimeError):
@@ -79,7 +116,9 @@ class RuntimeInspectorFrame(_RuntimeInspectionDTO):
     """
 
     backend_name: str = Field(min_length=1)
-    view: RuntimeModelView
+    # Explicit tags avoid validating every node against both view schemas. The
+    # fallback retains support for omitted default tags and malformed diagnostics.
+    view: _TaggedRuntimeModelView = Field(json_schema_extra=_runtime_view_json_schema)
     metrics: DockingMetrics
     events: tuple[RuntimeEventRow, ...] = ()
     event_start_sequence: int = Field(ge=0)
@@ -92,9 +131,10 @@ class RuntimeInspectorFrame(_RuntimeInspectionDTO):
     def require_contiguous_event_delta(self) -> RuntimeInspectorFrame:
         if self.next_event_sequence < self.event_start_sequence:
             raise ValueError("next_event_sequence must not precede event_start_sequence")
-        expected = tuple(range(self.event_start_sequence, self.next_event_sequence))
-        actual = tuple(row.sequence for row in self.events)
-        if actual != expected:
+        if len(self.events) != self.next_event_sequence - self.event_start_sequence or any(
+            row.sequence != self.event_start_sequence + offset
+            for offset, row in enumerate(self.events)
+        ):
             raise ValueError(
                 "event rows must exactly cover the contiguous inspector event interval"
             )

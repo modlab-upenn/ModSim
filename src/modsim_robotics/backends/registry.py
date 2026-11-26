@@ -24,6 +24,7 @@ DEFAULT_BACKEND = "mock"
 BACKEND_ENV_VAR = "MODSIM_BACKEND"
 
 BackendFactory = Callable[..., BackendAdapter]
+"""Construct an unloaded adapter from engine-specific keyword options."""
 ViewerRunner = Callable[..., Any]
 """Runs a session with the backend's native viewer open; see ``BackendEntry.viewer``."""
 
@@ -38,12 +39,28 @@ class UnknownBackendError(BackendError):
 
 @dataclass(frozen=True, slots=True)
 class BackendEntry:
-    """One registered backend and how to construct it."""
+    """Describe lazy construction, capability discovery, and optional viewing.
+
+    Args:
+        name: Stable nonempty backend name used by the registry and CLI.
+        summary: Short description for backend listings.
+        loader: Callback that imports and returns the adapter constructor.
+        install_hint: Actionable dependency-installation guidance, or None for
+            the generic message.
+        viewer_loader: Callback returning an in-process native viewer runner,
+            or None when viewing requires another execution mechanism.
+        capabilities: Scene-independent declaration for a default adapter, or
+            None to construct an unloaded adapter when capabilities are queried.
+    """
 
     name: str
+    """Stable backend name used by the registry and CLI."""
     summary: str
+    """Short description for backend listings."""
     loader: Callable[[], BackendFactory]
+    """Import and return the adapter constructor without starting a scene."""
     install_hint: str | None = None
+    """Dependency-installation guidance, or None for a generic message."""
     viewer_loader: Callable[[], ViewerRunner] | None = None
     """Lazily import the backend's native viewer runner, if it has one.
 
@@ -59,7 +76,15 @@ class BackendEntry:
     """
 
     def factory(self) -> BackendFactory:
-        """Import and return the adapter factory, or explain what is missing."""
+        """Import the adapter constructor without creating a scene.
+
+        Returns:
+            The adapter factory returned by this entry's loader.
+
+        Raises:
+            BackendUnavailableError: The loader raises ImportError because its
+                dependencies cannot be imported in this interpreter.
+        """
         try:
             return self.loader()
         except ImportError as error:
@@ -69,7 +94,16 @@ class BackendEntry:
             ) from error
 
     def viewer(self) -> ViewerRunner:
-        """Import and return the native viewer runner, or explain why there is none."""
+        """Import the optional in-process native viewer runner.
+
+        Returns:
+            A runner called with a session, duration_s in seconds, and a
+            step_once callback. Its result contains events produced while viewing.
+
+        Raises:
+            BackendError: This entry has no registered viewer loader.
+            BackendUnavailableError: The viewer's dependencies cannot be imported.
+        """
         if self.viewer_loader is None:
             raise BackendError(f"backend '{self.name}' has no native viewer")
         try:
@@ -82,7 +116,15 @@ class BackendEntry:
 
     @property
     def installed(self) -> bool:
-        """Whether this backend's dependencies can be imported right now."""
+        """Whether the adapter factory can be imported in this interpreter.
+
+        A separate-process backend can require an external interpreter and
+        engine startup checks even when its lightweight adapter is importable.
+
+        Returns:
+            Whether the loader succeeds without ImportError. This does not
+            construct an adapter or prove that a scene can load.
+        """
         try:
             self.loader()
         except ImportError:
@@ -108,11 +150,34 @@ def _load_mujoco_viewer() -> ViewerRunner:
     return run_with_viewer
 
 
+def _load_isaacsim() -> BackendFactory:
+    from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
+
+    # The dedicated host supplies the application explicitly. Importing or
+    # selecting the registry entry must never start Kit inside Studio.
+    return IsaacSimBackendAdapter
+
+
 _REGISTRY: dict[str, BackendEntry] = {
     "mock": BackendEntry(
         name="mock",
         summary="Kinematic reference backend. No physics, no dependencies.",
         loader=_load_mock,
+        capabilities=BackendCapabilities(
+            name="mock",
+            supports_runtime_constraints=True,
+            supports_constraint_removal=True,
+            supports_constraint_forces=True,
+            supports_module_pose_write=True,
+            supported_constraint_types=frozenset(
+                {
+                    PhysicalConstraintType.FIXED,
+                    PhysicalConstraintType.COMPLIANT,
+                    PhysicalConstraintType.BALL,
+                    PhysicalConstraintType.CUSTOM,
+                }
+            ),
+        ),
     ),
     "mujoco": BackendEntry(
         name="mujoco",
@@ -145,18 +210,56 @@ _REGISTRY: dict[str, BackendEntry] = {
             connection_change_delay_substeps=1,
         ),
     ),
+    "isaacsim": BackendEntry(
+        name="isaacsim",
+        summary="Isaac Sim CPU PhysX in a dedicated Isaac Python process.",
+        loader=_load_isaacsim,
+        install_hint=(
+            "Install Isaac Sim in its dedicated Python environment and set "
+            "MODSIM_ISAACSIM_PYTHON; the host must supply its running application."
+        ),
+        capabilities=BackendCapabilities(
+            name="isaacsim",
+            supports_runtime_constraints=True,
+            supports_constraint_removal=True,
+            supports_module_pose_write=True,
+            supported_joint_control_modes=frozenset({ControlMode.EFFORT}),
+            supports_gravity=True,
+            supports_ground_plane=True,
+            supports_contact_dynamics=True,
+            supported_constraint_types=frozenset({PhysicalConstraintType.FIXED}),
+        ),
+    ),
 }
 
 
 def register_backend(entry: BackendEntry, *, replace: bool = False) -> None:
-    """Register a backend so it can be selected by name."""
+    """Register a lazy backend entry in this process.
+
+    Args:
+        entry: Backend description to register under its name.
+        replace: Whether to replace an existing entry with the same name.
+
+    Raises:
+        BackendError: The name is already registered and replace is false.
+    """
     if entry.name in _REGISTRY and not replace:
         raise BackendError(f"backend '{entry.name}' is already registered")
     _REGISTRY[entry.name] = entry
 
 
 def backend_entry(name: str) -> BackendEntry:
-    """Return one registered backend entry."""
+    """Look up an entry without importing its engine.
+
+    Args:
+        name: Exact registered backend name.
+
+    Returns:
+        The immutable registry entry stored under name.
+
+    Raises:
+        UnknownBackendError: No entry is registered under name.
+    """
     try:
         return _REGISTRY[name]
     except KeyError as error:
@@ -172,6 +275,18 @@ def backend_capabilities(name: str | None = None) -> BackendCapabilities:
     importing its engine; otherwise this constructs an unloaded adapter with
     default options and asks it. Callers use this to refuse an unsupported
     request before any engine work.
+
+    Args:
+        name: Explicit backend name, or None to resolve the environment and default.
+
+    Returns:
+        The entry's declared capabilities, or those of a newly constructed
+        unloaded default adapter. No scene is loaded.
+
+    Raises:
+        UnknownBackendError: The resolved backend name is not registered.
+        BackendUnavailableError: Capabilities require a factory whose optional
+            dependencies cannot be imported.
     """
     entry = backend_entry(resolve_backend_name(name))
     if entry.capabilities is not None:
@@ -180,24 +295,46 @@ def backend_capabilities(name: str | None = None) -> BackendCapabilities:
 
 
 def available_backends() -> tuple[str, ...]:
-    """Return every registered backend name."""
+    """List registered backends without importing their engines.
+
+    Returns:
+        All registered backend names in sorted order, including unavailable ones.
+    """
     return tuple(sorted(_REGISTRY))
 
 
 def installed_backends() -> tuple[str, ...]:
-    """Return the backend names whose dependencies are importable."""
+    """List entries whose adapter factories can be imported in this interpreter.
+
+    Returns:
+        Importable backend names in sorted order. Separate-process engines
+        still require their own interpreter and startup validation.
+    """
     return tuple(name for name in available_backends() if _REGISTRY[name].installed)
 
 
 def describe_backends() -> tuple[tuple[str, bool, str], ...]:
-    """Return ``(name, installed, summary)`` for every registered backend."""
+    """Describe each registered backend and probe factory importability.
+
+    Returns:
+        Tuples of name, factory-importability flag, and summary, sorted by name.
+        The flag does not promise that a scene or external host can start.
+    """
     return tuple(
         (name, _REGISTRY[name].installed, _REGISTRY[name].summary) for name in available_backends()
     )
 
 
 def resolve_backend_name(name: str | None = None) -> str:
-    """Return the backend to use: explicit, then environment, then default."""
+    """Resolve an explicit name, the environment setting, or the default backend.
+
+    Args:
+        name: Explicit backend name, or None/empty to consult MODSIM_BACKEND.
+
+    Returns:
+        The explicit name when nonempty, otherwise the stripped environment
+        value, otherwise the default mock name. Registration is not checked.
+    """
     if name:
         return name
     from_environment = os.environ.get(BACKEND_ENV_VAR, "").strip()
@@ -207,9 +344,21 @@ def resolve_backend_name(name: str | None = None) -> str:
 def create_backend(name: str | None = None, **options: Any) -> BackendAdapter:
     """Construct a backend adapter by name.
 
-    ``options`` are forwarded to the adapter's constructor, so engine-specific
-    settings such as MuJoCo's gravity or timestep stay out of the shared
-    interface.
+    The constructor receives engine-specific options and explicit overrides of
+    scene world settings. This function does not load a Robot Pack or scene.
+
+    Args:
+        name: Explicit backend name, or None to resolve the environment and default.
+        **options: Keyword arguments forwarded to the selected adapter constructor.
+
+    Returns:
+        An unloaded adapter. After loading it, the caller owns shutdown and
+        must release backend resources even if execution raises an error.
+
+    Raises:
+        UnknownBackendError: The resolved backend name is not registered.
+        BackendUnavailableError: The adapter's dependencies cannot be imported.
+        BackendError: The constructor rejects supplied options with TypeError.
     """
     resolved = resolve_backend_name(name)
     factory = backend_entry(resolved).factory()

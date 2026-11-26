@@ -12,7 +12,14 @@ import json
 from enum import StrEnum
 from typing import Annotated, Literal, TypeAlias, cast
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 
 from modsim_robotics.runtime.inspection import RuntimeInspectorFrame
 from modsim_robotics.runtime.inspector_runner import RuntimeInspectorConfig
@@ -163,12 +170,23 @@ def _upgrade_legacy_planning(document: dict[str, object]) -> None:
 
 
 def encode_runtime_message(message: RuntimeProtocolMessage) -> bytes:
-    """Encode one typed record as a prefixed UTF-8 JSON line."""
+    """Encode one typed record as a prefixed UTF-8 JSON line.
+
+    Args:
+        message: Immutable protocol DTO containing canonical SI quantities.
+
+    Returns:
+        One protocol-version-4 record, including its prefix and final newline.
+
+    Raises:
+        RuntimeProtocolError: Serialization fails or the complete record exceeds
+            ``MAX_RUNTIME_MESSAGE_BYTES``.
+    """
     try:
         payload = message.model_dump_json().encode("utf-8")
     except (TypeError, ValueError) as error:
         raise RuntimeProtocolError(f"runtime message could not be encoded: {error}") from error
-    encoded = _PREFIX_BYTES + payload + b"\n"
+    encoded = b"".join((_PREFIX_BYTES, payload, b"\n"))
     if len(encoded) > MAX_RUNTIME_MESSAGE_BYTES:
         raise RuntimeProtocolError(
             f"runtime message exceeds the {MAX_RUNTIME_MESSAGE_BYTES}-byte protocol limit"
@@ -179,7 +197,21 @@ def encode_runtime_message(message: RuntimeProtocolMessage) -> bytes:
 def decode_runtime_message(
     line: bytes | bytearray | memoryview | str,
 ) -> RuntimeProtocolMessage:
-    """Validate and decode exactly one complete prefixed JSON line."""
+    """Validate and decode exactly one complete prefixed JSON line.
+
+    Args:
+        line: Complete UTF-8 protocol-version-4 or legacy-version-3 record. A
+            final LF or CRLF is required; embedded line endings are rejected.
+
+    Returns:
+        A frozen protocol-version-4 DTO with canonical SI quantities. Legacy
+        telemetry is upgraded before strict JSON validation; frame event cursors
+        and model-view/planner coherence retain their ordinary model validators.
+
+    Raises:
+        RuntimeProtocolError: The record exceeds the byte limit, has invalid
+            framing or JSON, or fails strict protocol/model validation.
+    """
     if isinstance(line, str):
         try:
             encoded = line.encode("utf-8")
@@ -193,16 +225,16 @@ def decode_runtime_message(
         )
     if not encoded.endswith(b"\n"):
         raise RuntimeProtocolError("runtime message must end with a newline")
-    record = encoded[:-1]
-    if record.endswith(b"\r"):
-        record = record[:-1]
-    if b"\n" in record or b"\r" in record:
+    record_end = len(encoded) - 1
+    if record_end and encoded[record_end - 1] == ord("\r"):
+        record_end -= 1
+    if encoded.find(b"\n", 0, record_end) >= 0 or encoded.find(b"\r", 0, record_end) >= 0:
         raise RuntimeProtocolError("runtime message must contain exactly one line")
-    legacy = record.startswith(_LEGACY_PREFIX_BYTES)
-    if not record.startswith(_PREFIX_BYTES) and not legacy:
+    legacy = encoded.startswith(_LEGACY_PREFIX_BYTES)
+    if not encoded.startswith(_PREFIX_BYTES) and not legacy:
         raise RuntimeProtocolError(f"runtime message must begin with '{RUNTIME_PROTOCOL_PREFIX}'")
     prefix = _LEGACY_PREFIX_BYTES if legacy else _PREFIX_BYTES
-    payload = record[len(prefix) :]
+    payload = encoded[len(prefix) : record_end]
     if not payload:
         raise RuntimeProtocolError("runtime message has an empty JSON payload")
     try:
@@ -218,6 +250,8 @@ def decode_runtime_message(
                 raise ValueError("legacy prefix requires protocol_version 3")
             migrated["protocol_version"] = RUNTIME_PROTOCOL_VERSION
             _upgrade_legacy_planning(migrated)
+            # Re-enter JSON mode after migration: strict Python-mode validation
+            # rejects wire arrays for tuple fields and strings for enums/paths.
             payload = json.dumps(migrated, allow_nan=False).encode("utf-8")
         return _MESSAGE_ADAPTER.validate_json(payload)
     except (ValidationError, ValueError) as error:

@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import cast
 
 from pydantic import JsonValue
-from PySide6.QtCore import QDir, QObject, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QFontDatabase, QIcon, QShowEvent
+from PySide6.QtCore import QDir, QObject, QSettings, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QFontDatabase, QIcon, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -722,12 +722,17 @@ class MainWindow(QMainWindow):
         self.workspaces = QTabWidget()
         self.workspaces.setObjectName("StudioWorkspaces")
         self.workspaces.setDocumentMode(True)
+        # The pages contain their own scroll areas. A hidden tab bar's cached
+        # size hint must not force the whole window beyond the display bounds.
+        self.workspaces.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         # takeCentralWidget prevents replacing the authoring preview from
         # scheduling its destruction; both pages live for the Studio session.
         self.takeCentralWidget()
         self.workspaces.addTab(preview, "Robot Pack")
         self.workspaces.addTab(self.runtime_workspace, "Runtime")
+        self.workspaces.tabBar().hide()
         self.setCentralWidget(self.workspaces)
+        self._build_workspace_navigation()
         self.workspaces.currentChanged.connect(self._switch_workspace)
         self._switch_workspace(0)
         self.save_state = QLabel("No pack open")
@@ -745,6 +750,7 @@ class MainWindow(QMainWindow):
         if initial_path is not None:
             self.open_project(initial_path)
         self._window_sizing = manage_window(self, "studio", preferred=QSize(1500, 920))
+        self._restore_workspace_navigation()
         if not self._window_sizing.has_saved_layout:
             preview_width = max(300, self.fontMetrics().horizontalAdvance("Create from URDF") + 96)
             side_width = max(0, self.width() - preview_width - 18)
@@ -754,6 +760,50 @@ class MainWindow(QMainWindow):
                 Qt.Orientation.Horizontal,
             )
             self.resizeDocks([bottom_dock], [180], Qt.Orientation.Vertical)
+
+    def _build_workspace_navigation(self) -> None:
+        self.workspace_toolbar = QToolBar("Workspaces", self)
+        self.workspace_toolbar.setObjectName("WorkspaceToolbar")
+        self.workspace_toolbar.setMovable(False)
+        self.workspace_toolbar.setFloatable(False)
+        self.workspace_toolbar.setAllowedAreas(Qt.ToolBarArea.TopToolBarArea)
+        self.workspace_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.workspace_toolbar.setIconSize(QSize(18, 18))
+        self.workspace_toolbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.workspace_toolbar.toggleViewAction().setVisible(False)
+        self.workspace_toolbar.toggleViewAction().setEnabled(False)
+        self.addToolBarBreak()
+        self.addToolBar(self.workspace_toolbar)
+        self._workspace_action_group = QActionGroup(self)
+        self._workspace_action_group.setExclusive(True)
+        self.robot_pack_workspace_action = QAction("Robot Pack", self)
+        self.robot_pack_workspace_action.setObjectName("RobotPackWorkspaceAction")
+        self.runtime_workspace_action = QAction("Runtime", self)
+        self.runtime_workspace_action.setObjectName("RuntimeWorkspaceAction")
+        self._workspace_actions = (
+            self.robot_pack_workspace_action,
+            self.runtime_workspace_action,
+        )
+        for index, (action, icon) in enumerate(
+            zip(self._workspace_actions, ("cube", "graph"), strict=True)
+        ):
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda _checked=False, page=index: self.workspaces.setCurrentIndex(page)
+            )
+            self._workspace_action_group.addAction(action)
+            self.workspace_toolbar.addAction(action)
+            self._icon_actions.append((action, icon))
+
+    def _restore_workspace_navigation(self) -> None:
+        # Old saved layouts can merge a newly added toolbar into the Document
+        # row, squeezing its buttons into the overflow menu. Navigation always
+        # owns a full-width row, independent of those persisted arrangements.
+        self.removeToolBarBreak(self.workspace_toolbar)
+        self.removeToolBar(self.workspace_toolbar)
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.workspace_toolbar)
+        self.workspace_toolbar.show()
 
     def _build_actions(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
@@ -993,6 +1043,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
+        self._restore_workspace_navigation()
         if not self._workspace_shown:
             self._workspace_shown = True
             # The sizing policy restores saved docks before the first Show.
@@ -1002,6 +1053,10 @@ class MainWindow(QMainWindow):
 
     def _switch_workspace(self, index: int) -> None:
         runtime = index == 1
+        for page_index, action in enumerate(self._workspace_actions):
+            blocker = QSignalBlocker(action)
+            action.setChecked(page_index == index)
+            del blocker
         for page_index in range(self.workspaces.count()):
             page = self.workspaces.widget(page_index)
             if page is not None:

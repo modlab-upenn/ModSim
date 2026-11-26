@@ -8,8 +8,8 @@ cubic-lattice views and event table. Open a pack, configure its execution,
 validate the launch, and start the simulation without constructing a CLI command.
 
 The standalone Runtime Inspector remains available through
-`modsim-robotics runtime`. With MuJoCo's native viewer enabled, either launch
-path opens a separate companion 3D window. That viewer observes the same
+`modsim-robotics runtime`. With MuJoCo's or Isaac Sim's native viewer enabled,
+either launch path opens a separate companion 3D window. That viewer observes the same
 runtime as the Inspector; it is neither embedded in Studio nor a second
 simulation.
 
@@ -76,6 +76,13 @@ Install MuJoCo too to select it in Studio's Runtime workspace:
 .venv/bin/python -m pip install -e ".[mujoco,dev]"
 ```
 
+Isaac Sim uses a separately installed Isaac Sim 6.2.0.0 / Python 3.12
+environment. Select **Isaac Sim** in Runtime and set **Isaac Sim Python** to
+that environment's Python executable. **Browse** opens an executable picker;
+`MODSIM_ISAACSIM_PYTHON` supplies the initial value when set. The interpreter
+setting stays local to the desktop session. See
+[the Isaac setup and execution guide](contribute/isaacsim-backend.md#run-through-studio-or-the-runtime-inspector).
+
 You can also launch the standalone Runtime Inspector directly:
 
 ```bash
@@ -104,16 +111,22 @@ Open or create a pack in **Robot Pack**, apply its property edits, and switch
 to **Runtime**. Runtime settings belong to the current desktop session; they
 are not added to the Robot Pack schema.
 
+Use the **Robot Pack** and **Runtime** buttons in the workspace toolbar above
+the dock panels. They remain visible when the Project and Inspector panels
+leave little space for the central preview. **Validate → Runtime Launch**
+(`F8`) also opens Runtime and checks the selected launch.
+
 1. Choose **Backend**, **Demonstration**, and **Module type**. The current
    workspace runs the named demonstrations provided by ModSim; it is not a
-   general scene editor. `mock` provides kinematic checks and `mujoco` provides
-   physics when that optional dependency is installed.
+   general scene editor. `mock` provides kinematic checks; `mujoco` and
+   `isaacsim` provide physics when their respective environments are available.
 2. Choose a runtime-enabled **Model view**. If the pack has none, use
    **Add topology view** to add a generic `module_topology_graph` recipe to
    the in-memory document. This is an explicit pack edit and needs saving.
    An explicitly selected recipe does not have to be marked as the default.
 3. Set **Duration** and **Playback speed**. Enable **Native 3D viewer**
-   for the MuJoCo companion when wanted. **Advanced runtime settings** exposes
+   for the MuJoCo or Isaac companion when wanted. For Isaac, select its
+   **Isaac Sim Python** executable. **Advanced runtime settings** exposes
    timestep, UI publish rate, gravity, ground, initial height, connector
    selection, and the connector-pair approach/release controls. Demonstrations
    have different prerequisites; a physics-specific demo cannot run under mock.
@@ -128,7 +141,7 @@ are not added to the Robot Pack schema.
 6. Use the embedded Inspector's **Pause**/**Resume**, **Stop**, **Runtime state**,
    and **Event log** controls. Final results remain visible after execution.
    Once execution has ended, **Back to setup** returns to the launch form for
-   another run. If the MuJoCo companion is holding a completed scene, use
+   another run. If a native companion is holding a completed scene, use
    **Stop** or close that companion to release its execution resources first.
 
 Studio initially selects **MuJoCo** and **Dock undock** (`dock_undock`), with
@@ -140,11 +153,40 @@ selecting a SMORES or M-Blocks example.
 
 Changing **Backend** preserves the demonstration, duration, playback speed,
 timestep, connector choices, and other scenario settings. It only enables
-and checks the native viewer for MuJoCo, or disables and clears it for other
-backends. Changing **Demonstration** or clicking **Reset demonstration
+and checks the native viewer for MuJoCo and Isaac Sim, or disables and clears it
+for Mock. The Isaac interpreter control appears only for that backend.
+Changing **Demonstration** or clicking **Reset demonstration
 settings** reapplies that preset's timing and physics defaults and clears
 connector overrides. Runtime settings are session-local: saving a Robot Pack
 persists its authored data and recipes, not the launch form or live state.
+
+The existing **SMORES Driver to Snake** preset runs the same scripted route
+under Mock, MuJoCo, or Isaac Sim: seven modules, six initial connections, and
+four releases with four replacement docks. It stages whole assemblies through
+root kinematics. The authored **Smores physical driver to snake** and
+**Smores diff drive dock undock** presets remain MuJoCo-only.
+
+For feedback-driven wheel motion under Isaac, open a compatible SMORES-EP pack
+and choose **Smores online assembly** or **Smores online driver to snake**.
+Select **Isaac Sim Python**, retain the preset's gravity, ground, 0.05 m height,
+0.002 s timestep, and 360 s budget, then validate and start. The host explicitly
+applies a temporary wheel/skid/contact profile, measured-load-bounded tire
+traction, and bounded joint efforts;
+these online scenarios do not substitute scripted root motion. **Planning**
+shows generated paths, progress, and recovery. With the current tire model,
+online assembly completed through the Studio host/protocol at 120.926 simulated
+seconds with no replans; online Driver-to-Snake completed at 135.462 simulated
+seconds with two replans. Both reached their exact six-edge goals in one
+seven-module assembly without docking failures or source-file changes.
+See [online planning](planning.md) for measured results and provisional
+contact-model limits.
+
+Isaac always runs in its dedicated interpreter process, including when
+**Native 3D viewer** is unchecked. The Inspector receives immutable frames and
+lossless event deltas from that one runtime; the child owns its application,
+scenario, and physics. **Pause**/**Resume** and **Stop** cross the same protocol
+boundary. Disabling the native viewer lets the child finish after the scenario,
+while the Inspector retains its final results.
 
 The two workspaces share one Studio process and theme. You can return to
 **Robot Pack** to inspect or make in-memory edits during execution, but
@@ -190,7 +232,7 @@ The shared styling covers headers, menus, dialogs, fields, tables, tabs, and
 scrollbars. The authoring viewport background/grid and runtime graph colors
 also follow the palette. Theme changes preserve in-progress edits, document
 selection, viewport cameras, and runtime presentation state. Robot materials,
-geometry, physics, and the native MuJoCo companion viewer are unchanged.
+geometry, physics, and native simulator companion viewers retain their own appearance.
 Charts use separate categorical hues instead of variations of the UI accent.
 The same planner state or assembly keeps its color meaning across themes, with
 darker inks on the light background. Legends show the colors currently in use.
@@ -449,7 +491,7 @@ The current Studio MVP provides:
   scenarios plus larger M-Blocks routes, draws the live module-topology or
   cubic-lattice view, supports module-label visibility and lattice pan/orbit/
   zoom controls, retains the ordered canonical event log, and can supervise a
-  native MuJoCo companion window showing that same runtime;
+  native MuJoCo or Isaac Sim companion window showing that same runtime;
 - a read-only preview of the canonical split-YAML documents;
 - authoring validation with `F6`, stricter structural simulation metadata
   checks with `F7`, and a separate runtime launch check with `F8` or

@@ -160,12 +160,23 @@ does not silently change the goal's declared meaning.
 
 The baseline uses 14,000 RPM quarter turns and 17,000 RPM half turns, the existing
 0.03 N m motor/2.6 N m brake ceilings, and a 20,000 RPM speed ceiling. After
-braking, a bounded motor-feedback controller helps settle yaw toward the lattice;
-this is a **ModSim simulation control extension**, not a controller reproduced
-from the geometric paper. Capture also requires yaw within 0.75 degrees of the
-anchor frame, the normal connector acceptance checks, and a 1 mm distance gate.
-Settled observation allows 3 mm position and 5 degrees orientation residual.
-These are simulation calibration values, not hardware validation.
+braking, bounded motor feedback corrects canonical lattice yaw. When the moving
+root is outside the existing 3 mm goal-position region, it also corrects the
+angular position error about the actual measured support-side hinge. Inside
+that valid region, feedback continues correcting yaw without chasing an exact
+lattice centre that the measured hinge radius may make unreachable. Integral
+anti-windup clears accumulated correction that opposes the current error and
+prevents further integration into the 0.03 N m torque ceiling. This is a
+**ModSim simulation control extension**, not a controller reproduced from the
+geometric paper.
+
+Capture waits for physical settling and the exact expected measured lattice,
+using the unchanged 3 mm position and 5 degree full-quaternion orientation
+observation bounds. Settling requires every module's speed to be at most
+0.01 m/s and 0.15 rad/s. The coordinator must still satisfy semantic connector
+acceptance, its tighter 1 mm face-gap gate, and the measured pivot-angle check.
+The speed, effort, and goal tolerances remain unchanged. These are simulation
+calibration values, not hardware validation.
 
 The demo sets `constraint_time_constant_s=0.002` for reserved MuJoCo welds and
 hinges. Other demos retain their previous solver defaults. This improves the

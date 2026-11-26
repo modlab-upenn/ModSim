@@ -254,12 +254,13 @@ keep the generated intent separate from the measured world and preserve the
 single execution owner.
 
 The source contains schema vocabulary beyond the adapters' executable feature
-sets. Fixed constraints execute in mock and MuJoCo; hinges require MuJoCo.
+sets. Fixed constraints execute in mock, MuJoCo, and Isaac Sim; hinges require MuJoCo.
 Compliant, ball, and custom connection vocabulary does not imply an implemented
-physical adapter. Scalar effort commands are the current MuJoCo joint-command
+physical adapter. Scalar effort commands are the current MuJoCo and Isaac joint-command
 surface; position and velocity control declarations are not interchangeable
-with implemented motor controllers. Isaac-related asset fields do not mean an
-Isaac backend ships today. Capability declarations are descriptive data, not a
+with implemented motor controllers. Isaac's URDF import and explicit online
+SMORES contact profile do not imply general USD scene import or support for
+every connection type. Capability declarations are descriptive data, not a
 capability-execution engine.
 
 Likewise, a structurally valid pack has not passed a physics experiment, and a

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QShowEvent
@@ -101,6 +102,7 @@ class RuntimeInspectorWindow(QMainWindow):
         embedded: bool = False,
         auto_start: bool = True,
         units: UnitManager | None = None,
+        isaacsim_python: str | Path | None = None,
     ) -> None:
         """Build the session controls without creating a backend yet.
 
@@ -112,6 +114,9 @@ class RuntimeInspectorWindow(QMainWindow):
             auto_start: Start once on first show. Set false when a containing
                 workspace explicitly calls ``start`` after its readiness checks.
             units: Shared display preferences for the selected ModSim home.
+            isaacsim_python: Dedicated Isaac interpreter for this launch. None
+                uses MODSIM_ISAACSIM_PYTHON; ignored by other backends. The
+                override remains local to the child-process launcher.
         """
         super().__init__(parent)
         self._units = units or units_manager()
@@ -305,11 +310,14 @@ class RuntimeInspectorWindow(QMainWindow):
         self.setCentralWidget(central)
         self.statusBar().showMessage("Runtime has not started")
 
-        self._controller = (
-            RuntimeInspectorProcessController(config, self)
-            if config.viewer_enabled
-            else RuntimeInspectorThreadController(config, self)
-        )
+        if config.backend == "isaacsim":
+            self._controller = RuntimeInspectorProcessController(
+                config, self, isaacsim_python=isaacsim_python
+            )
+        elif config.viewer_enabled:
+            self._controller = RuntimeInspectorProcessController(config, self)
+        else:
+            self._controller = RuntimeInspectorThreadController(config, self)
         self._controller.frame_ready.connect(self._receive_frame)
         self._controller.status_changed.connect(self._receive_status)
         self._controller.playback_changed.connect(self._receive_playback_state)

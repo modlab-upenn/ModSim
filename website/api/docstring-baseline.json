@@ -108,13 +108,6 @@
       ],
       "signature": "57080606b08a764d9e1c36fd118b8c1685993dd40933754618cd54761c0c9d5d"
     },
-    "modsim_robotics.core.events.EventLog.count_of": {
-      "missing": [
-        "doc:param:kinds",
-        "doc:returns"
-      ],
-      "signature": "0f1b2552069a3eb0d7924a8e2199ff897bb77757ae2b27fd1311184af6994b39"
-    },
     "modsim_robotics.core.events.EventLog.events": {
       "missing": [
         "doc:returns"
@@ -134,13 +127,6 @@
         "doc:returns"
       ],
       "signature": "b4c9166a6f98638c3b320642cda7f65346beeadbc2c3009978cc5365c7c755a5"
-    },
-    "modsim_robotics.core.events.EventLog.since": {
-      "missing": [
-        "doc:param:sequence",
-        "doc:returns"
-      ],
-      "signature": "a814664d2e4bf4262c03cb790f36aa60c90bbb949f9a86bdfab39a58e17321b0"
     },
     "modsim_robotics.core.ids.assembly_id": {
       "missing": [

@@ -429,6 +429,13 @@ class RuntimeSession:
         (``WorldState.advancing_samples``), so this holds however the backend
         is driven. Counting whole steps is conservative, because each covers at
         least one internal step.
+
+        Args:
+            connection_id: Committed connection identifier, including a recently
+                removed connection whose physical release may still be pending.
+
+        Returns:
+            True while the backend's declared connection-change delay remains.
         """
         changed = self._changed_at_step.get(connection_id)
         if changed is None:
@@ -436,7 +443,11 @@ class RuntimeSession:
         return self.world.advancing_samples < changed + self._connection_change_delay()
 
     def connection_changes_pending(self) -> bool:
-        """Return whether any recent dock or undock may not act in the next ``step``."""
+        """Return whether any recent dock or undock may not act in the next step.
+
+        Returns:
+            True when at least one recorded change still has a physical delay.
+        """
         return any(self.connection_change_pending(c) for c in tuple(self._changed_at_step))
 
     def _connection_change_delay(self) -> int:
@@ -452,6 +463,13 @@ class RuntimeSession:
         session's backend must pass the resulting events here too, or
         :meth:`connection_change_pending` will not know about them. Returns
         ``events`` unchanged.
+
+        Args:
+            events: Committed docking and release events from a facade's pass,
+                in their original application order.
+
+        Returns:
+            The same event tuple, after updating physical-delay bookkeeping.
         """
         delay = self._connection_change_delay()
         for event in events:

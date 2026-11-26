@@ -158,13 +158,9 @@ import math
 from modsim_robotics.units import joint_quantity_kind, joint_value_to_si
 
 assert joint_quantity_kind("prismatic", "effort").value == "force"
-torque_nm = joint_value_to_si(
-    500, "N*mm", joint_type="revolute", control_mode="effort"
-)
+torque_nm = joint_value_to_si(500, "N*mm", joint_type="revolute", control_mode="effort")
 assert torque_nm == 0.5
-speed_rad_s = joint_value_to_si(
-    60, "rpm", joint_type="continuous", control_mode="velocity"
-)
+speed_rad_s = joint_value_to_si(60, "rpm", joint_type="continuous", control_mode="velocity")
 assert math.isclose(speed_rad_s, math.tau)
 ```
 

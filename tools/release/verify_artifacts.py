@@ -16,8 +16,13 @@ from pathlib import Path, PurePosixPath
 from verify_tag import read_package_version
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-NAMESPACES = {"modsim_robotics", "modsim_robotics_studio", "modsim_robotics_backend_mujoco"}
-LEGACY_NAMESPACES = {"modsim", "modsim_robotics_studio", "modsim_robotics_backend_mujoco"}
+NAMESPACES = {
+    "modsim_robotics",
+    "modsim_robotics_studio",
+    "modsim_robotics_backend_mujoco",
+    "modsim_robotics_backend_isaacsim",
+}
+LEGACY_NAMESPACES = {"modsim", "modsim_studio", "modsim_backend_mujoco"}
 ENTRY_POINTS = {
     "modsim-robotics": "modsim_robotics.cli:app",
     "modsim-robotics-studio": "modsim_robotics_studio.launcher:cli",

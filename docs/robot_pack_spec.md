@@ -21,13 +21,31 @@ execution under the mock backend, fixed plus hinge constraints under the
 optional MuJoCo backend, and point-to-surface connectors (schema, validation,
 and runtime semantics on the mock backend; see `docs/continuous_docking.md`).
 
-Still deferred are the Isaac Sim adapter, capability execution, actuator and
-transmission catalogs, position/velocity command implementations,
+The current Isaac Sim adapter loads single-link URDF assets and rooted trees
+with fixed, revolute, or continuous joints through `RuntimeSession`. It reports
+measured link poses, velocities, and angular joint state; advances physics
+with gravity and optional ground; and confirms measured-pose fixed docking
+joints before logical commit. Studio and the Runtime Inspector can select
+Isaac through its dedicated interpreter and live runtime host. The same
+seven-module scripted Driver-to-Snake route runs under Mock, MuJoCo, and Isaac;
+its root-kinematic staging remains distinct from the MuJoCo-only physical
+wheel-driven variant. The two online SMORES demos can also use Isaac's bounded
+effort interface and explicit temporary wheel/contact profile, including a
+measured-contact longitudinal tire-slip law. Internal normal-load data does not
+become public contact-force feedback. The profile does not alter source URDF,
+semantic YAML, or this pack format. Interpreter paths
+and launch settings are session-local. Other Isaac connection kinds,
+position/velocity commands, and constraint-force feedback remain deferred; see
+[the backend contract](backends.md#isaac-sim-development).
+
+Still deferred are the remaining Isaac Sim features listed above, capability
+execution, actuator and transmission catalogs, position/velocity command implementations,
 validator-level cross-checking of authored source names against referenced
 URDF files, complete backend-mapping resolution in MuJoCo, and simulation
-support for compliant, `ball`, and `custom` connections in any backend. The runtime now
-accepts backend-neutral bounded joint commands, and MuJoCo implements the
-`effort` mode used by the physical SMORES-EP and one-plane M-Blocks
+support for compliant and `custom` physical connections. MuJoCo also supports
+`ball` connections. The runtime accepts backend-neutral bounded joint commands.
+MuJoCo and Isaac implement `effort`; MuJoCo runs the authored physical SMORES-EP
+and one-plane M-Blocks
 demonstrations.
 
 ## Directory layout

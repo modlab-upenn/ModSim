@@ -25,6 +25,8 @@ from modsim_robotics.core.transforms import (
     Vec3,
     angle_between,
     quat_from_axis_angle,
+    quat_from_rpy,
+    quat_multiply,
     quat_rotate,
 )
 from modsim_robotics.robot_packs.schema import (
@@ -229,6 +231,33 @@ def test_roll_between_allowed_orientations_is_rejected() -> None:
 
     assert not result.satisfied
     assert result.criterion(ORIENTATION).measured == pytest.approx(math.pi / 4)
+
+
+@pytest.mark.parametrize("tilt", [-0.03, 0.03])
+@pytest.mark.parametrize(
+    "roll, expected_index, accepted",
+    [(0.02, 0, True), (math.pi / 2 + 0.02, 1, True), (0.6, 0, False)],
+)
+def test_coherently_tilted_connector_keeps_its_own_transverse_roll_reference(
+    tilt: float, roll: float, expected_index: int, accepted: bool
+) -> None:
+    world = quat_from_rpy((0.3, -0.2, 0.4))
+    tilted_roll = quat_multiply(
+        quat_from_axis_angle((0.0, 0.0, 1.0), tilt), quat_from_axis_angle(X_AXIS, roll)
+    )
+    rotation_b = quat_multiply(world, tilted_roll)
+    first = connector("a", rotation=world, docking_axis=quat_rotate(world, X_AXIS))
+    second = connector("b", rotation=rotation_b, docking_axis=quat_rotate(rotation_b, NEGATIVE_X))
+    result = evaluate_acceptance(first, second, connector_type(), connector_type())
+    # Projecting b's true transverse Y onto a's roll plane changes the angle
+    # slightly. Its own X is parallel to its docking axis, even when tilted;
+    # it must never become the roll reference just because a's axis differs.
+    projected_roll = math.atan2(math.sin(roll), math.cos(tilt) * math.cos(roll))
+    error = abs(math.remainder(projected_roll - QUARTER_TURNS[expected_index], 2 * math.pi))
+    assert result.satisfied is accepted
+    assert result.orientation_index == expected_index
+    assert result.criterion(AXIS_ALIGNMENT).measured == pytest.approx(abs(tilt))
+    assert result.criterion(ORIENTATION).measured == pytest.approx(error)
 
 
 def test_continuous_orientation_accepts_any_roll() -> None:

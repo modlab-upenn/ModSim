@@ -23,7 +23,11 @@ from typing import Generic, TypeVar
 import mujoco
 import numpy as np
 
-from modsim_robotics.core.ids import ConnectorInstanceId, ModuleInstanceId, split_connector_instance_id
+from modsim_robotics.core.ids import (
+    ConnectorInstanceId,
+    ModuleInstanceId,
+    split_connector_instance_id,
+)
 from modsim_robotics.core.snapshot import BodyState, FrozenMapping, JointState
 from modsim_robotics.core.transforms import Transform
 

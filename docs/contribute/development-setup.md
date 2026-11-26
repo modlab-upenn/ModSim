@@ -153,6 +153,20 @@ The GitHub Actions matrix provides separate core, MuJoCo, and Studio jobs. State
 which checks you ran in the pull request so reviewers can relate them to the
 change.
 
+For a report that retains lint, type checks, coverage across all packages, and
+advisory complexity findings, install the quality group and run the shared runner:
+
+```bash
+uv sync --locked --extra dev --extra mujoco --group quality --python 3.12
+uv run --no-sync python tools/quality/run.py --output-dir artifacts/quality-final
+```
+
+Use [Performance and code quality](performance-and-quality.md) for selected
+checks, profiling dependencies, reproducible before/after timing, memory and
+teardown investigations, and the local ASV history dashboard. Keep profiling
+and coverage instrumentation out of timing comparisons. Generated reports stay
+under the ignored `artifacts/` directory; unresolved check failures remain visible.
+
 ## Check the API documentation
 
 Follow [Local development](local-development.md) and
@@ -200,6 +214,20 @@ Use the actual filenames produced by the build. Each check installs the artifact
 in a temporary environment, prepares the starter, validates it, runs mock
 docking, and checks repeated setup. The temporary environment is removed when
 the check finishes. Preparing local files does not publish them.
+
+When manually testing successive builds in another environment, activate that
+environment and force replacement of the previous wheel if its version has
+not changed:
+
+```bash
+python -m pip install --force-reinstall --no-deps /absolute/path/to/dist/modsim_robotics-0.1.0-py3-none-any.whl
+python -m modsim_robotics_studio
+```
+
+`--no-deps` preserves the dependencies already installed in the test environment;
+omit it for a first installation or when dependency requirements change. Close
+the previous Studio window before relaunching. Using the same Python for install
+and launch avoids opening a Studio command from another environment on `PATH`.
 
 ## Open a pull request
 

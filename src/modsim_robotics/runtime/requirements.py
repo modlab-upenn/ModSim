@@ -23,17 +23,35 @@ from modsim_robotics.runtime.demos import RuntimeDemo
 
 @dataclass(frozen=True, slots=True)
 class BackendRequirements:
-    """Capabilities a scenario needs from whichever backend runs it."""
+    """Describe the capabilities required before a scenario can load.
+
+    Args:
+        gravity: Require a backend that can simulate nonzero gravity.
+        ground_plane: Require a backend-provided ground plane.
+        contact_dynamics: Require collisions and physical contact response.
+        runtime_constraints: Require connections that can be created at runtime.
+        constraint_removal: Require connections that can be released at runtime.
+        constraint_types: Required physical connection types; empty adds no restriction.
+        joint_control_modes: Required joint command modes; empty adds no restriction.
+        surface_slide: Require driven surface sliding through connection retargeting.
+    """
 
     gravity: bool = False
+    """Require a backend that simulates nonzero gravity."""
     ground_plane: bool = False
+    """Require a backend-provided ground plane."""
     contact_dynamics: bool = False
+    """Require collisions and physical contact response."""
     runtime_constraints: bool = False
+    """Require connections that can be created at runtime."""
     constraint_removal: bool = False
+    """Require connections that can be released at runtime."""
     constraint_types: frozenset[PhysicalConstraintType] = field(
         default_factory=frozenset[PhysicalConstraintType]
     )
+    """Physical connection types the backend must support; empty adds no restriction."""
     joint_control_modes: frozenset[ControlMode] = field(default_factory=frozenset[ControlMode])
+    """Joint command modes the backend must support; empty adds no restriction."""
     surface_slide: bool = False
     """Point connectors are driven over a surface while attached.
 
@@ -43,7 +61,15 @@ class BackendRequirements:
     """
 
     def problems(self, capabilities: BackendCapabilities) -> tuple[str, ...]:
-        """Return each requirement ``capabilities`` does not meet."""
+        """Describe missing capabilities without loading a backend or scene.
+
+        Args:
+            capabilities: Scene-independent declaration to compare with these requirements.
+
+        Returns:
+            An immutable tuple of user-facing missing-feature names in stable order;
+            empty when every requirement is met.
+        """
         missing: list[str] = []
         if self.gravity and not capabilities.supports_gravity:
             missing.append("gravity")
@@ -140,8 +166,18 @@ meaning outside the engine it tunes, so another backend simply receives none.
 def demo_backend_problems(demo: RuntimeDemo | None, backend: str | None) -> tuple[str, ...]:
     """Return what ``backend`` lacks to run ``demo``; empty when it can.
 
-    Raises :class:`BackendError` when the backend is unknown or not installed,
-    since its capabilities cannot be known.
+    Args:
+        demo: Selected demonstration, or None to skip capability validation.
+        backend: Registered backend name, or None to use environment/default resolution.
+
+    Returns:
+        Missing-feature descriptions in stable order. An unlisted or absent
+        demonstration has no requirements and returns an empty tuple.
+
+    Raises:
+        BackendError: The selected backend is unknown, or its capabilities
+            require an adapter whose dependencies are unavailable. Entries with
+            declared capabilities can be checked without importing an engine.
     """
     if demo is None or demo not in DEMO_REQUIREMENTS:
         return ()
@@ -149,14 +185,32 @@ def demo_backend_problems(demo: RuntimeDemo | None, backend: str | None) -> tupl
 
 
 def describe_backend_problems(demo: RuntimeDemo, backend: str, problems: tuple[str, ...]) -> str:
-    """Return one user-facing sentence for :func:`demo_backend_problems`."""
+    """Format missing backend capabilities for a launch diagnostic.
+
+    Args:
+        demo: Demonstration whose requirements were checked.
+        backend: Selected backend name to include in the diagnostic.
+        problems: Missing-feature descriptions returned by demo_backend_problems.
+
+    Returns:
+        A diagnostic sentence without trailing punctuation.
+    """
     return (
         f"{demo.value} needs a backend with {', '.join(problems)}; backend '{backend}' lacks them"
     )
 
 
 def engine_tuning(demo: RuntimeDemo | None, backend: str) -> dict[str, Any]:
-    """Return the engine-specific constructor options validated for ``demo``."""
+    """Copy the engine-specific constructor options validated for a demonstration.
+
+    Args:
+        demo: Selected demonstration, or None when no demonstration is configured.
+        backend: Engine name used to select its solver-specific options.
+
+    Returns:
+        A fresh mutable options dictionary; empty when no tuning is registered.
+        Numeric values retain the units required by the selected adapter.
+    """
     if demo is None:
         return {}
     return dict(ENGINE_TUNING.get(demo, {}).get(backend, {}))

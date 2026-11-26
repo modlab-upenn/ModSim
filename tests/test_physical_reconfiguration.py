@@ -1,8 +1,10 @@
+# pyright: reportPrivateUsage=false
 """Fast contract tests for wheel-driven reconfiguration orchestration."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,10 +15,22 @@ import pytest
 from modsim_robotics.backends.base import BackendCapabilities, BackendHandleRegistry
 from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.core.entities import JointCommand
-from modsim_robotics.core.ids import ConnectorInstanceId, JointInstanceId, ModuleInstanceId
+from modsim_robotics.core.events import DockCommitted, DockFailed, UndockCommitted, UndockFailed
+from modsim_robotics.core.ids import (
+    ConnectorInstanceId,
+    ConstraintHandle,
+    JointInstanceId,
+    ModuleInstanceId,
+)
 from modsim_robotics.core.scene import ModulePlacement, SceneSpec
 from modsim_robotics.core.snapshot import BackendStateSnapshot, JointState
-from modsim_robotics.core.transforms import Transform
+from modsim_robotics.core.transforms import (
+    Transform,
+    quat_from_axis_angle,
+    quat_from_rpy,
+    quat_multiply,
+    quat_rotate,
+)
 from modsim_robotics.robot_packs import ControlMode, LoadedRobotPack, RobotPack
 from modsim_robotics.runtime.differential_drive import (
     DifferentialDriveGeometry,
@@ -27,6 +41,7 @@ from modsim_robotics.runtime.physical_reconfiguration import (
     DifferentialDriveReconfigurationConfig,
     DifferentialDriveReconfigurationScenario,
     PhysicalActionRoute,
+    PhysicalDockController,
     TargetRelativeWaypoint,
 )
 from modsim_robotics.runtime.physics_docking import (
@@ -37,6 +52,7 @@ from modsim_robotics.runtime.physics_docking import (
 from modsim_robotics.runtime.reconfiguration import (
     ConnectorPairRef,
     ReconfigurationAction,
+    ReconfigurationPhase,
     ReconfigurationPlan,
     ReconfigurationScenarioError,
 )
@@ -210,6 +226,282 @@ def _scene() -> SceneSpec:
         )
         for index in (1, 2)
     )
+
+
+@pytest.mark.parametrize("desired", [None, 0.0, math.pi / 2])
+def test_pan_roll_control_uses_each_coherently_tilted_connectors_own_axis(
+    smores_loaded_pack: LoadedRobotPack, desired: float | None
+) -> None:
+    adapter = _JointFeedbackMock(supports_effort=True)
+    session = RuntimeSession.create(smores_loaded_pack.pack, _scene(), adapter)
+    try:
+        pair = _pair("module_1", "pan", "module_2", "bottom")
+        controller = PhysicalDockController.for_action(session, pair, _config())
+        controller.desired_orientation_rad = desired
+        tilt, roll, current = 0.03, math.pi / 2 + 0.02, 0.17
+        world = quat_from_rpy((0.3, -0.2, 0.4))
+        other_rotation = quat_multiply(
+            world,
+            quat_multiply(
+                quat_from_axis_angle((0.0, 0.0, 1.0), tilt),
+                quat_from_axis_angle((1.0, 0.0, 0.0), roll),
+            ),
+        )
+        controlled = session.world.connector(pair.fixed_connector)
+        other = session.world.connector(pair.moving_connector)
+        controlled.world_pose = Transform(rotation=world)
+        controlled.world_docking_axis = quat_rotate(world, (1.0, 0.0, 0.0))
+        other.world_pose = Transform(rotation=other_rotation)
+        other.world_docking_axis = quat_rotate(other_rotation, (-1.0, 0.0, 0.0))
+        measured_roll = math.atan2(math.sin(roll), math.cos(tilt) * math.cos(roll))
+        wanted = math.pi / 2 if desired is None else desired
+        expected = current + math.remainder(measured_roll - wanted, 2 * math.pi)
+        assert controller._connector_roll_target(  # pyright: ignore[reportPrivateUsage]
+            current,
+            controlled_connector=pair.fixed_connector,
+            other_connector=pair.moving_connector,
+        ) == pytest.approx(expected)
+    finally:
+        session.shutdown()
+
+
+@pytest.fixture
+def roll_capture(
+    smores_loaded_pack: LoadedRobotPack,
+) -> Iterator[tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock]]:
+    """Use real docking transactions with separately controlled joint feedback."""
+    adapter = _JointFeedbackMock(supports_effort=True)
+    session = RuntimeSession.create(smores_loaded_pack.pack, _scene(), adapter)
+    original = _two_module_plan()
+    first = original.actions[0]
+    assert first.dock is not None
+    plan = replace(
+        original,
+        initial_connections=(),
+        actions=(
+            first,
+            ReconfigurationAction(
+                label="release the captured pan",
+                undock=first.dock,
+                dock=_pair("module_1", "bottom", "module_2", "pan"),
+            ),
+        ),
+    )
+    scenario = DifferentialDriveReconfigurationScenario(
+        session=session,
+        plan=plan,
+        config=_config(route_count=2),
+        _phase=ReconfigurationPhase.APPROACHING,
+        _phase_started_at_s=0.0,
+        _detail="Ready to capture",
+        _next_control_at_s=0.0,
+        _action_index=0,
+    )
+    target = scenario._target_root_pose()
+    adapter.set_module_pose(
+        ModuleInstanceId("module_2"),
+        Transform.from_rpy(target.position_m, (0.0, 0.0, target.yaw_rad)),
+    )
+    session.world.ingest(adapter.snapshot())
+    # The feedback Mock does not integrate articulation coordinates. A nonzero
+    # measured pan isolates preservation of the captured joint target from the
+    # already aligned connector geometry used by the real docking transaction.
+    captured_module = session.world.modules[ModuleInstanceId("module_1")]
+    captured_module.joint_states = {
+        **captured_module.joint_states,
+        "joint_pan": JointState(position=math.pi / 2),
+    }
+    try:
+        yield scenario, adapter
+    finally:
+        session.shutdown()
+
+
+def _pan_hold_effort(
+    scenario: DifferentialDriveReconfigurationScenario, module: str = "module_1"
+) -> float:
+    joint = JointInstanceId(f"{module}/joint_pan")
+    return next(
+        command.value
+        for command in scenario._hold_commands(ModuleInstanceId(module))
+        if command.joint == joint
+    )
+
+
+def test_committed_pan_keeps_its_measured_target_until_that_connection_is_released(
+    roll_capture: tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenario, _adapter = roll_capture
+    events = scenario._advance_approach()
+    assert any(isinstance(event, DockCommitted) for event in events)
+    assert scenario._captured_roll_targets == {ConnectorInstanceId("module_1/pan"): math.pi / 2}
+
+    def reject_roll_refinement(
+        _self: DifferentialDriveReconfigurationScenario,
+        _current_position_rad: float,
+        *,
+        controlled_connector: ConnectorInstanceId,
+        other_connector: ConnectorInstanceId,
+    ) -> float:
+        del controlled_connector, other_connector
+        raise AssertionError("A confirmed measured weld must hold its captured joint position")
+
+    monkeypatch.setattr(type(scenario), "_connector_roll_target", reject_roll_refinement)
+    assert _pan_hold_effort(scenario) == pytest.approx(0.0)
+
+    scenario._start_action(1)
+    assert _pan_hold_effort(scenario) == pytest.approx(0.0)
+    module = scenario.session.world.modules[ModuleInstanceId("module_1")]
+    module.joint_states = {
+        **module.joint_states,
+        "joint_pan": JointState(position=math.pi / 2 + 0.03),
+    }
+    assert _pan_hold_effort(scenario) == pytest.approx(-0.03)
+    assert _pan_hold_effort(scenario, "module_2") == pytest.approx(0.0)
+
+    events = scenario._release_current_connection()
+    assert any(isinstance(event, UndockCommitted) for event in events)
+    assert not scenario._captured_roll_targets
+    assert _pan_hold_effort(scenario) == pytest.approx(
+        -scenario.config.hold_controller.max_effort_nm
+    )
+
+
+def test_refused_dock_does_not_capture_a_pan_hold_target(
+    roll_capture: tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock],
+) -> None:
+    scenario, adapter = roll_capture
+    adapter.fail_next_connection()
+    events = scenario._advance_approach()
+    assert any(isinstance(event, DockFailed) for event in events)
+    assert not scenario._captured_roll_targets
+    assert not scenario.session.world.connections
+
+
+def test_refused_release_keeps_the_existing_captured_pan_target(
+    roll_capture: tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenario, adapter = roll_capture
+    scenario._advance_approach()
+    scenario._start_action(1)
+
+    def refuse_release(_self: _JointFeedbackMock, _handle: ConstraintHandle) -> bool:
+        return False
+
+    monkeypatch.setattr(type(adapter), "remove_physical_connection", refuse_release)
+    events = scenario._release_current_connection()
+    assert any(isinstance(event, UndockFailed) for event in events)
+    assert scenario.session.world.connections
+    assert scenario._captured_roll_targets == {ConnectorInstanceId("module_1/pan"): math.pi / 2}
+    assert _pan_hold_effort(scenario) == pytest.approx(0.0)
+
+
+def test_online_swept_guard_keeps_a_clear_planned_axle_arc_moving() -> None:
+    from modsim_robotics.planning.models import Pose2, TimedPose
+    from modsim_robotics.planning.routing import (
+        Footprint,
+        Obstacle,
+        interpolate,
+        interpolate_about_axle,
+        swept_clear,
+    )
+    from modsim_robotics.runtime.online_planning import OnlineAssemblyScenario, _Execution
+
+    start = Pose2(x=0.0, y=0.0, yaw=0.0)
+    pivot = 0.1186
+    target = Pose2(x=pivot, y=-pivot, yaw=math.pi / 2)
+    relatives = tuple(Pose2(x=x, y=0.0) for x in (0.0, 0.0856, 0.1712))
+    footprint = Footprint()
+    obstacles = (Obstacle("parked", Pose2(x=0.245, y=0.13)),)
+
+    def clear(candidate: Pose2) -> bool:
+        return swept_clear(
+            start,
+            candidate,
+            members=relatives,
+            footprint=footprint,
+            obstacles=obstacles,
+            pivot_offset_m=pivot,
+        )
+
+    # The complete planned turn is clear. Interpolating its root linearly
+    # invents a different drive-center motion and falsely intersects parked.
+    assert clear(target)
+    fraction = 0.025 / start.distance(target)
+    assert not clear(interpolate(start, target, fraction))
+    assert clear(interpolate_about_axle(start, target, fraction, pivot))
+
+    stopped_values: list[bool] = []
+    batches: list[tuple[JointCommand, ...]] = []
+    command = JointCommand(JointInstanceId("module_1/joint_left_wheel"), ControlMode.EFFORT, 0.02)
+
+    def commands_to(
+        _members: tuple[ModuleInstanceId, ...], *, stopped: bool, **_kwargs: object
+    ) -> tuple[JointCommand, ...]:
+        stopped_values.append(stopped)
+        return (command,) if not stopped else ()
+
+    def submit(commands: Iterable[JointCommand]) -> None:
+        batches.append(tuple(commands))
+
+    def measured_obstacles(_execution: object, **_kwargs: object) -> tuple[Obstacle, ...]:
+        return obstacles
+
+    def has_clearance_relocator(_execution: object) -> bool:
+        return False
+
+    def guard_clear(
+        active: _Execution,
+        pose: Pose2,
+        end: Pose2,
+        guard_footprint: Footprint,
+        guard_obstacles: tuple[Obstacle, ...],
+    ) -> bool:
+        return OnlineAssemblyScenario._guard_clear(
+            scenario, active, pose, end, guard_footprint, guard_obstacles
+        )
+
+    controller = SimpleNamespace(
+        axle_offset_m=pivot, control_commands=lambda: (), commands_to=commands_to
+    )
+    execution = SimpleNamespace(
+        controller=controller,
+        phase="navigating",
+        index=0,
+        attempts=0,
+        action=SimpleNamespace(moving="module_1"),
+        relatives=relatives,
+        members=tuple(ModuleInstanceId(f"module_{index}") for index in (1, 2, 3)),
+        path=(TimedPose(pose=target, time_s=10.0, direction=1),),
+        clearing=False,
+        guard_held_since_s=None,
+    )
+    scenario = cast(
+        "OnlineAssemblyScenario",
+        SimpleNamespace(
+            executions=[execution],
+            footprint=footprint,
+            _failed=None,
+            _complete=False,
+            session=SimpleNamespace(
+                world=SimpleNamespace(
+                    time_s=0.0,
+                    modules={ModuleInstanceId("module_1"): SimpleNamespace(pose=Transform())},
+                ),
+                set_joint_commands=submit,
+            ),
+            _obstacles=measured_obstacles,
+            _has_clearance_relocator=has_clearance_relocator,
+            _guard_clear=guard_clear,
+        ),
+    )
+    OnlineAssemblyScenario._submit_commands(scenario)  # pyright: ignore[reportPrivateUsage]
+    assert stopped_values == [False]
+    assert batches == [(command,)]
+    assert stopped_values == [False]
+    assert batches == [(command,)]
 
 
 def _without_left_wheel_effort(pack: RobotPack) -> RobotPack:

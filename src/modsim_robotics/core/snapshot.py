@@ -117,12 +117,20 @@ class ConstraintWrench:
 
     @property
     def force_magnitude_n(self) -> float:
-        """Return the magnitude of the transmitted force in newtons."""
+        """Return the magnitude of the transmitted force in newtons.
+
+        Returns:
+            Nonnegative Euclidean norm of the world force vector, in N.
+        """
         return vec_norm(self.force_n)
 
     @property
     def torque_magnitude_nm(self) -> float | None:
-        """Return the magnitude of the transmitted moment, or ``None`` if unmeasured."""
+        """Return the magnitude of the transmitted moment.
+
+        Returns:
+            Nonnegative world moment norm in N m, or None when unmeasured.
+        """
         return None if self.torque_nm is None else vec_norm(self.torque_nm)
 
     def resolved_in(self, frame: Transform) -> ConstraintWrench:
@@ -132,6 +140,13 @@ class ConstraintWrench:
         reference point. Passing connector A's world frame gives the components
         a connector datasheet uses (normal and shear force, twist and bending
         moment about the connector's own axes).
+
+        Args:
+            frame: World pose whose orientation defines the new vector axes.
+                Its translation does not change the moment reference point.
+
+        Returns:
+            A new wrench expressed in the requested axes, about connector A.
         """
         inverse = quat_conjugate(frame.rotation)
         return ConstraintWrench(
@@ -197,7 +212,11 @@ class BackendStateSnapshot:
 
     @property
     def constraint_forces_n(self) -> Mapping[ConstraintHandle, float]:
-        """Return the force magnitude of every reported connection, in newtons."""
+        """Return the force magnitude of every reported connection, in newtons.
+
+        Returns:
+            Read-only handle-to-magnitude view over this sample's wrenches.
+        """
         return ForceMagnitudeView(self.constraint_wrenches)
 
     def body(self, module_id: ModuleInstanceId, link: str) -> BodyState | None:

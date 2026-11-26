@@ -26,11 +26,13 @@ canonical state and the backend interface:
 | [SceneSpec and ModulePlacement](api/modsim_robotics/core/scene/index.md) | Choose the module instances and their initial poses. |
 | [WorldState](api/modsim_robotics/core/state/index.md) | Track live module, connector, connection, assembly, and event state. |
 | [BackendAdapter](api/modsim_robotics/backends/base/index.md) | See the simulator-independent contract for observations and physical constraints. |
+| [Backend registry](api/modsim_robotics/backends/registry/index.md) and [demonstration requirements](api/modsim_robotics/runtime/requirements/index.md) | Select lazy adapters, query capabilities, and validate demonstrations before loading a scene. |
 | [RobotPack schema types](api/modsim_robotics/robot_packs/schema/index.md) | Read the typed descriptions consumed by scenes and sessions. |
 | [Unit conversions](api/modsim_robotics/units/conversion/index.md) | Parse explicit quantities, map compatible units, and format canonical values. |
 | [Physical field metadata](api/modsim_robotics/units/fields/index.md) | Resolve declared physical fields and joint-type-specific quantities. |
 | [Display profiles](api/modsim_robotics/units/preferences/index.md) | Choose supported units for all fifteen quantity kinds and derived speed/acceleration. |
 | [Local profile storage](api/modsim_robotics/unit_settings/index.md) | Read without side effects and save preferences atomically in the selected data home. |
+| [Isaac Sim adapter](api/modsim_robotics_backend_isaacsim/adapter/index.md), [application lifecycle](api/modsim_robotics_backend_isaacsim/application/index.md), [process launcher](api/modsim_robotics_backend_isaacsim/process/index.md), and [live runtime host](api/modsim_robotics_backend_isaacsim/runtime_inspector_process/index.md) | Load/step URDF articulations, submit bounded effort batches, read native actuator channels, create confirmed fixed joints, and run Studio's selected demo in the dedicated interpreter. The live host streams immutable frames and playback acknowledgements. |
 | [Unit definitions](api/modsim_robotics/units/definitions/index.md) and [conversions](api/modsim_robotics/units/conversion/index.md) | Convert explicit user units to canonical SI, parse quantities, and format readouts. |
 | [UnitPreferences](api/modsim_robotics/units/preferences/index.md) and [local settings](api/modsim_robotics/unit_settings/index.md) | Define display choices and explicitly load or save local preferences. |
 
@@ -39,9 +41,13 @@ events, identifiers, transforms, and docking metrics. `PoseSpec.from_rpy()` and
 `Transform.from_rpy()` accept explicit length and angle units; transforms keep
 runtime orientation as a quaternion. The
 [units and orientation chapter](../explanation/units-and-orientation.md) explains
-those boundaries with verified examples. Studio widgets, concrete
-simulator adapters, planners, and the remaining API will be added as we review
-each subsystem.
+those boundaries with verified examples. The reference also publishes lazy backend selection and demonstration capability
+requirements. The Isaac Sim reference includes the URDF physics adapter,
+effort-only command/readback interface, fixed-joint bridge, application lifecycle, isolated launcher, and live runtime
+host. The host owns its application and supplies an explicit adapter to
+`RuntimeInspectorRunner`; the runner owns the session and its cleanup. Studio widgets, the
+remaining concrete adapters, planners, and the rest of the API will be added as
+we review each subsystem.
 
 To configure and start a simulation through the desktop application, follow
 [Run your RobotPack](../how-to/run-robot-pack.md). Studio's Runtime workspace

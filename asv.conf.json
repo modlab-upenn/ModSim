@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "project": "ModSim Robotics",
+  "project_url": "https://modlab-upenn.github.io/ModSim/",
+  "repo": ".",
+  "branches": ["HEAD"],
+  "environment_type": "virtualenv",
+  "pythons": ["3.12"],
+  "benchmark_dir": "benchmarks",
+  "env_dir": "artifacts/asv/env",
+  "results_dir": "artifacts/asv/results",
+  "html_dir": "artifacts/asv/html",
+  "show_commit_url": "https://github.com/modlab-upenn/ModSim/commit/"
+}

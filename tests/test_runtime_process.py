@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from modsim_robotics.runtime.inspection_protocol import (
     RuntimeSetPaused,
     encode_runtime_message,
 )
+from modsim_robotics_studio import runtime_process
 from modsim_robotics_studio.runtime_process import (
     RuntimeInspectorProcessController,
     RuntimeInspectorThreadController,
@@ -161,9 +163,14 @@ def test_process_controller_rejects_parent_bound_pause_command_from_child(
     assert "invalid parent-bound message 'set_paused'" in failures[0]
 
 
+@pytest.mark.parametrize(
+    "backend, viewer_enabled", [("mujoco", True), ("isaacsim", True), ("isaacsim", False)]
+)
 def test_process_controller_launches_without_shell_and_stops_cooperatively(
     application: QApplication,
     example_pack_dir: Path,
+    backend: str,
+    viewer_enabled: bool,
 ) -> None:
     child_code = "\n".join(
         (
@@ -193,7 +200,8 @@ def test_process_controller_launches_without_shell_and_stops_cooperatively(
     controller = RuntimeInspectorProcessController(
         RuntimeInspectorConfig(
             pack_path=example_pack_dir,
-            viewer_enabled=True,
+            backend=backend,
+            viewer_enabled=viewer_enabled,
         ),
         command=(sys.executable, "-c", child_code),
     )
@@ -239,9 +247,81 @@ def test_process_controller_launches_without_shell_and_stops_cooperatively(
     assert failures == []
     assert playback == [True, False]
     assert not controller.is_running()
-    assert "Native MuJoCo viewer connected…" in statuses
+    label = "Isaac Sim runtime" if backend == "isaacsim" else "MuJoCo viewer"
+    assert f"Native {label} connected…" in statuses
     assert "fake viewer waiting" in statuses
     assert statuses[-1] == "Run stopped"
+
+
+@pytest.mark.parametrize(
+    "launch_fails, cleanup_fails", [(False, False), (True, False), (False, True)]
+)
+def test_isaac_process_retains_isolated_sources_until_exit_and_cleans_failed_launches(
+    application: QApplication,
+    example_pack_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launch_fails: bool,
+    cleanup_fails: bool,
+) -> None:
+    original_launch = runtime_process.isaacsim_runtime_launch
+    directories: list[Path] = []
+    child_code = "\n".join(
+        (
+            "import os, sys",
+            "from pathlib import Path",
+            "from modsim_robotics.runtime.inspection_protocol import (",
+            "RuntimeHello, RuntimeFinished, RuntimeFinishedReason, encode_runtime_message)",
+            "imports = Path(os.environ['PYTHONPATH'])",
+            "assert {p.name for p in imports.iterdir()} == "
+            "{'modsim_robotics', 'modsim_robotics_backend_isaacsim'}",
+            "assert 'modsim_robotics_studio' not in sys.modules",
+            "messages = (RuntimeHello(), RuntimeFinished(reason=RuntimeFinishedReason.COMPLETED))",
+            "for message in messages:",
+            "    sys.stdout.buffer.write(encode_runtime_message(message))",
+            "    sys.stdout.buffer.flush()",
+        )
+    )
+
+    @contextmanager
+    def test_launch(
+        python_executable: str | Path | None = None,
+    ) -> Iterator[tuple[tuple[str, ...], dict[str, str], Path]]:
+        assert python_executable == sys.executable
+        with original_launch(python_executable) as (_command, environment, directory):
+            directories.append(directory)
+            command = (
+                (str(directory / "missing-python"),)
+                if launch_fails
+                else (sys.executable, "-c", child_code)
+            )
+            yield command, environment, directory
+        if cleanup_fails:
+            raise OSError("injected staging cleanup failure")
+
+    monkeypatch.setattr(runtime_process, "isaacsim_runtime_launch", test_launch)
+    controller = RuntimeInspectorProcessController(
+        RuntimeInspectorConfig(
+            pack_path=example_pack_dir, backend="isaacsim", viewer_enabled=False
+        ),
+        isaacsim_python=sys.executable,
+    )
+    failures: list[str] = []
+    finished: list[bool] = []
+    loop = QEventLoop()
+    controller.failed.connect(failures.append)
+    controller.finished.connect(lambda: (finished.append(True), loop.quit()))
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    timer.start(5_000)
+    controller.start()
+    assert directories and directories[0].is_dir()
+    loop.exec()
+    timer.stop()
+    assert controller.stop_and_wait(3_000)
+    assert finished == [True]
+    assert bool(failures) is (launch_fails or cleanup_fails)
+    assert not directories[0].exists()
 
 
 def test_runtime_viewer_python_uses_current_interpreter_off_macos(tmp_path: Path) -> None:
