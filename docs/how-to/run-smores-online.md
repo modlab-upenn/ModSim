@@ -47,12 +47,13 @@ connection changes. The native window displays the same runtime's mechanical
 scene. Use **Pause**/**Resume** and **Stop** in the Inspector.
 
 The two online presets use different dependency schedules. Fresh assembly
-works outward through depth and root-face groups. Driver-to-Snake keeps bonds
-that already match the goal, completes each moving subassembly from its leaves,
-then attaches that subassembly toward the root. A waiting action can therefore
-be intentional even when another module is already near its final position.
-These schedules come from the goal and existing connections, rather than a
-fixed list of robot IDs or paths.
+works outward through depth and root-face groups. Driver-to-Snake releases its
+movable trains, reassigns non-root modules for minimum travel, and attaches
+individual modules parent-first. Default component-preserving plans instead
+build each moving subassembly from its leaves before attaching it toward the
+root. A waiting action can therefore be intentional even when another module
+is near its final position. These schedules come from goal and connection
+graphs and measured positions, rather than a fixed list of routes.
 
 If a free participant blocks an approach, the planner can give it a generated
 parking route. Its requesting assembly brakes until that relocation finishes;
@@ -94,7 +95,7 @@ the real Studio host/protocol:
 | Preset | Simulated completion time | Replans | Goal actions |
 | --- | --- | --- | --- |
 | Online assembly | 120.926 s | 0 | Six new attachments |
-| Online Driver-to-Snake | 135.462 s | 2 | Four releases and four new attachments; two correct bonds preserved |
+| Online Driver-to-Snake | 96.730 s | 0 | Six releases and six new attachments |
 
 Each run finished with the exact six goal connections in one seven-module
 assembly, no docking/undocking failures, and unchanged source files. The model
@@ -102,11 +103,12 @@ also passed genuine two-module docking and instrumented wheel-motion tests.
 These observed results do not guarantee arbitrary layouts or hardware motion;
 train tracking and crowded clearance still have finite recovery and time bounds.
 
-The older authored **Smores physical driver to snake** MuJoCo preset currently
-times out during its second replacement's final approach. Use the online presets
-on this page for generated-route workflows; the measured seven-module results
-above apply to Isaac. They do not establish full seven-module completion for
-that separate authored MuJoCo controller.
+Use the online presets on this page for generated-route workflows. The
+separate **Smores physical driver to snake** MuJoCo preset follows authored
+routes and four replacements, with bounded staging recovery for a stalled
+final approach. Its physical regression checks that separate controller;
+see [the Runtime Inspector contract](../explanation/planning-and-scenarios.md#authored-connector-approach-recovery)
+for its lifecycle and validation scope.
 
 ## Understand the contact approximation
 

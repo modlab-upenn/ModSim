@@ -444,9 +444,9 @@ Follow this contribution sequence:
 1. Read the relevant [architecture contracts](index.md#current-architecture-contracts)
    and reproduce a concrete correctness, performance, or maintenance problem.
 2. Save the baseline, selected workload dimensions, environment, and original
-   failure output. Retain unresolved failures, including the legacy authored
-   MuJoCo physical Driver-to-Snake route, rather than masking them with a skip,
-   weakened assertion, changed physics, or a new performance threshold.
+   failure output. Retain unresolved failures in the report; resolve them with
+   focused implementation changes and matching regression checks. Preserve
+   assertions, physics settings, and performance thresholds during comparison.
 3. Capture uninstrumented timing, then inspect CPU/allocation profiles or
    retention evidence that can explain the cost. Check whether work is required
    output or an avoidable repeated scan, sort, copy, or resource lifetime.
@@ -463,16 +463,18 @@ Follow this contribution sequence:
    extraction or decomposition as separately reviewable work with its own tests;
    reducing a complexity number alone is not sufficient evidence of improvement.
 
-The known route failure is
+The authored physical Driver-to-Snake regression provides a concrete recovery
+check:
 `tests/test_mujoco_physical_reconfiguration.py::test_smores_driver_to_snake_completes_through_wheel_and_contact_physics`.
-The recorded older authored-preset run reached its then-current 210 s budget during the second
-replacement, moving module 7 onto module 6; the documented run remains about
-16.7 mm away with a 0.339 rad axis error after correcting roll measurement and
-tire-friction direction. See the
-[current backend limitation](isaacsim-backend.md#smores-online-contact-profile).
-This physics/controller issue remains outside the performance cleanup. Retain
-its failing node and nonzero test status in the quality report when other
-checks pass.
+A nearly closed connector approach could stall with persistent lateral error.
+The controller now retries through its existing final staging waypoint, within
+four recoveries per action and the original action deadline. The regression
+retains its 270 s budget, exact dock/undock event order, six final connector
+bonds, bounded efforts, prohibition on runtime root control, and stable final
+hold. Historical failure logs remain evidence of the original issue; current
+quality reports should reflect the rerun's actual result. See the
+[authored controller contract](../explanation/planning-and-scenarios.md#authored-connector-approach-recovery)
+for the approach behavior.
 
 All reports, captures, charts, and ASV output belong under the ignored
 `artifacts/` directory. Local audit runs use `artifacts/quality-final/` and

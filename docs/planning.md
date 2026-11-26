@@ -337,20 +337,24 @@ seven-module assembly, zero docking/undocking failures, and unchanged source
 pack files.
 
 The current-model Isaac online Driver-to-Snake integration completed through
-the real Studio host/protocol at 135.462 simulated seconds with two replans:
-one conservative-footprint escape and one alignment backoff. All four new goal
-actions completed, two correct bonds were preserved, and the final state had
-the exact six snake connections in one seven-module assembly. The run recorded
-ten successful docks including its six initial bonds, four successful releases,
-zero docking/undocking failures, and unchanged source pack files. This validates
-the supplied benchmark under the tested model; it does not guarantee completion
-for arbitrary scenes, solver versions, or hardware.
+the real Studio host/protocol at 96.730 simulated seconds with no replans. Its
+single-module policy released all six initial bonds, reassigned non-root modules
+for minimum travel, and completed six new goal attachments. The final state had
+the exact six assigned snake connections in one seven-module assembly. The run
+recorded twelve successful docks including its six initial bonds, six successful
+releases, zero docking/undocking failures, and unchanged source pack files. This
+validates the supplied benchmark under the tested model; it does not guarantee
+completion for arbitrary scenes, solver versions, or hardware.
 
-The separate older authored MuJoCo `smores_physical_driver_to_snake` preset has
-a known controller limitation: with corrected roll measurement and tire
-friction a recorded run exhausted its former 210 s budget while approaching module 6 with module 7
-in the second replacement. Its full seven-module route is not validated by the Isaac online
-results above.
+The separate authored MuJoCo `smores_physical_driver_to_snake` preset uses
+fixed routes and four connector replacements. Its measured-frame approach now
+has bounded staging recovery: when axial run-in is exhausted and lateral error
+stalls, wheel control returns to the action's final authored staging waypoint
+before approaching again. It permits at most four retries per action within
+the existing 180 s action deadline. The original physical regression checks
+completion within the 270 s display budget, exact connector topology and event
+order, bounded wheel control, and a stable final hold. These authored-route
+checks are separate from the generated-route Isaac results above.
 
 Train tracking and crowded clearance still operate within finite recovery and
 time bounds. Search failure reports its bounds and is not a mathematical proof

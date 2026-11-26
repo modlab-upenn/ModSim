@@ -368,6 +368,106 @@ def test_committed_pan_keeps_its_measured_target_until_that_connection_is_releas
     )
 
 
+def _place_stalled_approach(
+    scenario: DifferentialDriveReconfigurationScenario,
+    adapter: _JointFeedbackMock,
+    *,
+    lateral_m: float = 0.016,
+) -> None:
+    target = scenario._target_root_pose()
+    module = scenario._moving_reference_module()
+    adapter.set_module_pose(
+        module,
+        Transform.from_rpy(
+            (
+                target.position_m[0]
+                + 0.004 * math.cos(target.yaw_rad)
+                - lateral_m * math.sin(target.yaw_rad),
+                target.position_m[1]
+                + 0.004 * math.sin(target.yaw_rad)
+                + lateral_m * math.cos(target.yaw_rad),
+                target.position_m[2],
+            ),
+            (0.0, 0.0, target.yaw_rad),
+        ),
+    )
+    scenario.session.world.ingest(adapter.snapshot())
+
+
+def test_stalled_approach_reacquires_staging_without_extending_its_action_deadline(
+    roll_capture: tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock],
+) -> None:
+    scenario, adapter = roll_capture
+    _place_stalled_approach(scenario, adapter)
+    scenario._action_motion_started_at_s = 0.0
+    scenario._enter_phase(ReconfigurationPhase.APPROACHING, "Measured final approach")
+    scenario.session.step(4.002, process_connectors=False)
+    writes = adapter.pose_write_count
+    assert scenario._advance_approach() == ()
+    assert scenario.status.phase is ReconfigurationPhase.HOLDING_SEPARATED
+    assert scenario._waypoint_index == len(scenario._current_route().waypoints) - 1
+    assert scenario._approach_recoveries == 1
+    assert scenario._action_motion_started_at_s == 0.0
+    assert adapter.pose_write_count == writes
+    assert not scenario.session.world.connections
+
+    # Reusing staging must actually restore run-in, not immediately consume a
+    # nearby waypoint and bounce back to the same trapped approach.
+    scenario._advance_waypoint()
+    assert scenario.status.phase is ReconfigurationPhase.HOLDING_SEPARATED
+    staged = scenario._resolve_waypoint(scenario._target_root_pose(), scenario._current_waypoint())
+    adapter.set_module_pose(
+        scenario._moving_reference_module(),
+        Transform.from_rpy(staged.position_m, (0.0, 0.0, staged.yaw_rad)),
+    )
+    scenario.session.world.ingest(adapter.snapshot())
+    scenario._advance_waypoint()
+    assert scenario.status.phase is ReconfigurationPhase.APPROACHING
+    assert scenario._approach_last_progress_s == scenario.session.world.time_s
+    assert scenario._action_motion_started_at_s == 0.0
+
+
+def test_approach_progress_restarts_the_stall_hold_instead_of_retrying_early(
+    roll_capture: tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock],
+) -> None:
+    scenario, adapter = roll_capture
+    _place_stalled_approach(scenario, adapter, lateral_m=0.018)
+    scenario._enter_phase(ReconfigurationPhase.APPROACHING, "Measured final approach")
+    scenario.session.step(2.0, process_connectors=False)
+    _place_stalled_approach(scenario, adapter, lateral_m=0.016)
+    scenario._advance_approach()
+    assert scenario._approach_last_progress_s == 2.0
+    scenario.session.step(2.1, process_connectors=False)
+    scenario._advance_approach()
+    assert scenario.status.phase is ReconfigurationPhase.APPROACHING
+    assert scenario._approach_recoveries == 0
+    scenario.session.step(2.0, process_connectors=False)
+    scenario._advance_approach()
+    assert scenario.status.phase is ReconfigurationPhase.HOLDING_SEPARATED
+    assert scenario._approach_recoveries == 1
+
+
+def test_exhausted_approach_recovery_fails_and_brakes_without_a_false_dock(
+    roll_capture: tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock],
+) -> None:
+    scenario, adapter = roll_capture
+    _place_stalled_approach(scenario, adapter)
+    scenario._approach_recoveries = 4
+    scenario._enter_phase(ReconfigurationPhase.APPROACHING, "Measured final approach")
+    scenario.session.step(4.002, process_connectors=False)
+    assert scenario._advance_approach() == ()
+    assert scenario.status.phase is ReconfigurationPhase.FAILED
+    assert "exhausted bounded connector-approach recoveries" in scenario.status.detail
+    assert scenario._moving_modules == ()
+    assert not scenario.session.world.connections
+    assert adapter.joint_command_batches
+    assert all(
+        command.value == 0.0
+        for command in adapter.joint_command_batches[-1]
+        if "wheel" in command.joint
+    )
+
+
 def test_refused_dock_does_not_capture_a_pan_hold_target(
     roll_capture: tuple[DifferentialDriveReconfigurationScenario, _JointFeedbackMock],
 ) -> None:

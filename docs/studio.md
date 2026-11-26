@@ -175,8 +175,8 @@ traction, and bounded joint efforts;
 these online scenarios do not substitute scripted root motion. **Planning**
 shows generated paths, progress, and recovery. With the current tire model,
 online assembly completed through the Studio host/protocol at 120.926 simulated
-seconds with no replans; online Driver-to-Snake completed at 135.462 simulated
-seconds with two replans. Both reached their exact six-edge goals in one
+seconds with no replans; online Driver-to-Snake completed at 96.730 simulated
+seconds with no replans, six releases, and six new attachments. Both reached their exact six-edge goals in one
 seven-module assembly without docking failures or source-file changes.
 See [online planning](planning.md) for measured results and provisional
 contact-model limits.

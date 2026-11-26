@@ -136,6 +136,18 @@ two-cube docking examples. `demos.py` is the authoritative name list;
 `inspector_runner.py` resolves presets and validates their backend, timestep,
 ground, gravity, and connector requirements.
 
+### Authored connector-approach recovery
+
+The authored physical Driver-to-Snake controller can retry a stalled final
+approach through its existing last staging waypoint. Recovery requires less
+than 5 mm of axial room, lateral error above the larger of 12 mm or twice the
+latch distance, and four seconds without 1 mm of position-error improvement.
+Wheel feedback reacquires the waypoint and approaches again, with at most four
+recoveries per action inside the original 180 s action deadline. The 6 mm
+capture gate, measured compatibility checks, effort limits, and ordinary
+connection lifecycle remain in force. This recovery belongs to the authored
+controller; the online executor retains its own generated-route recovery.
+
 ## SMORES assignment, routes, and feedback
 
 `planning/models.py` defines `AssemblyGoal`, `AssemblyPlan`, `Assignment`,
@@ -150,9 +162,12 @@ flowchart TD
   C --> D[Assign modules or validate fixed mapping]
   D --> E{Existing connections?}
   E -->|No| F[Fresh-assembly depth and face groups]
-  E -->|Yes| K[Preserve correct components and build leaf-inward dependencies]
+  E -->|Yes| M{Single-module execution?}
+  M -->|No| K[Preserve correct components and build leaf-inward dependencies]
+  M -->|Yes| N[Release movable trains and schedule parent-first]
   F --> L[Bounded space-time routes and reservations]
   K --> L
+  N --> L
   L --> G[Wheel feedback and connector requests]
   G --> H{Measured committed goal reached?}
   H -->|Yes| I[Complete]
@@ -166,14 +181,14 @@ mapping, the physical root is nearest the average XY module location, and
 straight-line distance. It does not optimize obstacle-aware travel time.
 `plan_assembly()` unfolds target poses. Fresh, unconnected assembly retains
 depth barriers and root-face groups from the parallel assembly algorithm.
-Connected starts require a fixed module correspondence: already-correct bonds
-are preserved and contracted into components. The scheduler first builds each
-component from its required children, then attaches the completed component
-toward the goal root. Each action depends only on attachments into its own
-moving component, allowing independent branches to run concurrently. Batches
-come from these dependencies, without benchmark IDs or authored routes. This
-connected-start policy is a ModSim extension; it does not implement general
-initial-to-goal graph correspondence search.
+Connected starts begin with a supplied module correspondence. Default
+component-preserving mode retains correct bonds, builds each moving component
+from its required children, and attaches that component toward the goal root;
+independent branches may run concurrently. The online Driver-to-Snake preset
+selects single-module mode: it releases movable trains, minimizes non-root
+assignment travel when all movable bonds are released, and attaches parent-first.
+Batches follow these graph dependencies. These policies are ModSim extensions;
+they do not implement general initial-to-goal graph correspondence search.
 
 `planning/routing.py` performs bounded space-time search over translation,
 rolling turns, pivots, and waits. `Footprint`, `Obstacle`, and `Reservation`
@@ -306,8 +321,8 @@ actuator limits prevent completion.
 Both seven-module SMORES online benchmarks completed under Isaac's
 measured-contact tire law through the real Studio host/protocol. Assembly
 finished at 120.926 simulated seconds with six new attachments and no replans.
-Driver-to-Snake finished at 135.462 simulated seconds with two replans, four
-new attachments, four releases, and two correct bonds preserved. Each run
+Driver-to-Snake finished at 96.730 simulated seconds with no replans, six
+releases, and six new attachments under its single-module schedule. Each run
 reached its exact six-edge goal in one seven-module assembly without
 docking/undocking failures or source-file changes. Train tracking and crowded
 approaches still have finite recovery bounds; these measured integrations do

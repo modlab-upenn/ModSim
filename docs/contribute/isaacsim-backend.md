@@ -476,29 +476,30 @@ after setup. With the same tire law, seven-module online assembly completed
 through the real Studio host/protocol at 120.926 simulated seconds: all six
 new goal actions committed with no replans and the exact six goal bonds in
 one seven-module assembly. The seven-module online Driver-to-Snake run
-completed through that host/protocol at
-135.462 simulated seconds with two replans. It committed all four new goal
-actions, preserved two correct bonds, and ended with the exact six snake
-connections in one seven-module assembly. It recorded ten successful docks
-including six initial bonds and four successful releases. Both runs had zero
+completed through that host/protocol at 96.730 simulated seconds with no
+replans. Its single-module schedule released all six initial bonds and
+committed six new goal actions, ending with the exact six assigned snake
+connections in one seven-module assembly. It recorded twelve successful docks
+including six initial bonds and six successful releases. Both runs had zero
 docking/undocking failures and unchanged source files. These are observed
 integration results, not guarantees for arbitrary layouts or calibrated
 hardware motion.
 
 These results are specific to the online presets and current Isaac model.
-The older authored MuJoCo `smores_physical_driver_to_snake` preset currently
-times out during its second replacement's final approach with corrected roll
-measurement and tire friction. Its legacy controller limitation does not
-invalidate the separately measured Isaac online runs and is not reported as
-a successful full seven-module MuJoCo validation.
+The separate authored MuJoCo `smores_physical_driver_to_snake` preset uses fixed
+routes and four replacements. Its approach controller now has bounded staging
+recovery for lateral stalls, checked by its own physical regression. This
+recovery does not change the online executor or Isaac contact profile; the
+native online measurements above validate their own generated-route workflow.
 
 The online executor is shared with MuJoCo. Fresh unconnected assembly retains
-its depth and root-face barriers. For connected starts, the planner preserves
-correct bonds, contracts them into components, and builds each moving component
-from its leaves before attaching it toward the root. Dependencies are local to
-that component's required child attachments, allowing independent branches to
-proceed concurrently. This is a graph-derived ModSim scheduling policy, not a
-general graph-correspondence solver or a list of benchmark-specific routes.
+its depth and root-face barriers. Default component-preserving connected plans
+retain correct bonds, build each moving component from its required children,
+and attach it toward the root; independent branches may proceed concurrently.
+The online Driver-to-Snake preset instead releases movable trains for
+single-module execution, reassigns non-root modules for minimum travel, and
+attaches parent-first. These schedules are derived from graphs and measured
+positions; they do not implement general initial-to-goal graph correspondence.
 
 Train navigation uses measured heading feedback and a single cosine reduction
 of forward speed. Measured lookahead follows the same axle-centred arc as route

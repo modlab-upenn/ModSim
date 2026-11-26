@@ -953,11 +953,17 @@ the 2019 topology-planning paper and not autonomous reconfiguration planning.
 The MuJoCo adapter remains the authoritative runtime owner, so the 3D viewer,
 semantic view, event log, and metrics still describe one session.
 
-The older authored `smores_physical_driver_to_snake` controller currently times
-out during its second replacement's reverse final approach under corrected
-connector-roll and tire-friction handling in a recorded 210 s run. The current
-CLI reserves 270 s; that larger budget is not a completion claim. This known legacy-controller limitation is separate from the two
-verified Isaac online presets documented in [online planning](planning.md).
+The authored controller recovers when a nearly closed approach cannot remove
+its sideways error. After four seconds without 1 mm of position-error progress,
+less than 5 mm of axial room and lateral error above the larger of 12 mm or
+twice the latch distance trigger a return to the final authored staging
+waypoint. Existing wheel feedback then reacquires that waypoint and retries
+the approach, at most four times per action within the original 180 s action
+deadline. Docking still requires the ordinary measured acceptance and 6 mm
+latch distance. The regression checks all four replacements within the 270 s
+budget and holds the final snake through the remaining budget, for at least
+20 seconds. See [online planning](planning.md) for the separate generated-route
+Isaac measurements.
 
 ## Cross-backend conformance
 

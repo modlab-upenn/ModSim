@@ -63,6 +63,11 @@ _EPSILON = 1e-12
 _WAYPOINT_HYSTERESIS = 1.05
 _TURN_IN_PLACE_ENTER_RAD = 0.5
 _TURN_IN_PLACE_EXIT_RAD = 0.18
+_APPROACH_AXIAL_EXHAUSTED_M = 0.005
+_APPROACH_LATERAL_DEADLOCK_M = 0.012
+_APPROACH_PROGRESS_M = 0.001
+_APPROACH_STALL_S = 4.0
+_MAX_APPROACH_RECOVERIES = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +251,9 @@ class DifferentialDriveReconfigurationScenario:
     _recovery_twist: tuple[float, float] = (0.0, 0.0)
     _recoveries_this_waypoint: int = 0
     _stall_recoveries_total: int = 0
+    _approach_best_error_m: float = math.inf
+    _approach_last_progress_s: float = 0.0
+    _approach_recoveries: int = 0
     _moving_modules: tuple[ModuleInstanceId, ...] = ()
     _action_motion_started_at_s: float | None = None
     _maximum_requested_lateral_residual_m_s: float = 0.0
@@ -332,7 +340,9 @@ class DifferentialDriveReconfigurationScenario:
         """Advance physics and update measured route and docking feedback.
 
         A committed roll joint holds its measured capture position until its
-        connection is successfully released.
+        connection is successfully released. A stalled sideways approach can
+        reacquire its final authored staging waypoint under wheel control,
+        within the original action deadline and unchanged capture tolerances.
 
         Returns:
             Physics-step and explicit dock/undock lifecycle events.
@@ -394,6 +404,8 @@ class DifferentialDriveReconfigurationScenario:
         self._waypoint_index = 0
         self._turning_to_path = False
         self._reset_stall_recovery()
+        self._approach_recoveries = 0
+        self._approach_best_error_m = math.inf
         self._moving_modules = ()
         self._action_motion_started_at_s = None
         self._enter_phase(
@@ -481,6 +493,8 @@ class DifferentialDriveReconfigurationScenario:
         if self._action_timed_out():
             self._fail(f"{action.label}: timed out before connector capture")
             return ()
+        if self._recover_stalled_approach():
+            return ()
         proposal = next(
             (
                 item
@@ -517,6 +531,44 @@ class DifferentialDriveReconfigurationScenario:
         else:
             self._fail(f"{action.label}: dock request produced no connection")
         return events
+
+    def _recover_stalled_approach(self) -> bool:
+        """Regain axial run-in when an authored approach cannot close sideways error."""
+        target = self._target_root_pose()
+        moving = self.session.world.modules[self._moving_reference_module()].pose
+        dx = moving.translation[0] - target.position_m[0]
+        dy = moving.translation[1] - target.position_m[1]
+        error = math.hypot(dx, dy)
+        now = self.session.world.time_s
+        if error < self._approach_best_error_m - _APPROACH_PROGRESS_M:
+            self._approach_best_error_m = error
+            self._approach_last_progress_s = now
+        axial = dx * math.cos(target.yaw_rad) + dy * math.sin(target.yaw_rad)
+        lateral = -dx * math.sin(target.yaw_rad) + dy * math.cos(target.yaw_rad)
+        if (
+            abs(axial) >= _APPROACH_AXIAL_EXHAUSTED_M
+            or abs(lateral) <= max(_APPROACH_LATERAL_DEADLOCK_M, 2 * self.config.latch_distance_m)
+            or now - self._approach_last_progress_s <= _APPROACH_STALL_S
+        ):
+            return False
+        route = self._current_route()
+        if not route.waypoints:
+            return False
+        action = self._current_action()
+        if self._approach_recoveries >= _MAX_APPROACH_RECOVERIES:
+            self._fail(f"{action.label}: exhausted bounded connector-approach recoveries")
+            return True
+        self._approach_recoveries += 1
+        self._waypoint_index = len(route.waypoints) - 1
+        self._turning_to_path = False
+        self._reset_stall_recovery()
+        self._enter_phase(
+            ReconfigurationPhase.HOLDING_SEPARATED,
+            f"{action.label}: connector approach ran out of axial room; "
+            f"reacquiring final staging waypoint "
+            f"(recovery {self._approach_recoveries}/{_MAX_APPROACH_RECOVERIES})",
+        )
+        return True
 
     def _update_control_if_due(self) -> None:
         if self.session.world.time_s + _EPSILON < self._next_control_at_s:
@@ -1122,6 +1174,14 @@ class DifferentialDriveReconfigurationScenario:
         self._phase_started_at_s = self.session.world.time_s
         self._detail = detail
         self._next_control_at_s = self.session.world.time_s
+        if phase is ReconfigurationPhase.APPROACHING:
+            target = self._target_root_pose()
+            moving = self.session.world.modules[self._moving_reference_module()].pose
+            self._approach_best_error_m = math.hypot(
+                moving.translation[0] - target.position_m[0],
+                moving.translation[1] - target.position_m[1],
+            )
+            self._approach_last_progress_s = self.session.world.time_s
 
     def _fail(self, detail: str) -> None:
         self._enter_phase(ReconfigurationPhase.FAILED, detail)

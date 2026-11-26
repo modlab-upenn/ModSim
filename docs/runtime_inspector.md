@@ -752,15 +752,16 @@ speed leaves the physics timestep unchanged, and the native viewer retains
 the final scene until Stop or close. Actual throughput can be lower than the
 requested factor on a compute- or render-limited machine.
 
-**Known limitation:** a recorded run of this older authored MuJoCo preset exhausted
-a 210 s budget during the second replacement's reverse final approach, moving
-module 7 onto module 6. With
-corrected connector-roll measurement and tire-friction directions, the latest
-run stopped about 16.7 mm from the receiving face with a 0.339 rad axis error.
-The current 270 s default is not evidence of completion. It is not a validated
-full Driver-to-Snake workflow. Use
-`smores_online_driver_to_snake` with Isaac for the separately verified online
-workflow; see [online planning](planning.md) for its measured result.
+The authored controller includes bounded approach recovery. If an approach
+has less than 5 mm of axial room, lateral error above the larger of 12 mm or
+twice the latch distance, and no 1 mm position-error improvement for four
+seconds, it returns under wheel control to the final authored staging waypoint.
+It then retries the measured-frame approach, with at most four retries per
+action and the original 180 s action deadline. Capture retains the same 6 mm
+latch distance and compatibility checks. The physical regression checks the
+four replacements and stable final hold without allowing runtime root pose,
+twist, or wrench writes. The online planner has separate generated-route
+validation; see [online planning](planning.md).
 
 The 2019 paper specifies the endpoint topologies and connector replacements,
 not an end-to-end hardware trajectory for this Driver-to-Snake task. ModSim's
