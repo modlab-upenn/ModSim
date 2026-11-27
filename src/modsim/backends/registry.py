@@ -137,6 +137,7 @@ _REGISTRY: dict[str, BackendEntry] = {
             supported_constraint_types=frozenset(
                 {PhysicalConstraintType.FIXED, PhysicalConstraintType.HINGE}
             ),
+            supports_connection_retarget=True,
             connection_change_delay_substeps=1,
         ),
     ),

@@ -22,6 +22,7 @@ from modsim.backends.base import (
     BackendHandleRegistry,
     ConnectionOutcome,
     ConnectionRequest,
+    ConnectionRetarget,
 )
 from modsim.core.entities import JointCommand
 from modsim.core.ids import (
@@ -183,6 +184,7 @@ class MuJoCoBackendAdapter:
             supported_constraint_types=frozenset(
                 {PhysicalConstraintType.FIXED, PhysicalConstraintType.HINGE}
             ),
+            supports_connection_retarget=True,
             connection_change_delay_substeps=0 if self._immediate_connection_changes else 1,
         )
 
@@ -854,6 +856,66 @@ class MuJoCoBackendAdapter:
             data.qvel[dof : dof + 3] = quat_rotate(delta.rotation, _vec3(data.qvel[dof : dof + 3]))
         mujoco.mj_forward(model, data)
         self._after_forward(model, data)
+
+    # ------------------------------------------------------------------
+    # retarget (docs/continuous_docking.md 7.2)
+    # ------------------------------------------------------------------
+
+    def retarget_physical_connections(
+        self,
+        updates: tuple[ConnectionRetarget, ...],
+    ) -> tuple[bool, ...]:
+        """Rewrite each weld's relative pose; the solver pulls the bodies onto it.
+
+        Each accepted update rewrites the weld's ``eq_data`` relpose, the body
+        form of the three new transforms, with no recompile and no direct
+        move of either body. The weld then drives both sides toward the new
+        pose under its own solver settings, so a target that has jumped is
+        reached over a few constraint time constants and one that moves at
+        constant speed is tracked with a lag of about two time constants'
+        travel. Because nothing is moved kinematically, a retarget inside a
+        closed loop of connections is realised like any other: the solver
+        resolves the loop.
+
+        The batch is validated first; if any handle is not a weld this
+        adapter holds, nothing is applied. Like a dock or undock, the new pose
+        acts from the next constraint rows built (one internal step later, or
+        at once with ``immediate_connection_changes``). The wrenches of the
+        last step are kept (rule 2 of the timing contract).
+        """
+        if not updates:
+            return ()
+        flags = tuple(self.refusal_reason(update) is None for update in updates)
+        if not all(flags):
+            return flags
+        model, _ = self._require_loaded()
+        for update in updates:
+            slot = self._welds.slot_for(update.handle)
+            assert slot is not None  # validated above
+            equality = slot.equality_id
+            relative = body_relative_transform(
+                update.connector_a_local,
+                update.connector_b_local,
+                update.relative_transform,
+            )
+            model.eq_data[equality, RELPOSE_POSITION] = relative.translation
+            model.eq_data[equality, RELPOSE_ROTATION] = relative.rotation
+            self._wrench_references[update.handle] = (
+                int(model.eq_obj1id[equality]),
+                np.asarray(update.connector_a_local.translation, dtype=float),
+            )
+        self._rows_stale = True
+        return flags
+
+    def refusal_reason(self, update: ConnectionRetarget) -> str | None:
+        """Explain why ``update`` would be refused, or return ``None``."""
+        if self._welds.slot_for(update.handle) is not None:
+            return None
+        if self._hinges.slot_for(update.handle) is not None:
+            return (
+                f"'{update.handle}' is a hinge; the MuJoCo backend retargets fixed connections only"
+            )
+        return f"the MuJoCo backend holds no weld '{update.handle}'"
 
     def _free_joint(self, module_id: ModuleInstanceId) -> tuple[int, int, int]:
         """Return ``(body id, qpos address, dof address)`` for a module's free joint."""

@@ -275,6 +275,11 @@ class SupportsConnectionRetarget(Protocol):
     validate the whole batch before applying any of it, and return one flag per
     update, ``False`` marking an update whose handle is not held or that was
     refused. If any flag is ``False``, no update in the batch was applied.
+
+    A kinematic backend moves one side onto the new pose and so refuses a
+    retarget inside a closed loop of connections; a physics backend changes
+    the constraint target, lets its solver move the bodies, and accepts one
+    (docs/continuous_docking.md 7.2).
     """
 
     def retarget_physical_connections(

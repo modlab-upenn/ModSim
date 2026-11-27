@@ -17,6 +17,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,7 +31,7 @@ from modsim.backends.base import (
     SupportsConnectionRetarget,
 )
 from modsim.backends.mock import MockBackendAdapter
-from modsim.backends.registry import installed_backends
+from modsim.backends.registry import create_backend, installed_backends
 from modsim.connectors.docking import DockProposal
 from modsim.core.events import DockCommitted, Event
 from modsim.core.ids import (
@@ -351,6 +352,8 @@ SHELL = ConnectorInstanceId("node_0/shell")
 SLIDE_STEP_S = 0.05
 SLIDE_SPEED_M_S = 0.2
 SLIDE_SPIN_RAD_S = 0.5
+SETTLE_S = 0.2
+"""Ten of MuJoCo's default 0.02 s weld time constants: long enough for any solver to settle."""
 
 
 def _upper(index: int) -> ConnectorInstanceId:
@@ -623,70 +626,123 @@ def _commanded_target(start: SurfaceAttachment, dt_s: float) -> tuple[Vec3, Vec3
     return moved_normal, spun_x
 
 
-def _slide_one_step(session: RuntimeSession) -> tuple[SurfaceAttachment, SurfaceAttachment]:
-    """Dock one strut, command one slide step, and return the start and measured attachment."""
-    dock_every_surface_pair(session)
-    (connection,) = session.world.connections
-    start = session.world.surface_attachment(connection)
-    assert start is not None
-    session.set_surface_slide(
-        connection,
-        SurfaceSlideCommand(
-            tangential_velocity_m_s=(SLIDE_SPEED_M_S, 0.0), spin_rate_rad_s=SLIDE_SPIN_RAD_S
-        ),
+def _recording_retargets(backend: str) -> tuple[BackendAdapter, list[ConnectionRetarget]]:
+    """Return ``backend`` with every accepted retarget batch recorded, in order."""
+    base: type[Any] = MockBackendAdapter if backend == "mock" else type(create_backend(backend))
+    recorded: list[ConnectionRetarget] = []
+
+    def retarget_physical_connections(
+        self: Any, updates: tuple[ConnectionRetarget, ...]
+    ) -> tuple[bool, ...]:
+        flags: tuple[bool, ...] = base.retarget_physical_connections(self, updates)
+        recorded.extend(u for u, accepted in zip(updates, flags, strict=True) if accepted)
+        return flags
+
+    variant: Any = type(
+        f"{base.__name__}RecordingRetargets",
+        (base,),
+        {"retarget_physical_connections": retarget_physical_connections},
     )
-    session.step(SLIDE_STEP_S)  # the slide update sends one retarget
-    assert session.surface_slide_report.refusals == ()
-    session.clear_surface_slide()
-    session.step(SLIDE_STEP_S)  # the next ingest measures it
-    measured = session.world.surface_attachment(connection)
-    assert measured is not None
-    return start, measured
+    adapter: BackendAdapter = variant() if backend == "mock" else variant(gravity=(0.0, 0.0, 0.0))
+    return adapter, recorded
 
 
-def test_retarget_moves_the_strut_to_the_commanded_attachment(
+def _commanded_attachment(
+    session: RuntimeSession, connection: ConnectionId, update: ConnectionRetarget
+) -> tuple[Vec3, Vec3, Transform]:
+    """Return the normal, frame x axis, and point-connector pose a retarget commands.
+
+    All three are in the surface connector's frame, read from the update the
+    backend accepted: the virtual attachment frame ``connector_b_local`` and
+    the connector mate ``relative_transform`` (point A in that frame is
+    ``frame.relative⁻¹``).
+    """
+    runtime = session.world.connections[connection]
+    surface = session.world.connector(runtime.connector_b)
+    frame = surface.local_pose.inverse().compose(update.connector_b_local)
+    offset = frame.translation
+    normal = vec_scale(offset, 1.0 / vec_norm(offset))
+    x_axis = frame.apply_direction((1.0, 0.0, 0.0))
+    return normal, x_axis, frame.compose(update.relative_transform.inverse())
+
+
+def test_retarget_commands_the_same_constraint_target_on_every_backend(
     surface_loaded: LoadedRobotPack,
 ) -> None:
-    """Every backend that can retarget reaches the same, independently computed target."""
-    reached: dict[str, tuple[Vec3, Vec3]] = {}
+    """Every retargeting backend commands the same, independently computed target.
+
+    The comparison is of the constraint target the backend accepted, not of
+    the measured pose: a kinematic backend reaches it at once while a physics
+    backend's solver pulls the strut over (docs/continuous_docking.md 7.2;
+    ``test_mujoco_surface_docking`` checks that convergence). Only a single
+    strut on one node is compared, a case without a loop of connections.
+    """
+    reached: dict[str, tuple[Vec3, Vec3, Transform]] = {}
     for backend in backends_under_test():
-        session = make_surface_session(surface_loaded, backend, _surface_struts()[:1])
-        if not session.adapter.capabilities().supports_connection_retarget:
+        adapter, recorded = _recording_retargets(backend)
+        if not adapter.capabilities().supports_connection_retarget:
             continue
-        start, measured = _slide_one_step(session)
-        normal, x_axis = _commanded_target(start, SLIDE_STEP_S)
-        measured_x = measured.frame_local.apply_direction((1.0, 0.0, 0.0))
-        assert angle_between(measured.normal_local, normal) == pytest.approx(
+        session = make_surface_session(surface_loaded, adapter, _surface_struts()[:1])
+        dock_every_surface_pair(session)
+        (connection,) = session.world.connections
+        start = session.world.surface_attachment(connection)
+        assert start is not None
+        session.set_surface_slide(
+            connection,
+            SurfaceSlideCommand(
+                tangential_velocity_m_s=(SLIDE_SPEED_M_S, 0.0), spin_rate_rad_s=SLIDE_SPIN_RAD_S
+            ),
+        )
+        session.step(SLIDE_STEP_S)  # the slide update sends one retarget
+        assert session.surface_slide_report.refusals == ()
+        assert len(recorded) == 1, f"{backend} accepted {len(recorded)} retargets, not one"
+        normal, x_axis, point = _commanded_attachment(session, connection, recorded[0])
+        expected_normal, expected_x = _commanded_target(start, SLIDE_STEP_S)
+        assert angle_between(normal, expected_normal) == pytest.approx(
             0.0, abs=ANGLE_TOLERANCE_RAD
-        ), f"{backend} did not reach the commanded attachment normal"
-        assert angle_between(measured_x, x_axis) == pytest.approx(0.0, abs=ANGLE_TOLERANCE_RAD), (
-            f"{backend} did not reach the commanded spin"
+        ), f"{backend} commanded the wrong attachment normal"
+        assert angle_between(x_axis, expected_x) == pytest.approx(0.0, abs=ANGLE_TOLERANCE_RAD), (
+            f"{backend} commanded the wrong spin"
         )
-        assert measured.seat_gap_m == pytest.approx(start.seat_gap_m, abs=POSITION_TOLERANCE_M)
-        node = session.world.module(ModuleInstanceId("node_0")).pose
-        assert vec_norm(node.translation) == pytest.approx(0.0, abs=POSITION_TOLERANCE_M), (
-            f"{backend} moved the node instead of the strut"
+        gap = vec_norm(recorded[0].connector_b_local.translation) - SURFACE_RADIUS_M
+        assert gap == pytest.approx(0.0, abs=POSITION_TOLERANCE_M)
+        assert recorded[0].relative_transform == (
+            session.world.connections[connection].relative_transform
         )
-        reached[backend] = (measured.normal_local, measured_x)
+        reached[backend] = (normal, x_axis, point)
 
     assert reached, "no installed backend supports connection retarget"
-    (first_normal, first_x), *others = reached.values()
-    for normal, x_axis in others:
+    (first_normal, first_x, first_point), *others = reached.values()
+    for normal, x_axis, point in others:
         assert angle_between(normal, first_normal) == pytest.approx(0.0, abs=ANGLE_TOLERANCE_RAD)
         assert angle_between(x_axis, first_x) == pytest.approx(0.0, abs=ANGLE_TOLERANCE_RAD)
+        offset, angle = _transform_offset(first_point, point)
+        assert offset == pytest.approx(0.0, abs=POSITION_TOLERANCE_M)
+        assert angle == pytest.approx(0.0, abs=ANGLE_TOLERANCE_RAD)
+
+
+def _without_retarget(backend: str) -> BackendAdapter:
+    """Return ``backend`` with retarget switched off, so every backend runs the fallback."""
+    if backend == "mock":
+        return _MockWithoutRetarget()
+    base = type(create_backend(backend))
+
+    def capabilities(self: BackendAdapter) -> BackendCapabilities:
+        return replace(base.capabilities(self), supports_connection_retarget=False)
+
+    variant: Any = type(f"{base.__name__}WithoutRetarget", (base,), {"capabilities": capabilities})
+    adapter: BackendAdapter = variant(gravity=(0.0, 0.0, 0.0))
+    return adapter
 
 
 @pytest.mark.parametrize("backend", backends_under_test())
 def test_a_backend_that_cannot_retarget_records_the_fallback_and_refuses_slides(
     surface_loaded: LoadedRobotPack, backend: str
 ) -> None:
-    adapter: str | BackendAdapter = backend
-    if backend == "mock":
-        adapter = _MockWithoutRetarget()
+    adapter = _without_retarget(backend)
     session = make_surface_session(surface_loaded, adapter, _surface_struts()[:1])
     capabilities = session.adapter.capabilities()
-    if capabilities.supports_connection_retarget:
-        pytest.skip(f"{backend} supports connection retarget")
+    assert not capabilities.supports_connection_retarget
 
     dock_every_surface_pair(session)
     (connection,) = session.world.connections.values()
@@ -813,15 +869,11 @@ def test_the_retarget_capability_matches_the_protocol(
 def skip_without_retarget(backend: str, capabilities: BackendCapabilities) -> None:
     """Skip on the capability, not the backend name, so a backend enables itself.
 
-    MuJoCo is the backend this skips today. Its retarget is a Phase 3
-    deliverable (docs/continuous_docking.md 14.5); once its capabilities
-    advertise ``supports_connection_retarget``, these tests run on it unchanged.
+    Both comparable backends retarget since Phase 3, so this skips only a
+    backend added later without ``supports_connection_retarget``.
     """
     if not capabilities.supports_connection_retarget:
-        pytest.skip(
-            f"{backend} does not advertise supports_connection_retarget; MuJoCo retarget "
-            "is a Phase 3 deliverable (docs/continuous_docking.md 14.5)"
-        )
+        pytest.skip(f"{backend} does not advertise supports_connection_retarget")
 
 
 def _retargeting_session(
@@ -870,14 +922,18 @@ def test_a_retarget_batch_is_atomic_with_one_flag_per_update(
     assert adapter.retarget_physical_connections(()) == ()
     flags = adapter.retarget_physical_connections((valid, unknown))
 
+    # A physics backend realises a retarget through its solver, so the
+    # batch's effect, or its absence, is judged after letting it settle.
     assert flags == (True, False)
+    session.step(SETTLE_S)
     after = _module_poses(session.adapter)
     for module, pose in before.items():
         offset, angle = _transform_offset(pose, after[module])
-        assert offset == pytest.approx(0.0, abs=1e-12), f"{backend} applied part of a batch"
-        assert angle == pytest.approx(0.0, abs=1e-12)
+        assert offset == pytest.approx(0.0, abs=1e-9), f"{backend} applied part of a batch"
+        assert angle == pytest.approx(0.0, abs=1e-9)
 
     assert adapter.retarget_physical_connections((valid,)) == (True,)
+    session.step(SETTLE_S)
     moved = _module_poses(session.adapter)[session.world.connections[first].module_a]
     assert _transform_offset(before[session.world.connections[first].module_a], moved)[1] > 0.1
 
