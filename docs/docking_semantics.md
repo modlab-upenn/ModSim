@@ -545,7 +545,10 @@ without a physics engine. Its wrenches report the moment as unmeasured
 The mock implements connection retargeting for sliding point-to-surface
 connections: it moves the welded component on side A (the strut) so the new
 relative pose holds, and refuses a retarget or a side-A snap that would have to
-move a closed loop of welds.
+move a closed loop of welds. The MuJoCo adapter rewrites only the weld's
+relative pose and lets the solver move the bodies, so it also accepts a
+retarget inside a loop; its side-A snap moves side A's component at commit,
+as the mock's does (`backends.md`, retarget and side-A snapping).
 
 ## 11. Running a session
 
@@ -633,7 +636,6 @@ an Isaac Sim adapter
 articulated kinematics in the mock backend
 ALIGNING and LOAD_BEARING lifecycle transitions driven by the engine
 custom physical connections, and ball execution in any backend
-point-to-surface retarget, ball and side-A snapping in the MuJoCo adapter
 compliant connection translation in the MuJoCo adapter
 connector load estimates beyond a single constraint-force magnitude
 constraint moment/wrench reporting beyond scalar equality-force conventions

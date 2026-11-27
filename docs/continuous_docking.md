@@ -1,8 +1,9 @@
 # Continuous docking 0.1
 
-**Status: Phases 1 and 2 implemented; later phases are draft.** The schema,
-validator, core semantics and mock backend (§14.4), and the contract and
-cross-backend conformance work (§14.5), run and are tested. Sections and
+**Status: Phases 1 and 2 implemented, Phase 3 in progress (part 3a, MuJoCo
+retarget and docking mechanics, implemented; §14.6); later phases are draft.**
+The schema, validator, core semantics and mock backend (§14.4), and the
+contract and cross-backend conformance work (§14.5), run and are tested. Sections and
 bullets marked *(Phase 3)* to *(Phase 5)* are still draft contract. **§14
 records the review decisions. Where §14 and an earlier section differ, §14
 wins;** amendments that are implemented have been folded into the sections
@@ -23,6 +24,7 @@ Implemented in Phases 1 and 2:
 | Slide driving (§11) | `runtime/surface_slide.py` |
 | Contact exclusion on the request (§7.4, A4; Phase 2) | `ConnectionRequest.extra_contact_exclusions`, `connectors/docking.py`, both adapters |
 | `spherical_attachment` builder (§9; Phase 2) | `model_views/spherical.py` |
+| MuJoCo retarget, side-A snapping, exclusion slots per weld (§7.2, §7.4; Phase 3a) | `modsim_backend_mujoco/adapter.py`, `scene.py`, `welds.py` |
 
 Tests: `tests/test_continuous_docking.py`,
 `tests/test_continuous_docking_schema.py`, `tests/test_surface_slide.py`,
@@ -30,7 +32,9 @@ Tests: `tests/test_continuous_docking.py`,
 `tests/test_studio_surface_round_trip.py` (Studio edit, save and reload keep
 the new fields) and, from Phase 2, the point-to-surface section of
 `tests/test_backend_conformance.py` and `tests/test_spherical_attachment_view.py`,
-using the synthetic pack in `tests/surface_fixtures.py`.
+using the synthetic pack in `tests/surface_fixtures.py`; from Phase 3,
+`tests/test_mujoco_surface_docking.py`, with the MuJoCo-compilable sphere node
+and wheeled strut in `tests/surface_assets.py`.
 
 Continuous (freeform) docking means a point connector can attach **anywhere**
 on a surface connector, several point connectors can share one surface, and an
@@ -540,10 +544,20 @@ class SupportsConnectionRetarget(Protocol):
   loop retarget on the mock is a legitimate limitation, not an adapter bug. A
   batch whose result count does not match raises `BackendError`.
 
-**MuJoCo** *(Phase 3)*. Rewrite the weld's `eq_data` relpose, which is
-`body_relative_transform` of the three new transforms. This is O(1) per
-connection, needs no recompile, and sets `_rows_stale`. The wrench reference is
-unchanged because side A is the point side (§5.3).
+**MuJoCo** *(implemented in Phase 3a)*. Rewrite the weld's `eq_data` relpose,
+which is `body_relative_transform` of the three new transforms, and nothing
+else. This is O(1) per connection and needs no recompile. No body is moved
+directly: the weld drives both sides onto the new pose under its own solver
+settings, like any other constraint error. Like a dock, the new pose acts from
+the next constraint rows built, one internal step later, or at once with
+`immediate_connection_changes`. A target that jumps is reached over a few
+constraint time constants τ (the reserved welds' solref time constant); one
+that moves at constant speed is followed with a delay of about 2 to 2.5 τ. The
+wrenches of the last step are kept. The wrench reference follows
+`connector_a_local`, which for a surface connection is unchanged because side A
+is the point side (§5.3). A hinge handle and an unknown handle are refused, and
+`refusal_reason` explains each. Direct moves remain only for a side-A nominal
+snap at commit (§5.3).
 
 **Mock.** The mock moves the connected component that contains **side A** (the
 sliding strut), once this weld is ignored, as a rigid body so the commanded
@@ -551,6 +565,17 @@ relative pose holds. Side B and everything else welded to it stay put, so the
 node and its other struts do not move (A1). It refuses a retarget when both
 sides stay connected without this weld (a loop), and
 `MockBackendAdapter.refusal_reason` explains why.
+
+**Loops.** The two kinds of backend differ only on loops. A kinematic backend
+(the mock) realises a retarget by moving one side, which would tear a closed
+loop of connections, so it refuses a loop retarget. A physics backend (MuJoCo)
+realises every retarget through its solver, which resolves a loop like any
+other set of constraints, so it accepts one; a consistent slide of every
+attachment in the loop then moves the whole loop
+(`test_a_closed_loop_of_two_struts_on_two_nodes_slides`). Cross-backend
+conformance therefore compares only cases without loops, and it compares the
+constraint target each backend accepted (to 1e-6), not the measured pose,
+which a physics backend reaches only after the solver has pulled it over.
 
 ### 7.3 Ball (open question 6)
 
@@ -606,12 +631,11 @@ the weld, and that load feeds the per-axis break check. So:
 - a backend that cannot honour the exclusions refuses the request, and the
   runtime falls through to the next realisation (§7.1). The mock has no
   contact and honours any pair whose links exist. MuJoCo honours a pair that
-  resolves to the weld's own two bodies, which every weld already excludes,
-  and refuses any other pair, because it reserves one exclusion slot per weld.
-  MuJoCo does not advertise retarget yet, so it never receives a
-  `driven_fixed` request; reserving extra slots before it does is a Phase 3
-  deliverable (§14.5), or the FreeSN wheels on their own bodies will refuse
-  `driven_fixed`;
+  resolves, from `1 + k` entries reserved per weld slot, where `k` is the
+  longest `surface_contact_links` in the scene (*implemented in Phase 3a*).
+  The entries are claimed and released with the weld, all or nothing, so a
+  strut whose wheels are separate bodies docks as `driven_fixed`. MuJoCo
+  refuses an unknown link and any exclusion on a hinge;
 - Phase 3 measures the residual weld wrench during a steady slide as a
   regression check.
 
@@ -651,7 +675,7 @@ branch on it for no physical difference.
 
 | Field | mock | MuJoCo |
 |---|---|---|
-| `supports_connection_retarget` (new) | yes | not yet (Phase 3) |
+| `supports_connection_retarget` (new) | yes | yes (Phase 3a) |
 | `supported_constraint_types` | `{FIXED}` | `{FIXED, HINGE}`; `BALL` in Phase 3 |
 | `supports_link_wrench` (new, Phase 5) | no | Phase 5 |
 
@@ -858,8 +882,9 @@ implemented.
 - a second fixture: the synthetic sphere/strut pack. Both backends agree on the
   surface-pair proposals, the committed sequence, the realisation chosen (when
   their capabilities match) and the attachment at commit, to 1e-6;
-- retarget: both backends move the strut to the same commanded attachment
-  after one step (gravity off);
+- retarget: both backends command the same constraint target, to 1e-6, for a
+  strut on a node with no loop (gravity off; see §7.2 for why the target and
+  not the measured pose);
 - a backend without `supports_connection_retarget` falls back to the next
   realisation, and the conformance test asserts the recorded fallback rather
   than equality.
@@ -990,12 +1015,10 @@ one-line note here.
 - `SceneSpec.surface_realizations`, the per-scene override of the realisation
   list (§3.3). It was not in the Phase 1 list, and Phase 2 did not take it up
   either; it is still unscheduled.
-- **Side-A snapping in MuJoCo is a Phase 3 item.** Until then the adapter
-  refuses any request with `snap_side="a"`, so on MuJoCo a nominal surface
-  dock by a lone strut is refused through ordinary two-phase commit (and falls
-  through to the next realisation, which is refused the same way). Measured
-  alignment is unaffected. Phase 3 must move the strut's root free joint so
-  the requested pose holds, as `_snap_to_nominal` already does for side B.
+- **Side-A snapping in MuJoCo was a Phase 3 item.** Delivered in Phase 3a
+  (§14.6): the adapter moves the strut's connected component through its root
+  free joint, and refuses only a snap whose component already reaches module
+  B.
 - The `spherical_attachment` builder. Delivered in Phase 2 (§14.5).
 - **Phase 4 note: reconfiguration retraction from a surface.** The scripted
   reconfiguration planner retracts along the fixed connector's
@@ -1127,7 +1150,8 @@ include `spherical_attachment`. `tests/surface_fixtures.py` gained the
 
 **Carried to Phase 3 as deliverables**, on top of the §12 Phase 3 list:
 
-- **The cross-backend retarget agreement test.** §12 asks both backends to
+- **The cross-backend retarget agreement test** (revised in Phase 3a to
+  compare constraint targets; §7.2, §14.6). §12 asks both backends to
   move the strut to the same commanded attachment. Phase 2 could check only
   the mock against an independent target, because MuJoCo does not retarget.
   Phase 3 implements MuJoCo retarget, advertises
@@ -1148,3 +1172,68 @@ include `spherical_attachment`. `tests/surface_fixtures.py` gained the
 **Otherwise not in Phase 2:** MuJoCo `ball` and side-A snapping (Phase 3);
 `SceneSpec.surface_realizations` (unscheduled); inspector rendering of the
 spherical-attachment view.
+
+### 14.6 Phase 3 scope
+
+Phase 3 = MuJoCo. It is delivered in two parts, each stopped for review:
+3a (retargeting and docking mechanics) and 3b (ball constraints and
+wheel-driven sliding). SMORES-EP and M-Blocks behaviour does not change:
+their packs declare no `surface_contact_links`, so their weld slots keep one
+exclusion entry each, and their requests never set `snap_side="a"` or reach
+the retarget path.
+
+**3a, delivered:**
+
+1. **Retarget** (§7.2). `MuJoCoBackendAdapter` implements
+   `SupportsConnectionRetarget` and `ExplainsRetargetRefusals` and advertises
+   `supports_connection_retarget`. It rewrites the weld relpose only and
+   leaves the motion to the solver, so it also accepts a retarget inside a
+   loop (§7.2). On MuJoCo the `[driven_fixed, ball, static_fixed]` list now
+   resolves to `driven_fixed`.
+2. **Side-A nominal snapping** (§5.3, §14.4). Replaces the former refusal.
+3. **Exclusion slots for multi-body struts** (§7.4, §14.5). `1 + k` entries
+   per weld slot, sized with the weld pool from `ConnectionBudget.fixed`.
+4. **Conformance.** The cross-backend retarget test,
+   `test_retarget_commands_the_same_constraint_target_on_every_backend`,
+   compares the constraint target MuJoCo and the mock accept, to 1e-6, with
+   each other and with an independent target, for one strut and no loop. The
+   two protocol tests
+   (`test_a_retarget_batch_is_atomic_with_one_flag_per_update`,
+   `test_refusal_reasons_agree_with_the_retarget_flags`) run on MuJoCo with no
+   skip.
+5. **Tests** in `tests/test_mujoco_surface_docking.py`: a multi-body strut
+   docks as `driven_fixed` with every contact link excluded, and releases them
+   all; every weld slot can hold such a strut at once; the multi-pair claim is
+   all or nothing; a lone strut's nominal surface dock moves the strut and not
+   the node; a retarget rewrites only the weld relpose and moves no body; a
+   step slide (a 0.25 mm jump) is within 0.1 mm of its target from 5 τ on, and
+   a 20 mm/s constant-velocity slide passes within 0.1 mm of every target it
+   was commanded in the last 5 τ (it lags about 2 to 2.5 τ, about 0.5 mm, behind
+   the latest one); a closed loop of two struts on two nodes slides, its
+   upper attachments orbiting one node by 0.5 rad and carrying the other node
+   with them; a retargeted weld's wrench reproduces `J.T @ f` on the strut's free-joint
+   degrees of freedom; a load ramped along each of normal, shear, bending and
+   torsion breaks the connection on that axis only, just above its limit; and
+   three times the normal limit in compression never breaks the connection,
+   while the same load in tension does.
+
+**Existing tests changed in 3a:** in `tests/test_mujoco_docking.py`,
+`test_side_a_nominal_snapping_is_refused_and_side_b_still_welds` asserted the
+former refusal. It is replaced by `test_a_nominal_snap_moves_only_the_side_it_names`
+(both sides) and `test_a_side_a_snap_that_would_tear_a_loop_is_refused`. In
+`tests/test_backend_conformance.py`,
+`test_a_backend_that_cannot_retarget_records_the_fallback_and_refuses_slides`
+skipped on a backend that retargets, which would now skip it on MuJoCo; it
+switches retarget off on every backend instead (it did so on the mock already),
+so the fallback stays covered on both. The Phase 2 retarget agreement test,
+`test_retarget_moves_the_strut_to_the_commanded_attachment`, compared measured
+poses one step after the retarget; it is replaced by the target comparison in
+item 4, because a physics backend reaches the target only through its solver.
+`test_a_retarget_batch_is_atomic_with_one_flag_per_update` now judges whether
+an update was applied after letting the backend settle for 0.2 s, for the same
+reason. `tests/surface_fixtures.py` gained
+opt-in options (`lift`, `contact_links`, `wheel_effort_nm`, `node_asset`,
+`strut_asset`); its defaults are unchanged.
+
+**3b, to do:** the `ball` pool (§7.3), wheel-driven sliding from measured wheel
+rates (§11), and the residual weld wrench during a steady slide (§7.4).
