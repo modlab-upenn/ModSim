@@ -1,0 +1,722 @@
+"""Continuous docking Phase 3 on MuJoCo: retarget, convergence, loops, snapping and loads.
+
+The scenes use the synthetic sphere/strut pack with MuJoCo-compilable assets
+(``surface_assets``): a sphere node and a strut with a body and two wheels.
+Gravity is off throughout, so every load on a weld is one the test applies.
+"""
+
+# ruff: noqa: E402 -- optional MuJoCo must be skipped before backend imports
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
+
+import numpy as np
+
+from modsim.backends.base import ConnectionRetarget
+from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
+from modsim.core.ids import ConnectionId, ConnectorInstanceId, ConstraintHandle, ModuleInstanceId
+from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
+from modsim.core.snapshot import ConstraintWrench
+from modsim.core.transforms import (
+    Transform,
+    Vec3,
+    angle_between,
+    quat_angle,
+    quat_from_axis_angle,
+    vec_cross,
+    vec_dot,
+    vec_norm,
+    vec_scale,
+    vec_sub,
+)
+from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
+from modsim.robot_packs.schema import AlignmentMode, SurfaceRealization
+from modsim.runtime.session import RuntimeSession
+from modsim.runtime.surface_slide import SurfaceSlideCommand
+from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
+from modsim_backend_mujoco.scene import body_name
+from modsim_backend_mujoco.welds import (
+    RELPOSE_POSITION,
+    RELPOSE_ROTATION,
+    ContactExclusionPool,
+    ContactExclusionPoolExhaustedError,
+    body_relative_transform,
+    collision_signature,
+)
+from surface_assets import STRUT_CONTACT_LINKS, wheeled_surface_pack
+from surface_fixtures import HALF_LENGTH_M, NODE, strut_id, strut_pose, surface_scene
+
+pytestmark = pytest.mark.mujoco
+
+RADIUS_M = 0.12
+SHELL = ConnectorInstanceId("node_0/shell")
+UPPER = ConnectorInstanceId("strut_0/upper")
+STRUT = strut_id(0)
+DOWN: Vec3 = (0.0, 0.0, -1.0)
+STEP_S = 0.001
+
+
+def _loaded(tmp_path: Path, example_pack_dir: Path, **options: Any) -> LoadedRobotPack:
+    base = RobotPackLoader().load(example_pack_dir)
+    return wheeled_surface_pack(base, tmp_path / "pack", radius_m=RADIUS_M, **options)
+
+
+def _session(
+    loaded: LoadedRobotPack, *struts: Transform, timestep_s: float = STEP_S
+) -> tuple[RuntimeSession, MuJoCoBackendAdapter]:
+    scene = surface_scene(*(struts or (strut_pose(DOWN, radius_m=RADIUS_M),)))
+    scene = scene.with_world(WorldSettings(gravity_m_s2=(0.0, 0.0, 0.0), timestep_s=timestep_s))
+    session = RuntimeSession.create(loaded, scene, "mujoco")
+    adapter = session.adapter
+    assert isinstance(adapter, MuJoCoBackendAdapter)
+    return session, adapter
+
+
+def _dock(session: RuntimeSession) -> tuple[DockCommitted, ...]:
+    for proposal in session.proposals():
+        session.request_dock(proposal.connector_a, proposal.connector_b)
+    events = session.step(STEP_S)
+    return tuple(event for event in events if isinstance(event, DockCommitted))
+
+
+def _signature(adapter: MuJoCoBackendAdapter, module: ModuleInstanceId, link: str) -> int:
+    return collision_signature(
+        adapter.model.body(body_name(module, link)).id,
+        adapter.model.body(body_name(NODE, "base_link")).id,
+    )
+
+
+# ----------------------------------------------------------------------
+# contact-exclusion slots for multi-body struts (14.5)
+# ----------------------------------------------------------------------
+
+
+def test_a_multi_body_strut_docks_as_driven_fixed_and_excludes_every_contact_link(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    session, adapter = _session(_loaded(tmp_path, example_pack_dir))
+    try:
+        assert adapter._require_compiled().exclusions_per_weld == 1 + len(STRUT_CONTACT_LINKS)
+
+        (committed,) = _dock(session)
+
+        assert committed.realization is SurfaceRealization.DRIVEN_FIXED
+        expected = {_signature(adapter, STRUT, link) for link in STRUT_CONTACT_LINKS}
+        active = {int(value) for value in adapter.model.exclude_signature if value}
+        assert active == expected
+
+        session.request_undock(committed.connection_id)
+        assert any(isinstance(event, UndockCommitted) for event in session.step(STEP_S))
+        assert not adapter.model.exclude_signature.any()
+        assert adapter._contact_exclusions.in_use == 0
+        assert adapter.weld_pool.in_use == 0
+    finally:
+        session.shutdown()
+
+
+def test_the_exclusion_reservation_fills_every_weld_slot_at_once(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """Every weld slot can hold a multi-body strut, so the pool never runs dry first."""
+    struts = (
+        strut_pose(DOWN, radius_m=RADIUS_M),
+        strut_pose((1.0, 0.0, 0.0), radius_m=RADIUS_M),
+        strut_pose((0.0, 1.0, 0.0), radius_m=RADIUS_M),
+    )
+    session, adapter = _session(_loaded(tmp_path, example_pack_dir), *struts)
+    try:
+        committed = _dock(session)
+        assert len(committed) == 3
+        assert {event.realization for event in committed} == {SurfaceRealization.DRIVEN_FIXED}
+        assert adapter._contact_exclusions.in_use == 3 * len(STRUT_CONTACT_LINKS)
+        assert adapter._contact_exclusions.capacity == adapter.weld_pool.capacity * (
+            1 + len(STRUT_CONTACT_LINKS)
+        )
+    finally:
+        session.shutdown()
+
+
+def test_a_multi_pair_exclusion_claim_is_all_or_nothing() -> None:
+    pool = ContactExclusionPool.over(tuple(range(4)))
+    first = pool.claim_pairs(ConstraintHandle("a"), ((1, 2), (2, 1), (1, 3)))
+    assert len(first) == 2, "pairs with one signature share an entry"
+
+    with pytest.raises(ContactExclusionPoolExhaustedError, match="needs 3"):
+        pool.claim_pairs(ConstraintHandle("b"), ((4, 5), (4, 6), (4, 7)))
+    assert pool.in_use == 2
+
+    assert pool.signatures_of(ConstraintHandle("a")) == (
+        collision_signature(1, 2),
+        collision_signature(1, 3),
+    )
+    assert len(pool.release(ConstraintHandle("a"))) == 2
+    assert pool.in_use == 0
+    assert pool.signatures_of(ConstraintHandle("a")) == ()
+
+
+# ----------------------------------------------------------------------
+# side-A nominal snapping (12, 14.4)
+# ----------------------------------------------------------------------
+
+
+def test_a_lone_struts_nominal_surface_dock_moves_the_strut_and_not_the_node(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    loaded = _loaded(
+        tmp_path,
+        example_pack_dir,
+        magnet={"docking_policy": {"alignment": "nominal", "redock_cooldown_s": 0.2}},
+    )
+    pose = strut_pose(
+        DOWN,
+        radius_m=RADIUS_M,
+        gap_m=0.0015,
+        spin_rad=0.4,
+        tilt_axis=(1.0, 0.0, 0.0),
+        tilt_rad=0.06,
+    )
+    session, _ = _session(loaded, pose)
+    try:
+        node_before = session.world.module(NODE).pose
+        (committed,) = _dock(session)
+        assert committed.attachment is not None
+        # The event records the measured contact; the snap shows at the next ingest.
+        assert committed.alignment is AlignmentMode.NOMINAL
+        assert not committed.nominal_alignment_withheld
+
+        for _ in range(100):
+            session.step(STEP_S, process_connectors=False)
+        attachment = session.world.surface_attachment(committed.connection_id)
+        assert attachment is not None
+        assert attachment.seat_gap_m == pytest.approx(0.0, abs=1e-6)
+        assert attachment.spin_rad == pytest.approx(committed.attachment.spin_rad, abs=1e-6)
+        point = session.world.connector(UPPER)
+        # Seated below the node, the upper docking axis points straight up at its centre.
+        tilt = angle_between(point.world_docking_axis, (0.0, 0.0, 1.0))
+        assert tilt == pytest.approx(0.0, abs=1e-6), "the snap kept the strut's tilt"
+        assert session.world.module(NODE).pose.is_close(
+            node_before, position_tolerance_m=1e-9, orientation_tolerance_rad=1e-9
+        ), "the snap moved the node"
+    finally:
+        session.shutdown()
+
+
+# ----------------------------------------------------------------------
+# retarget and its wrench (7.2)
+# ----------------------------------------------------------------------
+
+
+def _retarget(
+    session: RuntimeSession, connection: ConnectionId, angle: float
+) -> ConnectionRetarget:
+    """A retarget that slides the attachment by ``angle`` about the shell's x axis and spins it."""
+    runtime = session.world.connections[connection]
+    attachment = session.world.surface_attachment(connection)
+    assert attachment is not None
+    slide = Transform(rotation=quat_from_axis_angle((1.0, 0.0, 0.0), angle))
+    spin = Transform(rotation=quat_from_axis_angle((0.0, 0.0, 1.0), 2 * angle))
+    shell = session.world.connector(runtime.connector_b)
+    return ConnectionRetarget(
+        handle=runtime.constraint_handle,
+        connector_a_local=session.world.connector(runtime.connector_a).local_pose,
+        connector_b_local=shell.local_pose.compose(slide)
+        .compose(attachment.frame_local)
+        .compose(spin),
+        relative_transform=runtime.relative_transform,
+    )
+
+
+def test_a_retarget_rewrites_only_the_weld_relpose(tmp_path: Path, example_pack_dir: Path) -> None:
+    """No body is moved directly: the new pose lives in ``eq_data`` until the solver acts."""
+    session, adapter = _session(_loaded(tmp_path, example_pack_dir))
+    try:
+        (committed,) = _dock(session)
+        handle = session.world.connections[committed.connection_id].constraint_handle
+        slot = adapter.weld_pool.slot_for(handle)
+        assert slot is not None
+        update = _retarget(session, committed.connection_id, 0.3)
+        model, data = adapter._require_loaded()
+        qpos, qvel = data.qpos.copy(), data.qvel.copy()
+
+        assert adapter.retarget_physical_connections((update,)) == (True,)
+
+        relative = body_relative_transform(
+            update.connector_a_local, update.connector_b_local, update.relative_transform
+        )
+        np.testing.assert_allclose(
+            model.eq_data[slot.equality_id, RELPOSE_POSITION], relative.translation, atol=1e-15
+        )
+        np.testing.assert_allclose(
+            model.eq_data[slot.equality_id, RELPOSE_ROTATION], relative.rotation, atol=1e-15
+        )
+        np.testing.assert_array_equal(data.qpos, qpos)
+        np.testing.assert_array_equal(data.qvel, qvel)
+    finally:
+        session.shutdown()
+
+
+# ----------------------------------------------------------------------
+# convergence onto a retargeted pose (7.2)
+# ----------------------------------------------------------------------
+
+TIME_CONSTANT_S = 0.01
+"""The reserved welds' solref time constant in these scenes (``constraint_time_constant_s``)."""
+CONTROL_STEP_S = 0.01
+CONVERGENCE_M = 1e-4
+CONVERGENCE_STEPS = round(5 * TIME_CONSTANT_S / STEP_S)
+"""Five constraint time constants, in internal steps."""
+
+
+class _RecordingAdapter(MuJoCoBackendAdapter):
+    """Keeps every accepted retarget, so a test knows the target the weld is driven to."""
+
+    __slots__ = ("accepted",)
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        self.accepted: list[ConnectionRetarget] = []
+
+    def retarget_physical_connections(
+        self, updates: tuple[ConnectionRetarget, ...]
+    ) -> tuple[bool, ...]:
+        flags = super().retarget_physical_connections(updates)
+        self.accepted.extend(u for u, ok in zip(updates, flags, strict=True) if ok)
+        return flags
+
+
+def _sliding_session(
+    tmp_path: Path, example_pack_dir: Path
+) -> tuple[RuntimeSession, ConnectionId, _RecordingAdapter]:
+    adapter = _RecordingAdapter(constraint_time_constant_s=TIME_CONSTANT_S)
+    scene = surface_scene(strut_pose(DOWN, radius_m=RADIUS_M)).with_world(
+        WorldSettings(gravity_m_s2=(0.0, 0.0, 0.0), timestep_s=STEP_S)
+    )
+    session = RuntimeSession.create(_loaded(tmp_path, example_pack_dir), scene, adapter)
+    (committed,) = _dock(session)
+    return session, committed.connection_id, adapter
+
+
+def _tracking_error(adapter: MuJoCoBackendAdapter, update: ConnectionRetarget) -> float:
+    """Return how far the strut's connector is from where ``update`` puts it, in metres."""
+    node = adapter._body_world_transform(adapter.model.body(body_name(NODE, "base_link")).id)
+    expected = node.compose(update.connector_b_local).compose(update.relative_transform.inverse())
+    actual = adapter._connector_world_transform(UPPER)
+    return vec_norm(vec_sub(actual.translation, expected.translation))
+
+
+def _slide_command(speed_m_s: float) -> SurfaceSlideCommand:
+    return SurfaceSlideCommand(
+        tangential_velocity_m_s=(speed_m_s, 0.0), spin_rate_rad_s=2 * speed_m_s / RADIUS_M
+    )
+
+
+def test_a_step_slide_converges_within_five_time_constants(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """One slide step jumps the target 0.25 mm; the strut is within 0.1 mm of it after 5 tau.
+
+    MuJoCo's weld settles with a slow tail (about a fifth of the jump still
+    rings at 6 to 10 tau with this geometry), so the error is checked from 5 tau
+    to 20 tau, not only at 5 tau.
+    """
+    session, connection, adapter = _sliding_session(tmp_path, example_pack_dir)
+    try:
+        session.set_surface_slide(connection, _slide_command(0.025))
+        session.step(CONTROL_STEP_S)
+        session.clear_surface_slide()
+        (update,) = adapter.accepted
+        jump = _tracking_error(adapter, update)
+        assert jump > 2e-4, "the step should start well outside the tolerance"
+
+        errors: list[float] = []
+        for _ in range(4 * CONVERGENCE_STEPS):
+            session.step(STEP_S)
+            errors.append(_tracking_error(adapter, update))
+
+        assert len(adapter.accepted) == 1
+        assert max(errors[CONVERGENCE_STEPS - 1 :]) < CONVERGENCE_M
+    finally:
+        session.shutdown()
+
+
+def test_a_constant_velocity_slide_reaches_each_target_within_five_time_constants(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """At 20 mm/s the strut lags about 2 to 2.5 tau, so it passes every target in 5 tau.
+
+    The distance to the latest target is about that lag times the speed
+    (around 0.5 mm here); the bound is on the delay, as the closest of the
+    targets commanded during the last five time constants.
+    """
+    session, connection, adapter = _sliding_session(tmp_path, example_pack_dir)
+    try:
+        session.set_surface_slide(connection, _slide_command(0.02))
+        worst = 0.0
+        for index in range(6 * CONVERGENCE_STEPS):
+            session.step(STEP_S)
+            assert session.surface_slide_report.refusals == ()
+            if index < CONVERGENCE_STEPS:
+                continue
+            window = adapter.accepted[-CONVERGENCE_STEPS:]
+            worst = max(worst, min(_tracking_error(adapter, update) for update in window))
+        assert worst < CONVERGENCE_M
+    finally:
+        session.shutdown()
+
+
+# ----------------------------------------------------------------------
+# a closed loop of connections (7.2)
+# ----------------------------------------------------------------------
+
+LOOP_OFFSET_M = 0.04
+"""Each strut's distance from the line joining the two node centres."""
+LOOP_TILT_TOLERANCE_RAD = 0.5
+LOOP_RATE_RAD_S = 0.5
+LOOP_DURATION_S = 1.0
+
+
+def test_a_closed_loop_of_two_struts_on_two_nodes_slides(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """Two struts bridge two nodes; their upper attachments orbit node 0 together.
+
+    The mock refuses this retarget because moving one side would tear the
+    loop; MuJoCo's solver resolves it, carrying node 1 and both struts round
+    node 0's z axis as one rigid body.
+    """
+    acceptance = {
+        "acceptance_region": {
+            "shape": "sphere",
+            "position_tolerance_m": 0.003,
+            "orientation_tolerance_rad": LOOP_TILT_TOLERANCE_RAD,
+            "max_relative_velocity_m_s": 0.05,
+        }
+    }
+    surface = {
+        "shape": "sphere",
+        "center_m": [0.0, 0.0, 0.0],
+        "radius_m": RADIUS_M,
+        "capacity": 4,
+        "min_separation_rad": 0.4,
+    }
+    loaded = _loaded(
+        tmp_path, example_pack_dir, shell=acceptance | {"surface": surface}, magnet=acceptance
+    )
+    height = math.sqrt(RADIUS_M**2 - LOOP_OFFSET_M**2)
+    span = 2 * HALF_LENGTH_M + 2 * height
+    other_node = ModuleInstanceId("node_1")
+    scene = SceneSpec.of(
+        (
+            ModulePlacement(NODE, "node", Transform(translation=(0.0, 0.0, span))),
+            ModulePlacement(other_node, "node", Transform.identity()),
+            ModulePlacement(
+                strut_id(0), "strut", Transform(translation=(LOOP_OFFSET_M, 0.0, span / 2))
+            ),
+            ModulePlacement(
+                strut_id(1), "strut", Transform(translation=(-LOOP_OFFSET_M, 0.0, span / 2))
+            ),
+        )
+    ).with_world(WorldSettings(gravity_m_s2=(0.0, 0.0, 0.0), timestep_s=STEP_S))
+    session = RuntimeSession.create(loaded, scene, "mujoco")
+    try:
+        committed = _dock(session)
+        assert len(committed) == 4
+        assert {event.realization for event in committed} == {SurfaceRealization.DRIVEN_FIXED}
+        uppers = [e.connection_id for e in committed if str(e.connection_id).endswith("/upper")]
+        assert len(uppers) == 2
+
+        def azimuth(connection: ConnectionId) -> float:
+            attachment = session.world.surface_attachment(connection)
+            assert attachment is not None
+            return math.atan2(attachment.normal_local[1], attachment.normal_local[0])
+
+        start = {connection: azimuth(connection) for connection in uppers}
+        for connection in uppers:
+            # A rigid turn about node 0's z axis, written in the attachment frame,
+            # where it is the same at every instant of the turn.
+            attachment = session.world.surface_attachment(connection)
+            assert attachment is not None
+            frame = attachment.frame_local
+            velocity = vec_scale(vec_cross((0.0, 0.0, 1.0), frame.translation), LOOP_RATE_RAD_S)
+            session.set_surface_slide(
+                connection,
+                SurfaceSlideCommand(
+                    tangential_velocity_m_s=(
+                        vec_dot(velocity, frame.apply_direction((1.0, 0.0, 0.0))),
+                        vec_dot(velocity, frame.apply_direction((0.0, 1.0, 0.0))),
+                    ),
+                    spin_rate_rad_s=LOOP_RATE_RAD_S * frame.apply_direction((0.0, 0.0, 1.0))[2],
+                ),
+            )
+
+        events: list[Event] = []
+        peak_n = 0.0
+        for _ in range(round(LOOP_DURATION_S / CONTROL_STEP_S)):
+            events.extend(session.step(CONTROL_STEP_S))
+            assert session.surface_slide_report.refusals == ()
+            wrenches = session.adapter.snapshot().constraint_wrenches.values()
+            peak_n = max(peak_n, *(wrench.force_magnitude_n for wrench in wrenches))
+        session.clear_surface_slide()
+        for _ in range(20):
+            events.extend(session.step(CONTROL_STEP_S))
+
+        assert not [e for e in events if isinstance(e, (ConnectorOverloaded, UndockCommitted))]
+        assert len(session.world.connections) == 4
+        turned = LOOP_RATE_RAD_S * LOOP_DURATION_S
+        for connection in uppers:
+            assert azimuth(connection) - start[connection] == pytest.approx(turned, abs=5e-3)
+        relative = session.world.module(other_node).pose.relative_to(
+            session.world.module(NODE).pose
+        )
+        assert quat_angle(relative.rotation) == pytest.approx(turned, abs=5e-3)
+        assert relative.apply_direction((1.0, 0.0, 0.0))[1] > 0.0, "node 1 turned the wrong way"
+        assert peak_n < 1.0, "the loop fought its own retarget"
+    finally:
+        session.shutdown()
+
+
+def test_a_hinge_or_unknown_handle_is_refused_with_a_reason(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    session, adapter = _session(_loaded(tmp_path, example_pack_dir))
+    try:
+        (committed,) = _dock(session)
+        valid = _retarget(session, committed.connection_id, 0.1)
+        unknown = ConnectionRetarget(
+            handle=ConstraintHandle("weld:no_such"),
+            connector_a_local=valid.connector_a_local,
+            connector_b_local=valid.connector_b_local,
+            relative_transform=valid.relative_transform,
+        )
+        assert adapter.refusal_reason(valid) is None
+        assert "holds no weld" in (adapter.refusal_reason(unknown) or "")
+        assert adapter.retarget_physical_connections((valid, unknown)) == (True, False)
+    finally:
+        session.shutdown()
+
+
+def _solver_generalized_force(adapter: MuJoCoBackendAdapter, equality: int) -> np.ndarray:
+    """Return ``J.T @ f`` over one weld's equality rows."""
+    model, data = adapter._require_loaded()
+    nefc, nv = data.nefc, model.nv
+    jacobian = np.asarray(data.efc_J[: nefc * nv]).reshape(nefc, nv)
+    rows = [
+        row
+        for row in range(nefc)
+        if data.efc_type[row] == mujoco.mjtConstraint.mjCNSTR_EQUALITY
+        and int(data.efc_id[row]) == equality
+    ]
+    assert len(rows) == 6
+    return jacobian[rows].T @ data.efc_force[rows]
+
+
+def _wrench_generalized_force(
+    adapter: MuJoCoBackendAdapter, wrench: ConstraintWrench
+) -> np.ndarray:
+    """Return ``Jp.T @ F + Jr.T @ M`` for the wrench applied to the strut at its connector."""
+    model, data = adapter._require_loaded()
+    body = adapter.model.body(body_name(STRUT, "base_link")).id
+    point = adapter._connector_world_transform(UPPER).translation
+    jacp = np.zeros((3, model.nv))
+    jacr = np.zeros((3, model.nv))
+    mujoco.mj_jac(model, data, jacp, jacr, np.asarray(point), body)
+    assert wrench.torque_nm is not None
+    return jacp.T @ np.asarray(wrench.force_n) + jacr.T @ np.asarray(wrench.torque_nm)
+
+
+def test_a_retargeted_welds_wrench_reproduces_the_solver_force_on_the_strut(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """As in test_mujoco_wrenches.py: ``J.T @ f`` equals the reported wrench's generalized force."""
+    session, adapter = _session(_loaded(tmp_path, example_pack_dir), timestep_s=0.0005)
+    try:
+        model, data = adapter._require_loaded()
+        model.opt.jacobian = mujoco.mjtJacobian.mjJAC_DENSE
+        (committed,) = _dock(session)
+        handle = session.world.connections[committed.connection_id].constraint_handle
+        assert adapter.retarget_physical_connections(
+            (_retarget(session, committed.connection_id, 0.4),)
+        ) == (True,)
+        adapter.set_module_twist(NODE, angular_rad_s=(0.3, 0.2, 0.4))
+        adapter.apply_module_wrench(STRUT, force_n=(0.7, 3.0, -1.2), torque_nm=(0.04, -0.03, 0.05))
+        adapter.apply_module_wrench(NODE, force_n=(-0.2, 0.5, 0.4), torque_nm=(-0.02, 0.01, 0.0))
+        session.step(0.05, process_connectors=False)
+        mujoco.mj_forward(model, data)
+        wrench = adapter._constraint_forces(data)[handle]
+        slot = adapter.weld_pool.slot_for(handle)
+        assert slot is not None
+
+        solver = _solver_generalized_force(adapter, slot.equality_id)
+        reported = _wrench_generalized_force(adapter, wrench)
+        _, _, dof = adapter._free_joint(STRUT)
+        dofs = slice(dof, dof + 6)
+
+        assert wrench.force_magnitude_n > 0.1
+        assert wrench.torque_magnitude_nm is not None and wrench.torque_magnitude_nm > 1e-3
+        np.testing.assert_allclose(reported[dofs], solver[dofs], rtol=1e-9, atol=1e-10)
+    finally:
+        session.shutdown()
+
+
+# ----------------------------------------------------------------------
+# per-axis overload (8.1, A5)
+# ----------------------------------------------------------------------
+
+BREAK_LIMITS = {
+    "max_normal_force_n": 4.0,
+    "max_shear_force_n": 4.0,
+    "max_bending_moment_nm": 0.08,
+    "max_torsion_moment_nm": 0.08,
+}
+QUANTITY_OF_LIMIT = {
+    "max_normal_force_n": "normal_force",
+    "max_shear_force_n": "shear_force",
+    "max_bending_moment_nm": "bending_moment",
+    "max_torsion_moment_nm": "torsion_moment",
+}
+
+
+def _limited(tmp_path: Path, example_pack_dir: Path) -> LoadedRobotPack:
+    return _loaded(
+        tmp_path,
+        example_pack_dir,
+        realizations=("driven_fixed",),
+        magnet={"docking_policy": {"redock_cooldown_s": 0.2, "break_limits": BREAK_LIMITS}},
+    )
+
+
+def _load_about_connector(
+    session: RuntimeSession,
+    adapter: MuJoCoBackendAdapter,
+    force_n: Vec3,
+    moment_nm: Vec3,
+) -> None:
+    """Load the strut with a wrench about its connector and balance it on the node.
+
+    ``force_n`` and ``moment_nm`` are the external wrench on the strut, about
+    the upper connector's origin. The node gets the opposite wrench about the
+    same point, so the pair stays in equilibrium and the weld carries exactly
+    the strut's load: the connection applies ``-force_n`` and ``-moment_nm``
+    to the strut.
+    """
+    connector = session.world.connector(UPPER).world_pose.translation
+    strut = session.world.module(STRUT).pose.translation
+    node = session.world.module(NODE).pose.translation
+    # xfrc_applied acts at each body's centre of mass, which is its origin here.
+    strut_torque = vec_sub(moment_nm, vec_cross(vec_sub(strut, connector), force_n))
+    reverse = (-force_n[0], -force_n[1], -force_n[2])
+    reverse_moment = (-moment_nm[0], -moment_nm[1], -moment_nm[2])
+    node_torque = vec_sub(reverse_moment, vec_cross(vec_sub(node, connector), reverse))
+    adapter.apply_module_wrench(STRUT, force_n=force_n, torque_nm=strut_torque)
+    adapter.apply_module_wrench(NODE, force_n=reverse, torque_nm=node_torque)
+
+
+RAMP_STEPS = 400
+"""Steps over which a test load rises from zero, keeping the weld quasi-static.
+
+A load applied in one step is first met by about 0.9 of itself (MuJoCo's
+constraint impedance), and translational and rotational rows respond
+differently, so a sudden shear force reads briefly as a bending moment. A ramp
+keeps every axis within a fraction of a percent of the static wrench.
+"""
+
+
+def _ramp(
+    session: RuntimeSession,
+    adapter: MuJoCoBackendAdapter,
+    force_n: Vec3,
+    moment_nm: Vec3,
+    *,
+    hold_steps: int = 0,
+) -> list[Event]:
+    """Raise the balanced load linearly to its full value, then hold it.
+
+    Stops at the first overload, so the reported value is the load at which
+    the connection let go.
+    """
+    events: list[Event] = []
+    for index in range(1, RAMP_STEPS + hold_steps + 1):
+        fraction = min(1.0, index / RAMP_STEPS)
+        _load_about_connector(
+            session,
+            adapter,
+            (force_n[0] * fraction, force_n[1] * fraction, force_n[2] * fraction),
+            (moment_nm[0] * fraction, moment_nm[1] * fraction, moment_nm[2] * fraction),
+        )
+        step = session.step(STEP_S)
+        events.extend(step)
+        if any(isinstance(event, ConnectorOverloaded) for event in step):
+            break
+    return events
+
+
+# The strut sits below the node, so its upper docking axis is world +z and
+# points toward the node. An external -z force on the strut pulls it away:
+# the connection then applies +z to the strut, which is tension.
+@pytest.mark.parametrize(
+    ("force", "moment", "limit", "expected"),
+    [
+        ((0.0, 0.0, -8.0), (0.0, 0.0, 0.0), "max_normal_force_n", 8.0),
+        ((6.0, -4.5, 0.0), (0.0, 0.0, 0.0), "max_shear_force_n", 7.5),
+        ((0.0, 0.0, 0.0), (0.12, 0.09, 0.0), "max_bending_moment_nm", 0.15),
+        ((0.0, 0.0, 0.0), (0.0, 0.0, -0.15), "max_torsion_moment_nm", 0.15),
+    ],
+)
+def test_a_load_along_one_axis_breaks_only_on_that_axis(
+    tmp_path: Path,
+    example_pack_dir: Path,
+    force: Vec3,
+    moment: Vec3,
+    limit: str,
+    expected: float,
+) -> None:
+    session, adapter = _session(_limited(tmp_path, example_pack_dir))
+    try:
+        (committed,) = _dock(session)
+        events = _ramp(session, adapter, force, moment)
+
+        overloads = [event for event in events if isinstance(event, ConnectorOverloaded)]
+        assert len(overloads) == 1, overloads
+        (overload,) = overloads
+        assert overload.connection_id == committed.connection_id
+        assert overload.quantity == QUANTITY_OF_LIMIT[limit]
+        assert overload.limit_n == BREAK_LIMITS[limit]
+        # The load crosses the limit partway up the ramp to twice the limit.
+        assert BREAK_LIMITS[limit] < overload.measured_force_n < 1.02 * BREAK_LIMITS[limit]
+        assert expected == pytest.approx(2.0 * BREAK_LIMITS[limit], rel=0.1)
+        assert not session.world.connections
+    finally:
+        session.shutdown()
+
+
+def test_compression_beyond_the_normal_limit_never_breaks_but_tension_does(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """Only tension counts as normal load (review finding G3)."""
+    session, adapter = _session(_limited(tmp_path, example_pack_dir))
+    try:
+        (committed,) = _dock(session)
+        handle = session.world.connections[committed.connection_id].constraint_handle
+        # +z on the strut presses it into the node: three times the normal limit.
+        events = _ramp(session, adapter, (0.0, 0.0, 12.0), (0.0, 0.0, 0.0), hold_steps=200)
+
+        assert not [event for event in events if isinstance(event, ConnectorOverloaded)]
+        assert committed.connection_id in session.world.connections
+        wrench = adapter.snapshot().constraint_wrenches[handle]
+        assert wrench.force_n[2] == pytest.approx(-12.0, rel=0.01), "the weld carries compression"
+
+        events = _ramp(session, adapter, (0.0, 0.0, -12.0), (0.0, 0.0, 0.0))
+
+        (overload,) = (event for event in events if isinstance(event, ConnectorOverloaded))
+        assert overload.quantity == "normal_force"
+        limit = BREAK_LIMITS["max_normal_force_n"]
+        assert limit < overload.measured_force_n < 1.02 * limit
+    finally:
+        session.shutdown()

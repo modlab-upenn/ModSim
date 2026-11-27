@@ -103,7 +103,15 @@ def _magnet_type(realizations: Iterable[str]) -> dict[str, Any]:
     }
 
 
-def _point(connector_id: str, sign: float, *, contact: bool, drive: bool) -> dict[str, Any]:
+def _point(
+    connector_id: str,
+    sign: float,
+    *,
+    contact: bool,
+    drive: bool,
+    lift: bool = True,
+    contact_links: tuple[str, ...] = ("base_link",),
+) -> dict[str, Any]:
     connector: dict[str, Any] = {
         "id": connector_id,
         "connector_type": "magnet",
@@ -114,9 +122,10 @@ def _point(connector_id: str, sign: float, *, contact: bool, drive: bool) -> dic
         "approach_axis": [0.0, 0.0, sign],
     }
     if contact:
-        connector["surface_contact_links"] = ["base_link"]
+        connector["surface_contact_links"] = list(contact_links)
     if drive:
-        connector["magnet_height_joint"] = "lift_upper"
+        if lift:
+            connector["magnet_height_joint"] = "lift_upper"
         connector["surface_drive"] = {
             "model": "differential",
             "left_joint": "wheel_left",
@@ -127,8 +136,10 @@ def _point(connector_id: str, sign: float, *, contact: bool, drive: bool) -> dic
     return connector
 
 
-def _joint(joint_id: str, joint_type: str, axis: Vec3) -> dict[str, Any]:
-    return {
+def _joint(
+    joint_id: str, joint_type: str, axis: Vec3, effort_nm: float | None = None
+) -> dict[str, Any]:
+    joint: dict[str, Any] = {
         "id": joint_id,
         "source_joint_name": joint_id,
         "type": joint_type,
@@ -136,6 +147,10 @@ def _joint(joint_id: str, joint_type: str, axis: Vec3) -> dict[str, Any]:
         "child_link": f"{joint_id}_link",
         "axis": list(axis),
     }
+    if effort_nm is not None:
+        joint["control_modes"] = ["effort"]
+        joint["limits"] = {"max_effort_nm": effort_nm}
+    return joint
 
 
 def surface_pack(
@@ -146,6 +161,11 @@ def surface_pack(
     magnet: dict[str, Any] | None = None,
     articulated: bool = True,
     radius_m: float | None = None,
+    lift: bool = True,
+    contact_links: tuple[str, ...] = ("base_link",),
+    wheel_effort_nm: float | None = None,
+    node_asset: str | None = None,
+    strut_asset: str | None = None,
 ) -> RobotPack:
     """Return ``base`` (the generic cube pack) extended with node and strut modules.
 
@@ -155,10 +175,19 @@ def surface_pack(
     ``radius_m``, when given, sets the shell radius. The cube asset is 0.1 m wide, so a
     radius of at least about 0.11 m keeps a seated strut's cube clear of the
     node's cube in every direction.
+
+    The remaining options default to the original fixture. ``lift=False``
+    leaves out the lift joint (and the magnet-height joint that names it),
+    ``contact_links`` sets the upper connector's ``surface_contact_links``,
+    ``wheel_effort_nm`` makes both wheels effort-controlled, and
+    ``node_asset``/``strut_asset`` name a different mechanical asset for each
+    module type (see ``surface_assets`` for a MuJoCo-compilable pair).
     """
     data: dict[str, Any] = base.model_dump(mode="python")
     catalog = data["hardware_catalog"]
     asset = next(iter(catalog["module_types"].values()))["asset_ref"]
+    node_ref = node_asset or asset
+    strut_ref = strut_asset or asset
     shell_type = _shell_type() | (shell or {})
     if radius_m is not None:
         shell_type["surface"] = shell_type["surface"] | {"radius_m": radius_m}
@@ -168,7 +197,7 @@ def surface_pack(
     catalog["module_types"]["node"] = {
         "id": "node",
         "name": "Node",
-        "asset_ref": asset,
+        "asset_ref": node_ref,
         "root_link": "base_link",
         "mass_kg": 0.31,
         "joints": [],
@@ -188,38 +217,42 @@ def surface_pack(
     catalog["module_types"]["strut"] = {
         "id": "strut",
         "name": "Strut",
-        "asset_ref": asset,
+        "asset_ref": strut_ref,
         "root_link": "base_link",
         "mass_kg": 0.43,
         "joints": [
-            _joint("wheel_left", "continuous", (0.0, 1.0, 0.0)),
-            _joint("wheel_right", "continuous", (0.0, 1.0, 0.0)),
-            _joint("lift_upper", "prismatic", (0.0, 0.0, 1.0)),
+            _joint("wheel_left", "continuous", (0.0, 1.0, 0.0), wheel_effort_nm),
+            _joint("wheel_right", "continuous", (0.0, 1.0, 0.0), wheel_effort_nm),
+            *([_joint("lift_upper", "prismatic", (0.0, 0.0, 1.0))] if lift else []),
         ]
         if articulated
         else [],
         "connectors": [
-            _point("upper", 1.0, contact=True, drive=articulated),
+            _point(
+                "upper",
+                1.0,
+                contact=True,
+                drive=articulated,
+                lift=lift,
+                contact_links=contact_links,
+            ),
             _point("lower", -1.0, contact=False, drive=False),
         ],
         "capabilities": [],
     }
     for mapping in data["backend_mappings"].values():
         mapping["module_types"]["node"] = {
-            "asset_ref": asset,
+            "asset_ref": node_ref,
             "link_map": {"base_link": "base_link"},
             "joint_map": {},
             "connector_frame_map": {},
             "constraint_map": {},
         }
+        joint_names = ("wheel_left", "wheel_right", *(("lift_upper",) if lift else ()))
         mapping["module_types"]["strut"] = {
-            "asset_ref": asset,
+            "asset_ref": strut_ref,
             "link_map": {"base_link": "base_link"},
-            "joint_map": (
-                {name: name for name in ("wheel_left", "wheel_right", "lift_upper")}
-                if articulated
-                else {}
-            ),
+            "joint_map": {name: name for name in joint_names} if articulated else {},
             "connector_frame_map": {},
             "constraint_map": {},
         }
