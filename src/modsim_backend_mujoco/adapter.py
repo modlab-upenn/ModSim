@@ -403,34 +403,45 @@ class MuJoCoBackendAdapter:
     def _contact_exclusion_refusal(self, request: ConnectionRequest) -> str | None:
         """Explain why ``request.extra_contact_exclusions`` cannot be honoured, if so.
 
-        A weld already excludes contact between its two bodies, so a pair that
-        resolves to exactly those bodies is honoured. Any other pair would need
-        exclusion slots this adapter does not reserve, and a hinge keeps body
-        contact by design, so both are refused rather than ignored.
+        A weld honours every pair whose links resolve: each distinct body pair
+        claims one of the exclusion entries reserved with the weld slot
+        (``CompiledScene.exclusions_per_weld``), and a pair that is the weld's
+        own two bodies shares the entry every weld claims. A hinge keeps body
+        contact by design, so any exclusion on one is refused rather than
+        ignored.
         """
         if not request.extra_contact_exclusions:
             return None
+        if request.physical_connection.constraint is not PhysicalConstraintType.FIXED:
+            link_a, link_b = request.extra_contact_exclusions[0]
+            return (
+                f"the MuJoCo backend cannot exclude contact between '{link_a}' and "
+                f"'{link_b}' for a {request.physical_connection.constraint.value} "
+                "connection; only welds exclude contact"
+            )
         try:
-            welded = {
-                self._body_id(request.module_a, request.link_a),
-                self._body_id(request.module_b, request.link_b),
-            }
-            for link_a, link_b in request.extra_contact_exclusions:
-                pair = {
-                    self._body_id(request.module_a, link_a),
-                    self._body_id(request.module_b, link_b),
-                }
-                if request.physical_connection.constraint is not PhysicalConstraintType.FIXED or (
-                    pair != welded
-                ):
-                    return (
-                        f"the MuJoCo backend cannot exclude contact between '{link_a}' and "
-                        f"'{link_b}' for a {request.physical_connection.constraint.value} "
-                        "connection; it excludes only the two bodies of a weld"
-                    )
+            pairs = self._exclusion_pairs(request)
         except BackendError as error:
             return str(error)
+        per_weld = self._require_compiled().exclusions_per_weld
+        if len(pairs) > per_weld:
+            return (
+                f"the request needs {len(pairs)} contact exclusions but the MuJoCo backend "
+                f"reserves {per_weld} per weld for this scene"
+            )
         return None
+
+    def _exclusion_pairs(self, request: ConnectionRequest) -> tuple[tuple[int, int], ...]:
+        """Return the distinct body pairs a weld for ``request`` excludes, its own first."""
+        body_a = self._body_id(request.module_a, request.link_a)
+        body_b = self._body_id(request.module_b, request.link_b)
+        pairs = {frozenset((body_a, body_b)): (body_a, body_b)}
+        for link_a, link_b in request.extra_contact_exclusions:
+            first = self._body_id(request.module_a, link_a)
+            second = self._body_id(request.module_b, link_b)
+            if first != second:
+                pairs.setdefault(frozenset((first, second)), (first, second))
+        return tuple(pairs.values())
 
     def _create_weld(self, request: ConnectionRequest) -> ConnectionOutcome:
         """Claim and configure one reserved weld slot."""
@@ -452,8 +463,10 @@ class MuJoCoBackendAdapter:
         except WeldPoolExhaustedError as error:
             return ConnectionOutcome.refused(str(error))
         try:
-            exclusion = self._contact_exclusions.claim(handle, body_a, body_b)
-        except (ContactExclusionPoolExhaustedError, ValueError) as error:
+            exclusions = self._contact_exclusions.claim_pairs(
+                handle, self._exclusion_pairs(request)
+            )
+        except (ContactExclusionPoolExhaustedError, ValueError, BackendError) as error:
             self._welds.release(handle)
             return ConnectionOutcome.refused(str(error))
 
@@ -475,7 +488,8 @@ class MuJoCoBackendAdapter:
             model.eq_data[equality, RELPOSE_POSITION] = relative.translation
             model.eq_data[equality, RELPOSE_ROTATION] = relative.rotation
             model.eq_data[equality, TORQUE_SCALE] = RIGID_TORQUE_SCALE
-            _insert_exclusion(model, exclusion.signature)
+            for exclusion in exclusions:
+                _insert_exclusion(model, exclusion.signature)
             self._wrench_references[handle] = _wrench_reference(body_a, request)
             data.eq_active[equality] = 1
         except Exception:
@@ -548,9 +562,9 @@ class MuJoCoBackendAdapter:
         slot = self._welds.release(handle)
         if slot is not None:
             data.eq_active[slot.equality_id] = 0
-            signature = self._contact_exclusions.signature_of(handle)
+            signatures = self._contact_exclusions.signatures_of(handle)
             self._contact_exclusions.release(handle)
-            if signature is not None:
+            for signature in signatures:
                 _remove_exclusion(model, signature)
             return True
 

@@ -101,7 +101,14 @@ class CompiledScene:
     hinge_pool: tuple[tuple[int, int], ...] = ()
     """Pairs of inactive connect equalities reserved for runtime hinges."""
     contact_exclusion_pool: tuple[int, ...] = ()
-    """Ids reserved to suppress collision between each welded body pair."""
+    """Ids reserved to suppress collision between each welded body pair.
+
+    ``exclusions_per_weld`` entries are reserved for every weld slot: one for
+    the weld's own two bodies and one for each extra pair a ``driven_fixed``
+    surface request can name (docs/continuous_docking.md 7.4).
+    """
+    exclusions_per_weld: int = 1
+    """Reserved exclusion entries per weld slot."""
     static_contact_exclusions: tuple[int, ...] = ()
     """Authored exclusion signatures retained beside the runtime pool."""
     anisotropic_ground_geoms: tuple[int, ...] = ()
@@ -253,10 +260,11 @@ def build_scene(
     anisotropic_ground_geom_names = _add_ground_contact_pairs(spec) if ground else ()
     pool_names = _reserve_weld_pool(spec, module_types, weld_pool_size)
     hinge_pool_names = _reserve_hinge_pool(spec, module_types, hinge_pool_size)
+    exclusions_per_weld = exclusion_slots_per_weld(module_types)
     exclusion_pool_names = _reserve_contact_exclusion_pool(
         spec,
         module_types,
-        len(pool_names),
+        len(pool_names) * exclusions_per_weld,
     )
 
     try:
@@ -273,7 +281,28 @@ def build_scene(
         hinge_pool_names,
         exclusion_pool_names,
         anisotropic_ground_geom_names,
+        exclusions_per_weld,
     )
+
+
+def exclusion_slots_per_weld(module_types: dict[ModuleInstanceId, ModuleType]) -> int:
+    """Return how many contact-exclusion entries each weld slot needs.
+
+    A weld always excludes its own two bodies. A ``driven_fixed`` surface weld
+    may also exclude one pair per link in the point connector's
+    ``surface_contact_links`` (each against the single surface link), so the
+    largest such list among the scene's module types sets the reservation.
+    Packs without surface connectors keep one entry per weld, as before.
+    """
+    extra = max(
+        (
+            len(connector.surface_contact_links)
+            for module_type in module_types.values()
+            for connector in module_type.connectors
+        ),
+        default=0,
+    )
+    return 1 + extra
 
 
 def _add_ground(spec: mujoco.MjSpec, height_m: float) -> None:
@@ -489,7 +518,7 @@ def _reserve_contact_exclusion_pool(
     module_types: dict[ModuleInstanceId, ModuleType],
     size: int,
 ) -> tuple[str, ...]:
-    """Reserve one mutable collision-exclusion entry per weld slot."""
+    """Reserve ``size`` mutable collision-exclusion entries for the weld pool."""
     if not module_types or size == 0:
         return ()
     anchor = next(iter(module_types))
@@ -514,6 +543,7 @@ def _index(
     hinge_pool_names: tuple[tuple[str, str], ...],
     exclusion_pool_names: tuple[str, ...],
     anisotropic_ground_geom_names: tuple[str, ...],
+    exclusions_per_weld: int = 1,
 ) -> CompiledScene:
     """Resolve every ModSim identifier to a compiled MuJoCo id."""
     body_ids: dict[tuple[ModuleInstanceId, str], int] = {}
@@ -615,5 +645,6 @@ def _index(
         hinge_pool=tuple(hinge_pool),
         contact_exclusion_pool=tuple(exclusion_pool),
         static_contact_exclusions=static_exclusions,
+        exclusions_per_weld=exclusions_per_weld,
         anisotropic_ground_geoms=tuple(anisotropic_ground_geoms),
     )

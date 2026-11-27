@@ -191,13 +191,17 @@ class ContactExclusionPool:
     """Allocator over mutable collision-exclusion signatures.
 
     MuJoCo searches the model's exclusion signatures in sorted order. The pool
-    owns connection-to-signature bookkeeping; the adapter rewrites and sorts
-    the compiled array atomically after every claim or release.
+    owns connection-to-signature bookkeeping; the adapter rewrites the compiled
+    array after every claim or release. One connection may hold several
+    entries: a weld always excludes its own two bodies, and a ``driven_fixed``
+    surface weld also excludes each extra body pair its request names
+    (docs/continuous_docking.md 7.4). Entries are claimed and released
+    together, all or nothing.
     """
 
     slots: tuple[ContactExclusionSlot, ...] = ()
-    _by_handle: dict[ConstraintHandle, ContactExclusionSlot] = field(
-        default_factory=dict[ConstraintHandle, ContactExclusionSlot]
+    _by_handle: dict[ConstraintHandle, tuple[ContactExclusionSlot, ...]] = field(
+        default_factory=dict[ConstraintHandle, tuple[ContactExclusionSlot, ...]]
     )
     _free: LowestFreeIndex = field(init=False)
     _position: dict[int, int] = field(init=False)
@@ -223,7 +227,12 @@ class ContactExclusionPool:
     @property
     def in_use(self) -> int:
         """Number of entries currently suppressing a body pair."""
-        return len(self._by_handle)
+        return sum(len(slots) for slots in self._by_handle.values())
+
+    @property
+    def available(self) -> int:
+        """Number of entries that can still be claimed."""
+        return self.capacity - self.in_use
 
     @property
     def active_signatures(self) -> tuple[int, ...]:
@@ -237,37 +246,54 @@ class ContactExclusionPool:
         body_b: int,
     ) -> ContactExclusionSlot:
         """Reserve the lowest free entry for one welded body pair."""
+        return self.claim_pairs(handle, ((body_a, body_b),))[0]
+
+    def claim_pairs(
+        self,
+        handle: ConstraintHandle,
+        pairs: tuple[tuple[int, int], ...],
+    ) -> tuple[ContactExclusionSlot, ...]:
+        """Reserve one entry per distinct body pair for ``handle``, all or nothing.
+
+        Pairs with the same signature share one entry. Nothing is claimed if
+        any pair is invalid or the pool cannot hold them all.
+        """
         if handle in self._by_handle:
             raise ContactExclusionPoolExhaustedError(
                 f"constraint '{handle}' already holds a contact-exclusion slot"
             )
-        signature = collision_signature(body_a, body_b)
-        index = self._free.pop()
-        if index is not None:
+        signatures = tuple(dict.fromkeys(collision_signature(a, b) for a, b in pairs))
+        if not signatures:
+            raise ValueError("a contact-exclusion claim needs at least one body pair")
+        if len(signatures) > self.available:
+            raise ContactExclusionPoolExhaustedError(
+                f"constraint '{handle}' needs {len(signatures)} contact-exclusion slots but "
+                f"only {self.available} of {self.capacity} are free; raise weld_pool_size "
+                "when constructing the backend"
+            )
+        claimed: list[ContactExclusionSlot] = []
+        for signature in signatures:
+            index = self._free.pop()
+            assert index is not None  # checked against ``available`` above
             slot = self.slots[index]
             slot.handle = handle
             slot.signature = signature
-            self._by_handle[handle] = slot
-            return slot
-        raise ContactExclusionPoolExhaustedError(
-            f"all {self.capacity} reserved contact-exclusion slots are in use; "
-            "raise weld_pool_size when constructing the backend"
-        )
+            claimed.append(slot)
+        self._by_handle[handle] = tuple(claimed)
+        return tuple(claimed)
 
-    def release(self, handle: ConstraintHandle) -> ContactExclusionSlot | None:
-        """Free the entry held by ``handle``, if any."""
-        slot = self._by_handle.pop(handle, None)
-        if slot is None:
-            return None
-        slot.handle = None
-        slot.signature = 0
-        self._free.push(self._position[id(slot)])
-        return slot
+    def release(self, handle: ConstraintHandle) -> tuple[ContactExclusionSlot, ...]:
+        """Free every entry held by ``handle``; empty if it holds none."""
+        slots = self._by_handle.pop(handle, ())
+        for slot in slots:
+            slot.handle = None
+            slot.signature = 0
+            self._free.push(self._position[id(slot)])
+        return slots
 
-    def signature_of(self, handle: ConstraintHandle) -> int | None:
-        """Return the body-pair signature ``handle`` currently suppresses, if any."""
-        slot = self._by_handle.get(handle)
-        return None if slot is None else slot.signature
+    def signatures_of(self, handle: ConstraintHandle) -> tuple[int, ...]:
+        """Return the body-pair signatures ``handle`` currently suppresses."""
+        return tuple(slot.signature for slot in self._by_handle.get(handle, ()))
 
     def clear(self) -> None:
         """Release every entry."""
