@@ -10,6 +10,7 @@ attributable to the weld, not to the modules falling over.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -389,23 +390,57 @@ def test_docking_holds_through_an_asymmetric_rotation(latching_pack: LoadedRobot
     ), "the weld did not preserve the committed relative orientation"
 
 
+def _snap_request(
+    session: RuntimeSession,
+    first: ConnectorInstanceId,
+    second: ConnectorInstanceId,
+    snap_side: Literal["a", "b"],
+) -> ConnectionRequest:
+    """A nominal fixed request that mates ``first`` and ``second`` face to face.
+
+    The relative transform is the one two cubes 0.1 m apart along x have, so
+    a snap moves whichever side it names onto that pose.
+    """
+    connector_a = session.world.connector(first)
+    connector_b = session.world.connector(second)
+    module_relative = Transform.from_translation((0.1, 0.0, 0.0))
+    relative = (
+        connector_a.local_pose.inverse().compose(module_relative).compose(connector_b.local_pose)
+    )
+    return ConnectionRequest(
+        connection_id=connection_id(first, second),
+        module_a=connector_a.module_id,
+        link_a=connector_a.parent_link,
+        connector_a=first,
+        connector_a_local=connector_a.local_pose,
+        module_b=connector_b.module_id,
+        link_b=connector_b.parent_link,
+        connector_b=second,
+        connector_b_local=connector_b.local_pose,
+        relative_transform=relative,
+        physical_connection=PhysicalConnectionSpec(constraint=PhysicalConstraintType.FIXED),
+        snap_to_nominal=True,
+        snap_side=snap_side,
+    )
+
+
 @pytest.mark.parametrize("snap_side", ["a", "b"])
-def test_side_a_nominal_snapping_is_refused_and_side_b_still_welds(
+def test_a_nominal_snap_moves_only_the_side_it_names(
     latching_pack: LoadedRobotPack, snap_side: Literal["a", "b"]
 ) -> None:
-    """Continuous docking 14.4: MuJoCo snaps module B only until Phase 3.
+    """Continuous docking 5.3 and 14.4: side-A snapping moves module A, not module B.
 
-    A side-A snap must be refused before anything moves, so two-phase commit
-    reports the refusal instead of the wrong module being dragged.
+    Module B is rotated and offset, so the snapped pose is not the measured
+    one; after the snap the weld must hold the requested pose under physics.
     """
+    turned = Transform(
+        translation=(START_GAP_M, 0.02, -0.01),
+        rotation=quat_from_axis_angle((0.0, 0.0, 1.0), 0.2),
+    )
     placements = (
         ModulePlacement(instance_id=CUBE_0, module_type_id=MODULE_TYPE),
-        ModulePlacement(
-            instance_id=CUBE_1,
-            module_type_id=MODULE_TYPE,
-            # Apart, so the auto-latching pair does not dock by itself.
-            pose=Transform.from_translation((START_GAP_M, 0.0, 0.0)),
-        ),
+        # Apart, so the auto-latching pair does not dock by itself.
+        ModulePlacement(instance_id=CUBE_1, module_type_id=MODULE_TYPE, pose=turned),
     )
     session = RuntimeSession.create(
         latching_pack, SceneSpec(placements=placements), "mujoco", gravity=(0.0, 0.0, 0.0)
@@ -413,33 +448,62 @@ def test_side_a_nominal_snapping_is_refused_and_side_b_still_welds(
     adapter = session.adapter
     assert isinstance(adapter, MuJoCoBackendAdapter)
     session.step(0.0)
-    front = session.world.connector(FRONT_0)
-    rear = session.world.connector(REAR_1)
     before = {module: session.world.modules[module].pose for module in (CUBE_0, CUBE_1)}
-    request = ConnectionRequest(
-        connection_id=connection_id(FRONT_0, REAR_1),
-        module_a=CUBE_0,
-        link_a=front.parent_link,
-        connector_a=FRONT_0,
-        connector_a_local=front.local_pose,
-        module_b=CUBE_1,
-        link_b=rear.parent_link,
-        connector_b=REAR_1,
-        connector_b_local=rear.local_pose,
-        relative_transform=rear.world_pose.relative_to(front.world_pose),
-        physical_connection=PhysicalConnectionSpec(constraint=PhysicalConstraintType.FIXED),
-        snap_to_nominal=True,
-        snap_side=snap_side,
-    )
+    request = _snap_request(session, FRONT_0, REAR_1, snap_side)
 
     outcome = adapter.create_physical_connection(request)
+    assert outcome.success, outcome.detail
+    for _ in range(200):
+        session.step(STEP_S, process_connectors=False)
 
-    if snap_side == "b":
-        assert outcome.success
-        return
+    still, moved = (CUBE_1, CUBE_0) if snap_side == "a" else (CUBE_0, CUBE_1)
+    assert session.world.modules[still].pose.is_close(
+        before[still], position_tolerance_m=1e-6, orientation_tolerance_rad=1e-6
+    ), f"a side-{snap_side} snap moved the module it does not name"
+    assert not session.world.modules[moved].pose.is_close(before[moved])
+    front = session.world.connector(FRONT_0).world_pose
+    rear = session.world.connector(REAR_1).world_pose
+    assert rear.relative_to(front).is_close(
+        request.relative_transform, position_tolerance_m=1e-6, orientation_tolerance_rad=1e-6
+    )
+
+
+def test_a_side_a_snap_that_would_tear_a_loop_is_refused(
+    latching_pack: LoadedRobotPack,
+) -> None:
+    """Side A moves with everything connected to it, so a path back to B refuses the snap."""
+    cubes = tuple(ModuleInstanceId(f"generic_cube_{index}") for index in range(3))
+    placements = tuple(
+        ModulePlacement(
+            instance_id=cube,
+            module_type_id=MODULE_TYPE,
+            pose=Transform.from_translation((0.3 * index, 0.0, 0.0)),
+        )
+        for index, cube in enumerate(cubes)
+    )
+    session = RuntimeSession.create(
+        latching_pack, SceneSpec(placements=placements), "mujoco", gravity=(0.0, 0.0, 0.0)
+    )
+    adapter = session.adapter
+    assert isinstance(adapter, MuJoCoBackendAdapter)
+    session.step(0.0)
+
+    def front(index: int) -> ConnectorInstanceId:
+        return ConnectorInstanceId(f"generic_cube_{index}/front")
+
+    def rear(index: int) -> ConnectorInstanceId:
+        return ConnectorInstanceId(f"generic_cube_{index}/rear")
+
+    for index in (0, 1):
+        chain = _snap_request(session, front(index), rear(index + 1), "a")
+        assert adapter.create_physical_connection(replace(chain, snap_to_nominal=False)).success
+    before = {cube: session.world.modules[cube].pose for cube in cubes}
+
+    outcome = adapter.create_physical_connection(_snap_request(session, front(2), rear(0), "a"))
+
     assert not outcome.success
-    assert outcome.handle is None
-    assert "side-A nominal snapping is not implemented" in (outcome.detail or "")
-    session.step(STEP_S)
-    for module, pose in before.items():
-        assert session.world.modules[module].pose.is_close(pose)
+    assert "already connected" in (outcome.detail or "")
+    assert adapter.weld_pool.in_use == 2
+    session.step(0.0)
+    for cube, pose in before.items():
+        assert session.world.modules[cube].pose.is_close(pose)

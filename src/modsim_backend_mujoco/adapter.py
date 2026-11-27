@@ -73,11 +73,13 @@ class MuJoCoBackendAdapter:
     """Rigid-body physics backend built on MuJoCo."""
 
     __slots__ = (
+        "_body_modules",
         "_compiled",
         "_constraint_time_constant_s",
         "_contact_exclusions",
         "_data",
         "_forces",
+        "_free_joints",
         "_gravity",
         "_ground",
         "_ground_height_m",
@@ -147,6 +149,8 @@ class MuJoCoBackendAdapter:
         self._welds = WeldPool()
         self._hinges = HingePool()
         self._contact_exclusions = ContactExclusionPool()
+        self._body_modules: dict[int, ModuleInstanceId] = {}
+        self._free_joints: dict[ModuleInstanceId, tuple[int, int, int]] = {}
 
     # ------------------------------------------------------------------
     # BackendAdapter protocol
@@ -232,6 +236,8 @@ class MuJoCoBackendAdapter:
         self._hinges = HingePool.over(compiled.hinge_pool)
         self._contact_exclusions = ContactExclusionPool.over(compiled.contact_exclusion_pool)
         self._wrench_references = {}
+        self._body_modules = {body: module for (module, _), body in compiled.body_ids.items()}
+        self._free_joints = {}
         mujoco.mj_forward(compiled.model, self._data)
         self._after_forward(compiled.model, self._data)
         return compiled.handles
@@ -376,14 +382,7 @@ class MuJoCoBackendAdapter:
         kinds are refused instead of being approximated by a different joint.
         """
         constraint = request.physical_connection.constraint
-        if request.snap_to_nominal and request.snap_side != "b":
-            # Snapping side A (used by point-to-surface connections) is not
-            # implemented in this adapter yet; refuse rather than move the
-            # wrong module.
-            return ConnectionOutcome.refused(
-                "the MuJoCo backend snaps module B only; side-A nominal snapping is not implemented"
-            )
-        refusal = self._contact_exclusion_refusal(request)
+        refusal = self._snap_refusal(request) or self._contact_exclusion_refusal(request)
         if refusal is not None:
             return ConnectionOutcome.refused(refusal)
         if constraint is PhysicalConstraintType.FIXED:
@@ -584,6 +583,8 @@ class MuJoCoBackendAdapter:
         self._sample_layout = None
         self._forces = WrenchTable.empty()
         self._wrench_references = {}
+        self._body_modules = {}
+        self._free_joints = {}
         self._data = None
         self._scene = None
 
@@ -743,34 +744,60 @@ class MuJoCoBackendAdapter:
         ]
         return capture_wrenches(model, data, welds, hinges)
 
+    def _snap_refusal(self, request: ConnectionRequest) -> str | None:
+        """Explain why a nominal snap cannot be applied, before anything is claimed.
+
+        Snapping side A moves the rigid component welded to module A, so it is
+        refused when that component already reaches module B: moving it would
+        tear an existing connection.
+        """
+        if not request.snap_to_nominal or request.snap_side == "b":
+            return None
+        if request.module_b in self._component(request.module_a):
+            return (
+                "the MuJoCo backend cannot snap side A of a connection whose two modules "
+                "are already connected through other constraints"
+            )
+        return None
+
     def _snap_to_nominal(
         self,
         request: ConnectionRequest,
         body_a: int,
         body_b: int,
     ) -> None:
-        """Move module B so the requested connector poses coincide exactly.
+        """Move one side so the requested connector poses coincide exactly.
 
-        Velocity is cleared along with the pose. Writing a pose mid-simulation
-        without doing so leaves the old velocity attached to a body that has
-        just teleported, which injects energy the solver then has to absorb.
+        ``snap_side == "b"`` (the default) moves module B on its own, as
+        before. ``"a"`` moves module A and everything already connected to it
+        as one rigid component, which a point-to-surface dock uses so the
+        strut, not the node, moves (docs/continuous_docking.md 5.3);
+        ``_snap_refusal`` has already ruled out a loop back to module B.
+
+        Velocity is cleared along with the pose on side B. Writing a pose
+        mid-simulation without doing so leaves the old velocity attached to a
+        body that has just teleported, which injects energy the solver then has
+        to absorb. Side A's component is moved rigidly with its velocities
+        carried along. This is the only place the adapter moves bodies
+        directly; a later retarget leaves the motion to the solver.
         """
-        _, data = self._require_loaded()
-        pose_a = Transform(translation=_vec3(data.xpos[body_a]), rotation=_quat(data.xquat[body_a]))
-        pose_b = Transform(translation=_vec3(data.xpos[body_b]), rotation=_quat(data.xquat[body_b]))
+        relative = body_relative_transform(
+            request.connector_a_local,
+            request.connector_b_local,
+            request.relative_transform,
+        )
+        pose_a = self._body_world_transform(body_a)
+        pose_b = self._body_world_transform(body_b)
+        if request.snap_side == "a":
+            target_body_a = pose_b.compose(relative.inverse())
+            delta = target_body_a.compose(pose_a.inverse())
+            component = self._component(request.module_a)
+            self._move_modules(dict.fromkeys(component, delta))
+            return
         root_body_b, _, _ = self._free_joint(request.module_b)
-        root_pose_b = Transform(
-            translation=_vec3(data.xpos[root_body_b]),
-            rotation=_quat(data.xquat[root_body_b]),
-        )
+        root_pose_b = self._body_world_transform(root_body_b)
         root_to_body_b = pose_b.relative_to(root_pose_b)
-        target_body_b = pose_a.compose(
-            body_relative_transform(
-                request.connector_a_local,
-                request.connector_b_local,
-                request.relative_transform,
-            )
-        )
+        target_body_b = pose_a.compose(relative)
         # The constrained connector may live on an articulated child body.
         # Preserve that body's measured zero/current-configuration transform
         # relative to the module root when repositioning the whole module.
@@ -778,8 +805,66 @@ class MuJoCoBackendAdapter:
         # set_module_pose already runs mj_forward on the new pose.
         self.set_module_pose(request.module_b, target_root_b)
 
+    def _component(self, seed: ModuleInstanceId) -> frozenset[ModuleInstanceId]:
+        """Return the modules connected to ``seed`` by active welds and hinges."""
+        model, _ = self._require_loaded()
+        neighbours: dict[ModuleInstanceId, set[ModuleInstanceId]] = {}
+
+        def link(equality: int) -> None:
+            first = self._body_modules.get(int(model.eq_obj1id[equality]))
+            second = self._body_modules.get(int(model.eq_obj2id[equality]))
+            if first is None or second is None or first == second:
+                return
+            neighbours.setdefault(first, set()).add(second)
+            neighbours.setdefault(second, set()).add(first)
+
+        for slot in self._welds.slots:
+            if slot.handle is not None:
+                link(slot.equality_id)
+        for hinge in self._hinges.slots:
+            if hinge.handle is not None:
+                link(hinge.equality_ids[0])
+        component = {seed}
+        queue = [seed]
+        while queue:
+            for other in neighbours.get(queue.pop(), ()):
+                if other not in component:
+                    component.add(other)
+                    queue.append(other)
+        return frozenset(component)
+
+    def _move_modules(self, deltas: dict[ModuleInstanceId, Transform]) -> None:
+        """Apply a world-frame rigid motion to each module and refresh kinematics.
+
+        Each module's root free joint is moved by its ``delta``; articulated
+        joints keep their configuration, so the whole module moves rigidly.
+        The free joint's linear velocity is world-frame and turns with the
+        motion; its angular velocity is body-frame and is already carried
+        along.
+        """
+        if not deltas:
+            return
+        model, data = self._require_loaded()
+        for module, delta in deltas.items():
+            body, qpos, dof = self._free_joint(module)
+            root = Transform(translation=_vec3(data.xpos[body]), rotation=_quat(data.xquat[body]))
+            moved = delta.compose(root)
+            data.qpos[qpos : qpos + 3] = moved.translation
+            data.qpos[qpos + 3 : qpos + 7] = moved.rotation
+            data.qvel[dof : dof + 3] = quat_rotate(delta.rotation, _vec3(data.qvel[dof : dof + 3]))
+        mujoco.mj_forward(model, data)
+        self._after_forward(model, data)
+
     def _free_joint(self, module_id: ModuleInstanceId) -> tuple[int, int, int]:
         """Return ``(body id, qpos address, dof address)`` for a module's free joint."""
+        cached = self._free_joints.get(module_id)
+        if cached is not None:
+            return cached
+        found = self._find_free_joint(module_id)
+        self._free_joints[module_id] = found
+        return found
+
+    def _find_free_joint(self, module_id: ModuleInstanceId) -> tuple[int, int, int]:
         model, _ = self._require_loaded()
         compiled = self._require_compiled()
         for (candidate, _), body_id in compiled.body_ids.items():
