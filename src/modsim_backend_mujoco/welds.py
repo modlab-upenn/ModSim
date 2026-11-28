@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import heapq
 from dataclasses import dataclass, field
+from typing import ClassVar, Self
 
 from modsim.core.ids import ConstraintHandle
 from modsim.core.transforms import Transform
@@ -30,6 +31,10 @@ RIGID_TORQUE_SCALE = 1.0
 
 class WeldPoolExhaustedError(RuntimeError):
     """Raised when every reserved weld slot is already in use."""
+
+
+class BallPoolExhaustedError(RuntimeError):
+    """Raised when every reserved ball (single connect) slot is already in use."""
 
 
 class ContactExclusionPoolExhaustedError(RuntimeError):
@@ -105,6 +110,10 @@ class WeldSlot:
 class WeldPool:
     """Allocator over the equality constraints reserved at compile time."""
 
+    _KIND: ClassVar[str] = "weld"
+    _SIZE_OPTION: ClassVar[str] = "weld_pool_size"
+    _EXHAUSTED: ClassVar[type[RuntimeError]] = WeldPoolExhaustedError
+
     slots: tuple[WeldSlot, ...] = ()
     _by_handle: dict[ConstraintHandle, WeldSlot] = field(
         default_factory=dict[ConstraintHandle, WeldSlot]
@@ -117,7 +126,7 @@ class WeldPool:
         self._free = LowestFreeIndex(len(self.slots))
 
     @classmethod
-    def over(cls, equality_ids: tuple[int, ...]) -> WeldPool:
+    def over(cls, equality_ids: tuple[int, ...]) -> Self:
         """Build a pool over the given reserved equality constraint ids."""
         return cls(slots=tuple(WeldSlot(equality_id=identifier) for identifier in equality_ids))
 
@@ -139,16 +148,16 @@ class WeldPool:
     def claim(self, handle: ConstraintHandle) -> WeldSlot:
         """Reserve the lowest free slot for ``handle``."""
         if handle in self._by_handle:
-            raise WeldPoolExhaustedError(f"constraint '{handle}' already holds a weld slot")
+            raise self._EXHAUSTED(f"constraint '{handle}' already holds a {self._KIND} slot")
         index = self._free.pop()
         if index is not None:
             slot = self.slots[index]
             slot.handle = handle
             self._by_handle[handle] = slot
             return slot
-        raise WeldPoolExhaustedError(
-            f"all {self.capacity} reserved weld slots are in use; "
-            "raise weld_pool_size when constructing the backend"
+        raise self._EXHAUSTED(
+            f"all {self.capacity} reserved {self._KIND} slots are in use; "
+            f"raise {self._SIZE_OPTION} when constructing the backend"
         )
 
     def release(self, handle: ConstraintHandle) -> WeldSlot | None:
@@ -170,6 +179,20 @@ class WeldPool:
             slot.handle = None
         self._by_handle.clear()
         self._free.reset(len(self.slots))
+
+
+class BallPool(WeldPool):
+    """Allocator over single ``mjEQ_CONNECT`` equalities reserved for ball connections.
+
+    A ball fixes one point of each body to the other and leaves all three
+    rotations free (docs/continuous_docking.md 7.3). Its slots hold one
+    equality each, so it shares the weld pool's bookkeeping.
+    """
+
+    __slots__ = ()
+    _KIND: ClassVar[str] = "ball"
+    _SIZE_OPTION: ClassVar[str] = "ball_pool_size"
+    _EXHAUSTED: ClassVar[type[RuntimeError]] = BallPoolExhaustedError
 
 
 @dataclass(slots=True)

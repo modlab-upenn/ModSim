@@ -59,6 +59,8 @@ from modsim_backend_mujoco.welds import (
     RELPOSE_ROTATION,
     RIGID_TORQUE_SCALE,
     TORQUE_SCALE,
+    BallPool,
+    BallPoolExhaustedError,
     ContactExclusionPool,
     ContactExclusionPoolExhaustedError,
     WeldPool,
@@ -74,6 +76,8 @@ class MuJoCoBackendAdapter:
     """Rigid-body physics backend built on MuJoCo."""
 
     __slots__ = (
+        "_ball_pool_size",
+        "_balls",
         "_body_modules",
         "_compiled",
         "_constraint_time_constant_s",
@@ -103,6 +107,7 @@ class MuJoCoBackendAdapter:
         timestep_s: float | None = None,
         weld_pool_size: int | None = None,
         hinge_pool_size: int | None = None,
+        ball_pool_size: int | None = None,
         ground: bool | None = None,
         ground_height_m: float | None = None,
         constraint_time_constant_s: float | None = None,
@@ -137,6 +142,7 @@ class MuJoCoBackendAdapter:
         self._timestep_s = timestep_s
         self._weld_pool_size = weld_pool_size
         self._hinge_pool_size = hinge_pool_size
+        self._ball_pool_size = ball_pool_size
         self._ground = ground
         self._ground_height_m = ground_height_m
         self._compiled: CompiledScene | None = None
@@ -149,6 +155,7 @@ class MuJoCoBackendAdapter:
         self._scene: SceneSpec | None = None
         self._welds = WeldPool()
         self._hinges = HingePool()
+        self._balls = BallPool()
         self._contact_exclusions = ContactExclusionPool()
         self._body_modules: dict[int, ModuleInstanceId] = {}
         self._free_joints: dict[ModuleInstanceId, tuple[int, int, int]] = {}
@@ -160,7 +167,8 @@ class MuJoCoBackendAdapter:
     def capabilities(self) -> BackendCapabilities:
         """Report what this adapter can do.
 
-        Full wrenches are reported for both fixed welds and two-point hinges,
+        Full wrenches are reported for fixed welds, two-point hinges and
+        single-point balls,
         which enables the core's backend-independent overload path. Split
         stepping fixes each internal step's constraint set before the commands
         between steps are applied, so by default a connection change acts one
@@ -182,7 +190,11 @@ class MuJoCoBackendAdapter:
             supports_ground_plane=True,
             supports_contact_dynamics=True,
             supported_constraint_types=frozenset(
-                {PhysicalConstraintType.FIXED, PhysicalConstraintType.HINGE}
+                {
+                    PhysicalConstraintType.FIXED,
+                    PhysicalConstraintType.HINGE,
+                    PhysicalConstraintType.BALL,
+                }
             ),
             supports_connection_retarget=True,
             connection_change_delay_substeps=0 if self._immediate_connection_changes else 1,
@@ -211,6 +223,7 @@ class MuJoCoBackendAdapter:
             timestep_s=_first(self._timestep_s, world.timestep_s),
             weld_pool_size=_first(self._weld_pool_size, budget.fixed),
             hinge_pool_size=_first(self._hinge_pool_size, budget.hinge),
+            ball_pool_size=_first(self._ball_pool_size, budget.ball),
             ground=bool(_first(self._ground, world.ground)),
             ground_height_m=float(_first(self._ground_height_m, world.ground_height_m)),
         )
@@ -230,12 +243,14 @@ class MuJoCoBackendAdapter:
             for equality in (
                 *compiled.weld_pool,
                 *(e for pair in compiled.hinge_pool for e in pair),
+                *compiled.ball_pool,
             ):
                 compiled.model.eq_solref[equality] = (self._constraint_time_constant_s, 1.0)
         self._scene = scene
         self._data = mujoco.MjData(compiled.model)
         self._welds = WeldPool.over(compiled.weld_pool)
         self._hinges = HingePool.over(compiled.hinge_pool)
+        self._balls = BallPool.over(compiled.ball_pool)
         self._contact_exclusions = ContactExclusionPool.over(compiled.contact_exclusion_pool)
         self._wrench_references = {}
         self._body_modules = {body: module for (module, _), body in compiled.body_ids.items()}
@@ -327,6 +342,7 @@ class MuJoCoBackendAdapter:
             lambda handle: (
                 self._welds.slot_for(handle) is not None
                 or self._hinges.slot_for(handle) is not None
+                or self._balls.slot_for(handle) is not None
             )
         )
 
@@ -378,7 +394,7 @@ class MuJoCoBackendAdapter:
             data.ctrl[actuator_id] = 0.0
 
     def create_physical_connection(self, request: ConnectionRequest) -> ConnectionOutcome:
-        """Realise a fixed weld or two-point hinge for this connector pair.
+        """Realise a fixed weld, two-point hinge or one-point ball for this pair.
 
         The constraint kind selects a dedicated precompiled pool. Unsupported
         kinds are refused instead of being approximated by a different joint.
@@ -391,13 +407,15 @@ class MuJoCoBackendAdapter:
             outcome = self._create_weld(request)
         elif constraint is PhysicalConstraintType.HINGE:
             outcome = self._create_hinge(request)
+        elif constraint is PhysicalConstraintType.BALL:
+            outcome = self._create_ball(request)
         else:
             outcome = None
         if outcome is not None:
             self._rows_stale |= outcome.success
             return outcome
         return ConnectionOutcome.refused(
-            "the MuJoCo backend supports fixed and hinge physical connections; "
+            "the MuJoCo backend supports fixed, hinge and ball physical connections; "
             f"received '{constraint.value}'"
         )
 
@@ -555,8 +573,62 @@ class MuJoCoBackendAdapter:
             raise
         return ConnectionOutcome.accepted(handle)
 
+    def _create_ball(self, request: ConnectionRequest) -> ConnectionOutcome:
+        """Claim one connect equality and pin the two bodies at the ball's pivot.
+
+        The pivot is ``ball.anchor_m`` in connector A's frame; on side B it is
+        the same point carried by the committed relative transform, so both
+        anchors follow from the request alone. Body collision is kept, as for
+        hinges: a ball is passive (A3) and its wheels need the contact.
+        """
+        model, data = self._require_loaded()
+        ball_spec = request.physical_connection.ball
+        if ball_spec is None:  # Defensive: validated Robot Packs cannot reach this branch.
+            return ConnectionOutcome.refused("a ball connection requires ball geometry")
+        try:
+            body_a = self._body_id(request.module_a, request.link_a)
+            body_b = self._body_id(request.module_b, request.link_b)
+        except BackendError as error:
+            return ConnectionOutcome.refused(str(error))
+        if body_a == body_b:
+            return ConnectionOutcome.refused(
+                "MuJoCo rejects a ball whose two operands are the same body"
+            )
+
+        handle = ConstraintHandle(f"ball:{request.connection_id}")
+        try:
+            slot = self._balls.claim(handle)
+        except BallPoolExhaustedError as error:
+            return ConnectionOutcome.refused(str(error))
+
+        equality = slot.equality_id
+        try:
+            if request.snap_to_nominal:
+                self._snap_to_nominal(request, body_a, body_b)
+            pivot = ball_spec.anchor_m
+            anchor_b = request.connector_b_local.compose(
+                request.relative_transform.inverse()
+            ).apply_point(pivot)
+            model.eq_type[equality] = mujoco.mjtEq.mjEQ_CONNECT
+            model.eq_objtype[equality] = mujoco.mjtObj.mjOBJ_BODY
+            model.eq_obj1id[equality] = body_a
+            model.eq_obj2id[equality] = body_b
+            model.eq_data[equality, :] = 0.0
+            model.eq_data[equality, CONNECT_ANCHOR_BODY_A] = request.connector_a_local.apply_point(
+                pivot
+            )
+            model.eq_data[equality, CONNECT_ANCHOR_BODY_B] = anchor_b
+            self._wrench_references[handle] = _wrench_reference(body_a, request)
+            data.eq_active[equality] = 1
+        except Exception:
+            data.eq_active[equality] = 0
+            self._wrench_references.pop(handle, None)
+            self._balls.release(handle)
+            raise
+        return ConnectionOutcome.accepted(handle)
+
     def remove_physical_connection(self, handle: ConstraintHandle) -> bool:
-        """Deactivate a weld or hinge and return its slot to its pool."""
+        """Deactivate a weld, hinge or ball and return its slot to its pool."""
         model, data = self._require_loaded()
         self._wrench_references.pop(handle, None)
         self._rows_stale = True
@@ -567,6 +639,11 @@ class MuJoCoBackendAdapter:
             self._contact_exclusions.release(handle)
             for signature in signatures:
                 _remove_exclusion(model, signature)
+            return True
+
+        ball = self._balls.release(handle)
+        if ball is not None:
+            data.eq_active[ball.equality_id] = 0
             return True
 
         hinge = self._hinges.release(handle)
@@ -580,6 +657,7 @@ class MuJoCoBackendAdapter:
         """Release the compiled model and its data."""
         self._welds.clear()
         self._hinges.clear()
+        self._balls.clear()
         self._contact_exclusions.clear()
         self._compiled = None
         self._sample_layout = None
@@ -613,6 +691,11 @@ class MuJoCoBackendAdapter:
     def hinge_pool(self) -> HingePool:
         """Return the allocator over reserved pairs of point constraints."""
         return self._hinges
+
+    @property
+    def ball_pool(self) -> BallPool:
+        """Return the allocator over reserved single point constraints for balls."""
+        return self._balls
 
     @property
     def time_s(self) -> float:
@@ -744,7 +827,12 @@ class MuJoCoBackendAdapter:
             for slot in self._hinges.slots
             if slot.handle is not None and all(active[e] for e in slot.equality_ids)
         ]
-        return capture_wrenches(model, data, welds, hinges)
+        balls = [
+            (slot.handle, slot.equality_id, _reference_local(references.get(slot.handle)))
+            for slot in self._balls.slots
+            if slot.handle is not None and active[slot.equality_id]
+        ]
+        return capture_wrenches(model, data, welds, hinges, balls)
 
     def _snap_refusal(self, request: ConnectionRequest) -> str | None:
         """Explain why a nominal snap cannot be applied, before anything is claimed.
@@ -808,7 +896,7 @@ class MuJoCoBackendAdapter:
         self.set_module_pose(request.module_b, target_root_b)
 
     def _component(self, seed: ModuleInstanceId) -> frozenset[ModuleInstanceId]:
-        """Return the modules connected to ``seed`` by active welds and hinges."""
+        """Return the modules connected to ``seed`` by active welds, hinges and balls."""
         model, _ = self._require_loaded()
         neighbours: dict[ModuleInstanceId, set[ModuleInstanceId]] = {}
 
@@ -826,6 +914,9 @@ class MuJoCoBackendAdapter:
         for hinge in self._hinges.slots:
             if hinge.handle is not None:
                 link(hinge.equality_ids[0])
+        for ball in self._balls.slots:
+            if ball.handle is not None:
+                link(ball.equality_id)
         component = {seed}
         queue = [seed]
         while queue:
@@ -911,10 +1002,12 @@ class MuJoCoBackendAdapter:
         """Explain why ``update`` would be refused, or return ``None``."""
         if self._welds.slot_for(update.handle) is not None:
             return None
-        if self._hinges.slot_for(update.handle) is not None:
-            return (
-                f"'{update.handle}' is a hinge; the MuJoCo backend retargets fixed connections only"
-            )
+        for kind, pool in (("hinge", self._hinges), ("ball", self._balls)):
+            if pool.slot_for(update.handle) is not None:
+                return (
+                    f"'{update.handle}' is a {kind}; the MuJoCo backend retargets fixed "
+                    "connections only"
+                )
         return f"the MuJoCo backend holds no weld '{update.handle}'"
 
     def _free_joint(self, module_id: ModuleInstanceId) -> tuple[int, int, int]:

@@ -125,6 +125,7 @@ exclude = [
   "tests/test_mujoco_pool_allocation.py",
   "tests/test_mujoco_wrenches.py",
   "tests/test_mujoco_surface_docking.py",
+  "tests/test_mujoco_balls.py",
 ]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"

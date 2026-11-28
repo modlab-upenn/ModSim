@@ -747,9 +747,11 @@ def test_a_backend_that_cannot_retarget_records_the_fallback_and_refuses_slides(
     dock_every_surface_pair(session)
     (connection,) = session.world.connections.values()
 
-    assert connection.realization is SurfaceRealization.STATIC_FIXED
-    assert connection.realization is expected_realization(capabilities)
-    with pytest.raises(SurfaceSlideError, match="static_fixed"):
+    # The next entry the backend admits: ball on MuJoCo, static_fixed on the mock.
+    fallback = expected_realization(capabilities)
+    assert fallback in {SurfaceRealization.BALL, SurfaceRealization.STATIC_FIXED}
+    assert connection.realization is fallback
+    with pytest.raises(SurfaceSlideError, match=fallback.value if fallback else ""):
         session.set_surface_slide(
             connection.id, SurfaceSlideCommand(tangential_velocity_m_s=(0.1, 0.0))
         )

@@ -135,7 +135,11 @@ _REGISTRY: dict[str, BackendEntry] = {
             supports_ground_plane=True,
             supports_contact_dynamics=True,
             supported_constraint_types=frozenset(
-                {PhysicalConstraintType.FIXED, PhysicalConstraintType.HINGE}
+                {
+                    PhysicalConstraintType.FIXED,
+                    PhysicalConstraintType.HINGE,
+                    PhysicalConstraintType.BALL,
+                }
             ),
             supports_connection_retarget=True,
             connection_change_delay_substeps=1,
