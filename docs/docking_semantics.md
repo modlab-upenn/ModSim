@@ -420,8 +420,17 @@ scene's `ConnectionBudget.hinge` (or the MuJoCo `hinge_pool_size` override)
 controls the number of simultaneously active hinges; each slot reserves two equality rows. Pool exhaustion refuses the
 connection instead of faking a latch.
 
+**Ball connections.** A commit claims one reserved `mjEQ_CONNECT` equality and
+pins the two bodies at the ball's pivot (`ball.anchor_m` in connector A's
+frame), leaving all three rotations free. Like a hinge, a ball keeps body
+collision and claims no contact exclusion. `ConnectionBudget.ball` (or the
+MuJoCo `ball_pool_size` override) sizes the pool, which is empty for packs
+that cannot realise a ball; exhaustion refuses the connection. A surface
+`ball` is passive (docs/continuous_docking.md A3): it cannot be retargeted or
+driven.
+
 **Constraint wrenches.** Snapshots report a `ConstraintWrench` for every
-active weld and hinge through `constraint_wrenches`. The wrench is in the world
+active weld, hinge and ball through `constraint_wrenches`. The wrench is in the world
 frame: the force and moment the connection applies to module A, with the
 moment taken about connector A's origin (see `docs/backends.md`). The overload
 path compares the force magnitude (`constraint_forces_n`, derived from the
@@ -432,8 +441,9 @@ normal, shear and bending limits.
 **Still deferred.** `constraint: compliant` needs an explicit conversion from
 physical stiffness units into MuJoCo `solref`/`solimp`. Long weld chains also
 remain softer than equivalent compiled rigid bodies; an optional `mjSpec`
-recompile/fusion path is a later optimization. Ball/custom constraints and
-full connector wrench telemetry remain unimplemented.
+recompile/fusion path is a later optimization. Custom constraints and full
+connector wrench telemetry remain unimplemented. Balls are implemented
+(`backends.md`).
 
 Two things real dynamics exposed that the mock hid. The relative-velocity
 criterion now matters: an approach faster than the connector type's
@@ -635,7 +645,7 @@ print(session.metrics().as_dict())
 an Isaac Sim adapter
 articulated kinematics in the mock backend
 ALIGNING and LOAD_BEARING lifecycle transitions driven by the engine
-custom physical connections, and ball execution in any backend
+custom physical connections, and ball execution in the mock backend
 compliant connection translation in the MuJoCo adapter
 connector load estimates beyond a single constraint-force magnitude
 constraint moment/wrench reporting beyond scalar equality-force conventions

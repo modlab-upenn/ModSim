@@ -1,7 +1,7 @@
 # Continuous docking 0.1
 
-**Status: Phases 1 and 2 implemented, Phase 3 in progress (part 3a, MuJoCo
-retarget and docking mechanics, implemented; §14.6); later phases are draft.**
+**Status: Phases 1, 2 and 3 implemented (Phase 3 = MuJoCo, in parts 3a and 3b;
+§14.6); later phases are draft.**
 The schema, validator, core semantics and mock backend (§14.4), and the
 contract and cross-backend conformance work (§14.5), run and are tested. Sections and
 bullets marked *(Phase 3)* to *(Phase 5)* are still draft contract. **§14
@@ -25,6 +25,8 @@ Implemented in Phases 1 and 2:
 | Contact exclusion on the request (§7.4, A4; Phase 2) | `ConnectionRequest.extra_contact_exclusions`, `connectors/docking.py`, both adapters |
 | `spherical_attachment` builder (§9; Phase 2) | `model_views/spherical.py` |
 | MuJoCo retarget, side-A snapping, exclusion slots per weld (§7.2, §7.4; Phase 3a) | `modsim_backend_mujoco/adapter.py`, `scene.py`, `welds.py` |
+| MuJoCo ball pool and wrenches (§7.3; Phase 3b) | `modsim_backend_mujoco/adapter.py`, `scene.py`, `welds.py`, `wrenches.py` |
+| Wheel-driven slides (§11; Phase 3b) | `RuntimeSession.drive_surface_slide_from_wheels`, `runtime/surface_slide.py` |
 
 Tests: `tests/test_continuous_docking.py`,
 `tests/test_continuous_docking_schema.py`, `tests/test_surface_slide.py`,
@@ -33,8 +35,9 @@ Tests: `tests/test_continuous_docking.py`,
 the new fields) and, from Phase 2, the point-to-surface section of
 `tests/test_backend_conformance.py` and `tests/test_spherical_attachment_view.py`,
 using the synthetic pack in `tests/surface_fixtures.py`; from Phase 3,
-`tests/test_mujoco_surface_docking.py`, with the MuJoCo-compilable sphere node
-and wheeled strut in `tests/surface_assets.py`.
+`tests/test_mujoco_surface_docking.py` and `tests/test_mujoco_balls.py`, with
+the MuJoCo-compilable sphere node and wheeled strut in
+`tests/surface_assets.py`.
 
 Continuous (freeform) docking means a point connector can attach **anywhere**
 on a surface connector, several point connectors can share one surface, and an
@@ -605,10 +608,17 @@ load. A `ball` connection slides and spins passively under external load;
 `set_surface_slide` on it raises `SurfaceSlideError`. Wheel-driven `ball` needs
 the magnet preload and therefore the link-wrench primitive (Phase 5).
 
-**MuJoCo** *(Phase 3)*. A new pool of single `mjEQ_CONNECT` equalities, sized by the
-already-existing `ConnectionBudget.ball`. Wrenches reuse the connect-row
-capture used for hinges. Like hinges, ball constraints keep body collision,
-which the wheels need for traction.
+**MuJoCo** *(implemented in Phase 3b)*. A new pool of single `mjEQ_CONNECT`
+equalities, sized by the already-existing `ConnectionBudget.ball` (or the
+adapter's `ball_pool_size`). With no stated budget the pool is empty unless a
+connector type in the scene can realise a ball, so packs without one compile
+exactly as before. The anchors are `anchor_m` in connector A's frame and the
+same point carried to side B by the committed relative transform. Wrenches
+reuse the connect-row capture used for hinges, with one point. Like hinges,
+ball constraints keep body collision, which the wheels need for traction, and
+claim no contact-exclusion entry. A ball handle is refused by retarget with a
+reason. Exhausting the pool refuses the connection (`DockFailed`); with only
+`ball` in the list there is no fallback.
 
 **Mock.** Refuse `ball`, as it refuses `hinge`. A kinematic backend cannot
 represent the free rotation.
@@ -640,7 +650,13 @@ the weld, and that load feeds the per-axis break check. So:
   strut whose wheels are separate bodies docks as `driven_fixed`. MuJoCo
   refuses an unknown link and any exclusion on a hinge;
 - Phase 3 measures the residual weld wrench during a steady slide as a
-  regression check.
+  regression check (*implemented in Phase 3b*). With the wheels pressed
+  0.2 mm into the shell, gravity off and the strut coasting at about 13 mm/s
+  on its wheels, the weld carries about 0.34 mN and 1.1e-5 N·m. The
+  regression bounds are 2 mN and 1e-4 N·m, about 1/24000 and 1/13000 of the
+  magnet's smallest force and moment limits. Without the wheel exclusions the
+  pressed rims drag on the shell, stall the wheels, and load the weld about
+  a thousand times harder (about 0.35 N), which is the load A4 removes.
 
 ### 7.5 Contact forces
 
@@ -679,7 +695,7 @@ branch on it for no physical difference.
 | Field | mock | MuJoCo |
 |---|---|---|
 | `supports_connection_retarget` (new) | yes | yes (Phase 3a) |
-| `supported_constraint_types` | `{FIXED}` | `{FIXED, HINGE}`; `BALL` in Phase 3 |
+| `supported_constraint_types` | `{FIXED}` | `{FIXED, HINGE, BALL}` (`BALL` from Phase 3b) |
 | `supports_link_wrench` (new, Phase 5) | no | Phase 5 |
 
 `BackendRequirements` gains `surface_slide`, which only
@@ -821,8 +837,20 @@ The core holds a `SurfaceSlideDriver` beside the `DockingManager` in
 - A drive model on the point `ConnectorSpec` turns wheel joint rates into that
   command: `surface_drive: {model: differential, left_joint, right_joint,
   wheel_radius_m, track_m}`. Phase 1 provides it as the pure function
-  `differential_slide_command`; nothing feeds it measured wheel rates until
-  Phase 3. The FreeSN geometry is set in Phase 4.
+  `differential_slide_command`. *Phase 3b:*
+  `session.drive_surface_slide_from_wheels(connection_id)` feeds it the
+  measured wheel rates. Each step's slide update reads the point module's left
+  and right wheel velocities from that step's sample and integrates the
+  resulting command, so the attachment follows wheel odometry. The connector
+  must declare a `surface_drive` whose two joints the backend reports
+  (otherwise `SurfaceSlideError`), and a later `set_surface_slide` or
+  `clear_surface_slide` ends it. The model's conventions are in the
+  attachment frame (z the outward normal): forward is +x, the left wheel is
+  on the +y side, and the spin is positive when the right wheel is faster. On
+  MuJoCo, a forward roll and a turn in place of the synthetic wheeled strut
+  settle within 10 µm and 1 µrad of the odometry integrated from the measured
+  rates; while moving, the strut lags by the weld's tracking delay (§7.2). The
+  FreeSN geometry is set in Phase 4.
 - Step order: `adapter.step` → `snapshot` → `ingest` → overloads → docking pass
   → **slide update**. The slide update integrates each `driven_fixed` command
   on the sphere (a rotation about the centre plus a spin about the normal) and
@@ -1243,5 +1271,47 @@ reason. `tests/surface_fixtures.py` gained
 opt-in options (`lift`, `contact_links`, `wheel_effort_nm`, `node_asset`,
 `strut_asset`); its defaults are unchanged.
 
-**3b, to do:** the `ball` pool (§7.3), wheel-driven sliding from measured wheel
-rates (§11), and the residual weld wrench during a steady slide (§7.4).
+**3b, delivered:**
+
+1. **Triangle loop** (§7.2, §14.1). Added first, on review:
+   `test_a_triangle_of_three_struts_on_three_nodes_rotates_about_one_node`
+   docks three struts on three nodes as an equilateral triangle. Each strut
+   is on its node-centre line, with the default 0.1 rad tilt tolerance and a
+   1.012 rad minimum separation. Sliding both struts on node 0 together turns
+   the triangle 0.5 rad about node 0 with no overload or undock. The
+   two-strut, two-node test is now labelled the tilted case,
+   `test_a_tilted_loop_of_two_struts_on_two_nodes_slides`. §14.1 is corrected:
+   FreeSN's minimum separation is just under 60°, with a Phase 4 note.
+2. **Ball pool** (§7.3, A3). One `mjEQ_CONNECT` per ball, sized by
+   `ConnectionBudget.ball`, with wrenches; MuJoCo advertises `BALL`.
+   `tests/test_mujoco_balls.py` covers:
+   - the pool sizing, including no reservation for a pack that cannot realise
+     a ball;
+   - exhaustion refusing the second connection without leaving a constraint
+     active;
+   - a ball holding the radius while the strut turns freely, keeping
+     collision, and refusing slides;
+   - the wrench against `J.T @ f` to 1e-9;
+   - a retarget of a ball handle refused with a reason.
+3. **Wheel-driven sliding** (§11). `drive_surface_slide_from_wheels`, tested
+   exactly on a mock that reports wheel rates (`tests/test_surface_slide.py`)
+   and within 10 µm and 1 µrad on MuJoCo.
+4. **Residual weld wrench** (§7.4). Measured during a steady slide with the A4
+   exclusions and kept as a regression bound far below the break limits,
+   with a control run without the wheel exclusions.
+
+**Existing tests and fixtures changed in 3b:**
+
+- In `tests/test_backend_conformance.py`, the retarget-off fallback test
+  asserted `static_fixed`. MuJoCo now admits `ball`, which is the next entry
+  in the list, so the test asserts the first realisation each backend admits:
+  `ball` on MuJoCo, `static_fixed` on the mock.
+- The synthetic wheeled strut in `tests/surface_assets.py` changed in three
+  ways:
+  - its wheels follow the differential model's conventions: the left wheel is
+    at strut y = −0.028, and both axes are −y;
+  - its rims touch a seated strut's shell, measured at the rims' inner edge,
+    where before they only reached the connector plane;
+  - an opt-in `wheel_preload_m` presses them into the shell.
+- `surface_pack` gained `wheel_axis`; its default is unchanged.
+- The loop tests wrap azimuth differences.

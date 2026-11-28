@@ -43,8 +43,8 @@ ignore it.
 Extra keyword arguments to `RuntimeSession.create` are still forwarded to the
 adapter's constructor. They are for genuinely engine-specific settings, such as
 MuJoCo's `constraint_time_constant_s`, and as overrides: the MuJoCo adapter's
-`gravity`, `timestep_s`, `ground`, `weld_pool_size` and `hinge_pool_size`
-options win over the scene when given.
+`gravity`, `timestep_s`, `ground`, `weld_pool_size`, `hinge_pool_size` and
+`ball_pool_size` options win over the scene when given.
 
 Registration is open, so a new engine does not require changing ModSim:
 
@@ -275,11 +275,11 @@ rather than rescanned per connection.
 | Joint state | omitted | position, velocity, actuator effort |
 | Joint commands | no | declared scalar effort modes |
 | Connector frames | composed from local pose | measured from sites |
-| Runtime docking | fixed only; every other type explicitly refused | fixed welds and two-point hinges |
+| Runtime docking | fixed only; every other type explicitly refused | fixed welds, two-point hinges and one-point balls |
 | Connection retarget | yes; moves side A's welded component, refuses loops | yes; rewrites the weld relpose, the solver moves the bodies, loops allowed |
-| Constraint wrenches | injectable force (scalar or vector), moment unmeasured | full force and moment for active welds and hinges |
+| Constraint wrenches | injectable force (scalar or vector), moment unmeasured | full force and moment for active welds, hinges and balls |
 | Connection change delay | 0 | 1 internal step by default; 0 with `immediate_connection_changes=True` |
-| Contact exclusion on dock | not applicable | the welded body pair plus any requested extra pairs, from entries reserved per weld slot; none for hinges |
+| Contact exclusion on dock | not applicable | the welded body pair plus any requested extra pairs, from entries reserved per weld slot; none for hinges or balls |
 
 ### mock
 
@@ -321,14 +321,17 @@ mechanical asset:
   rigidly to the world and modules must be able to move;
 - every connector becomes a site at its authored local pose, namespaced as
   `<module>/connector/<connector>`;
-- pools of inactive weld and two-point hinge equality constraints are reserved;
+- pools of inactive weld and two-point hinge equality constraints are reserved,
+  and a pool of single connect equalities for balls when a connector in the
+  scene can realise one;
 - optionally a ground plane, off by default so it cannot intersect a module
   placed at the origin.
 
 World settings come from `SceneSpec.world` and pool sizes from
 `SceneSpec.connection_budget` (`fixed` sizes the weld pool, `hinge` the hinge
-pool). Constructor options `gravity`, `timestep_s`, `weld_pool_size`,
-`hinge_pool_size`, `ground` and `ground_height_m` override the scene when given.
+pool, `ball` the ball pool). Constructor options `gravity`, `timestep_s`,
+`weld_pool_size`, `hinge_pool_size`, `ball_pool_size`, `ground` and
+`ground_height_m` override the scene when given.
 MuJoCo's integrator step is a model property, so `step(dt_s)` covers the
 requested interval with whole solver steps and `snapshot().time_s` reports the
 time actually reached.
@@ -388,12 +391,27 @@ deactivates and returns both equalities together. Hinges deliberately retain
 body collision and do not consume a contact-exclusion slot, which is required
 for contact-driven edge pivots.
 
+A runtime ball (docs/continuous_docking.md 7.3) claims one precompiled
+`mjEQ_CONNECT` equality from its own pool. Its pivot is `ball.anchor_m` in
+connector A's frame, and on side B the same point carried by the committed
+relative transform, so both anchors follow from the request. A ball holds the
+two bodies together at that point and leaves all three rotations free. Like a
+hinge it retains body collision and claims no contact-exclusion entry, refuses
+`extra_contact_exclusions`, and cannot be retargeted (`refusal_reason` says it
+is a ball). It is passive only (A3): a surface `ball` slides under external
+load, and `set_surface_slide` refuses it.
+
 `weld_pool_size` counts welds; `hinge_pool_size` counts complete hinge slots,
-not individual point constraints. Their automatic minima are eight slots each.
-Exhausting either pool refuses the request through normal two-phase commit.
+not individual point constraints; `ball_pool_size` counts balls. The weld and
+hinge pools have automatic minima of eight slots each. The ball pool is empty
+unless a connector type in the scene can realise a ball (an authored `ball`
+constraint, or `ball` in `surface_realizations`), and then has the same
+minimum, so packs without one compile exactly as before. Exhausting any pool
+refuses the request through normal two-phase commit.
 
 Optional `constraint_time_constant_s` sets the positive-format MuJoCo `solref`
-time constant, with damping ratio 1, for reserved runtime welds and hinges only.
+time constant, with damping ratio 1, for reserved runtime welds, hinges and
+balls only.
 It must be finite, positive, and at least twice the compiled timestep. Omitting
 it preserves previous defaults and authored equalities are never altered. The
 [online M-Blocks baseline](mblocks_planning.md) uses 0.002 s. This numerical
@@ -420,7 +438,10 @@ inverting MuJoCo's weld rotation Jacobian,
 `0.5 * torquescale * vec(neg(q_b) * omega * q_a * relpose)`, so the moment is
 `A.T @ rows`. The anchor's lever arm about connector A is then added. A
 hinge's two point forces sum to the net force, and their moments about
-connector A sum to the transmitted moment. Each wrench costs O(1) per active
+connector A sum to the transmitted moment. A ball's one point force is the
+net force, and its moment about connector A is the moment.
+`tests/test_mujoco_balls.py` checks a ball's wrench against `J.T @ f` the same
+way. Each wrench costs O(1) per active
 connection. `tests/test_mujoco_wrenches.py` checks that the reported wrench,
 applied at connector A, reproduces the solver's own generalized force `J.T @ f`
 on module A's degrees of freedom to 1e-9 relative. The force magnitudes equal
