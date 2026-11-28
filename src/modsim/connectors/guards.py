@@ -112,7 +112,10 @@ def magnet_release_exceeded(
     nothing. ``None`` when the type declares no threshold, the connector has
     no magnet-height joint, or the backend has not reported the joint.
     """
-    threshold = world.connector_type(connector).effective_docking_policy.magnet_release_height_m
+    # Read the declared policy directly: this runs for every candidate pair, and
+    # the effective policy of a type without one is a fresh default model.
+    policy = world.connector_type(connector).docking_policy
+    threshold = None if policy is None else policy.magnet_release_height_m
     if threshold is None:
         return None
     height = world.magnet_height_m(connector)
