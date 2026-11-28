@@ -6,7 +6,10 @@ backend-neutral :class:`SurfaceSlideCommand`: a tangential velocity in the
 attachment frame plus a spin rate about the outward normal. The
 :class:`SurfaceSlideDriver` integrates every command on the sphere, enforces
 the surface's minimum separation (docs/continuous_docking.md amendment A2), and
-sends one batched retarget per step.
+sends one batched retarget per step. A connection may instead be driven by its
+own wheels: :meth:`SurfaceSlideDriver.set_from_wheels` reads the measured
+wheel rates each step and turns them into a command through the point
+connector's ``surface_drive`` (:func:`differential_slide_command`).
 
 Slide commands are controller intent, like joint commands: they are never
 written to the event log. The live attachment remains measured state
@@ -27,7 +30,7 @@ from modsim.backends.base import (
     SupportsConnectionRetarget,
 )
 from modsim.core.events import Event, UndockCommitted
-from modsim.core.ids import ConnectionId
+from modsim.core.ids import ConnectionId, joint_instance_id
 from modsim.core.state import WorldState
 from modsim.core.surface import central_angle
 from modsim.core.transforms import (
@@ -99,8 +102,9 @@ def differential_slide_command(
 
     Forward speed is the mean rim speed along the attachment frame's +x, and
     the spin rate about the outward normal is the rim-speed difference over
-    the track, positive when the right wheel is faster. Phase 1 provides the
-    function only; nothing feeds it measured wheel rates yet.
+    the track, positive when the right wheel is faster. A wheel-driven slide
+    (``RuntimeSession.drive_surface_slide_from_wheels``) feeds it the measured
+    wheel rates every step.
     """
     left = drive.wheel_radius_m * left_rate_rad_s
     right = drive.wheel_radius_m * right_rate_rad_s
@@ -139,6 +143,10 @@ class SurfaceSlideDriver:
         default_factory=dict[ConnectionId, SurfaceSlideCommand]
     )
     _targets: dict[ConnectionId, _Target] = field(default_factory=dict[ConnectionId, _Target])
+    wheel_driven: dict[ConnectionId, SurfaceDriveSpec] = field(
+        default_factory=dict[ConnectionId, SurfaceDriveSpec]
+    )
+    """Connections whose command follows their measured wheel rates, with the drive model."""
     last_report: SlideReport = field(default_factory=SlideReport)
 
     # ------------------------------------------------------------------
@@ -152,7 +160,65 @@ class SurfaceSlideDriver:
         connection: ConnectionId,
         command: SurfaceSlideCommand,
     ) -> None:
-        """Validate and store one persistent slide command."""
+        """Validate and store one persistent slide command.
+
+        An explicit command replaces wheel driving for this connection.
+        """
+        self._store(world, adapter, connection, command)
+        self.wheel_driven.pop(connection, None)
+
+    def set_from_wheels(
+        self,
+        world: WorldState,
+        adapter: BackendAdapter,
+        connection: ConnectionId,
+    ) -> SurfaceSlideCommand:
+        """Drive ``connection`` from its point connector's measured wheel rates.
+
+        The point connector must declare a ``surface_drive``, and the backend
+        must report both wheel joints' velocities. Each step's update reads
+        the rates from that step's sample and integrates
+        ``differential_slide_command`` of them, so the slide follows the
+        wheels' odometry. Returns the command for the current rates.
+        """
+        runtime = world.connections.get(connection)
+        if runtime is None:
+            raise SurfaceSlideError(f"no active connection '{connection}'")
+        drive = world.connector_spec(runtime.connector_a).surface_drive
+        if drive is None:
+            raise SurfaceSlideError(
+                f"connector '{runtime.connector_a}' declares no surface_drive, so "
+                f"'{connection}' cannot follow its wheels"
+            )
+        command = self._wheel_command(world, connection, drive)
+        if command is None:
+            raise SurfaceSlideError(
+                f"the backend reports no velocity for wheel joints '{drive.left_joint}' and "
+                f"'{drive.right_joint}' of '{connection}'"
+            )
+        self._store(world, adapter, connection, command)
+        self.wheel_driven[connection] = drive
+        return command
+
+    @staticmethod
+    def _wheel_command(
+        world: WorldState, connection: ConnectionId, drive: SurfaceDriveSpec
+    ) -> SurfaceSlideCommand | None:
+        module = world.connector(world.connections[connection].connector_a).module_id
+        try:
+            left = world.joint_state(joint_instance_id(module, drive.left_joint)).velocity
+            right = world.joint_state(joint_instance_id(module, drive.right_joint)).velocity
+        except KeyError:
+            return None
+        return differential_slide_command(drive, left, right)
+
+    def _store(
+        self,
+        world: WorldState,
+        adapter: BackendAdapter,
+        connection: ConnectionId,
+        command: SurfaceSlideCommand,
+    ) -> None:
         runtime = world.connections.get(connection)
         if runtime is None:
             raise SurfaceSlideError(f"no active connection '{connection}'")
@@ -195,6 +261,7 @@ class SurfaceSlideDriver:
         for connection in selected:
             self.commands.pop(connection, None)
             self._targets.pop(connection, None)
+            self.wheel_driven.pop(connection, None)
 
     # ------------------------------------------------------------------
     # per-step update
@@ -247,6 +314,10 @@ class SurfaceSlideDriver:
             return self.last_report
         if not isinstance(adapter, SupportsConnectionRetarget):
             raise BackendError("slide commands are set but the backend cannot retarget")
+        for connection, drive in self.wheel_driven.items():
+            # This step's measured rates; a wheel no longer reported stops the slide.
+            command = self._wheel_command(world, connection, drive)
+            self.commands[connection] = command if command is not None else SurfaceSlideCommand()
 
         clamps: list[SlideClamp] = []
         planned: dict[ConnectionId, Transform] = {}

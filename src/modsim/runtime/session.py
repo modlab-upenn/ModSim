@@ -233,6 +233,20 @@ class RuntimeSession:
         """
         self.surface_slides.set(self.world, self.adapter, connection, command)
 
+    def drive_surface_slide_from_wheels(self, connection: ConnectionId) -> SurfaceSlideCommand:
+        """Slide a ``driven_fixed`` connection by its own wheels' measured rates.
+
+        Each step, the slide update reads the point module's left and right
+        wheel velocities from that step's sample and integrates
+        ``differential_slide_command`` of them under the connector's
+        ``surface_drive``, so the attachment follows wheel odometry. The
+        validation of :meth:`set_surface_slide` applies, and the connector must
+        declare a ``surface_drive`` whose wheels the backend reports. A later
+        ``set_surface_slide`` or ``clear_surface_slide`` ends it. Returns the
+        command for the current rates.
+        """
+        return self.surface_slides.set_from_wheels(self.world, self.adapter, connection)
+
     def clear_surface_slide(self, connections: Iterable[ConnectionId] | None = None) -> None:
         """Stop sliding selected connections, or all of them."""
         self.surface_slides.clear(connections)

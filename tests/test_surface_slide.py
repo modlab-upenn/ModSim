@@ -17,6 +17,7 @@ from modsim.backends.base import (
 from modsim.backends.mock import MockBackendAdapter
 from modsim.core.events import DockCommitted, UndockCommitted
 from modsim.core.ids import ConnectionId, ConnectorInstanceId, ConstraintHandle, connection_id
+from modsim.core.snapshot import BackendStateSnapshot, JointState
 from modsim.core.surface import central_angle
 from modsim.core.transforms import (
     Transform,
@@ -366,6 +367,112 @@ def test_the_differential_drive_model_maps_wheel_rates_to_a_slide() -> None:
     turning = differential_slide_command(drive, -1.0, 1.0)
     assert turning.tangential_velocity_m_s == pytest.approx((0.0, 0.0))
     assert turning.spin_rate_rad_s == pytest.approx(0.02 / 0.05)
+
+
+# ----------------------------------------------------------------------
+# wheel-driven slides (section 11)
+# ----------------------------------------------------------------------
+
+WHEEL_RADIUS_M = 0.01
+TRACK_M = 0.056
+
+
+class _WheelReportingMock(MockBackendAdapter):
+    """The mock, reporting strut 0's wheel rates as ``rates`` (left, right).
+
+    The mock has no articulated kinematics, so it reports no joint state of
+    its own; this double adds the two wheel velocities a real backend would.
+    """
+
+    __slots__ = ("rates",)
+
+    def __init__(self, left: float, right: float) -> None:
+        super().__init__()
+        self.rates = (left, right)
+
+    def snapshot(self) -> BackendStateSnapshot:
+        snapshot = super().snapshot()
+        left, right = self.rates
+        joints = {
+            strut_id(0): {
+                "wheel_left": JointState(velocity=left),
+                "wheel_right": JointState(velocity=right),
+            }
+        }
+        return replace(snapshot, joint_states=joints)
+
+
+def test_a_wheel_driven_slide_integrates_the_measured_wheel_rates(
+    example_pack: RobotPack,
+) -> None:
+    """On a kinematic backend the slide is exactly the wheels' odometry."""
+    adapter = _WheelReportingMock(2.0, 2.0)
+    session = docked(surface_pack(example_pack), DOWN, adapter=adapter)
+    start = session.world.surface_attachment(link(0))
+    assert start is not None
+
+    command = session.drive_surface_slide_from_wheels(link(0))
+    assert command.tangential_velocity_m_s == pytest.approx((0.02, 0.0))
+    dt, steps = 0.01, 50
+    for _ in range(steps):
+        session.step(dt)
+    # The wheels change: the next steps follow the new rates.
+    adapter.rates = (-1.0, 1.0)
+    for _ in range(steps):
+        session.step(dt)
+    adapter.rates = (0.0, 0.0)
+    session.step(dt)  # measures the last retarget; the wheels are now still
+
+    end = session.world.surface_attachment(link(0))
+    assert end is not None
+    forward = WHEEL_RADIUS_M * 2.0 * dt * steps
+    spin = WHEEL_RADIUS_M * 2.0 / TRACK_M * dt * steps
+    assert central_angle(start.normal_local, end.normal_local) == pytest.approx(
+        forward / RADIUS_M, rel=1e-9
+    )
+    heading = start.frame_local.apply_direction((1.0, 0.0, 0.0))
+    moved = vec_sub(end.frame_local.translation, start.frame_local.translation)
+    assert vec_dot(moved, heading) > 0.0, "positive wheel rates slide along +x"
+    assert end.spin_rad - start.spin_rad == pytest.approx(spin, abs=1e-9)
+    assert link(0) in session.surface_slides.wheel_driven
+
+
+def test_an_explicit_command_or_a_clear_ends_wheel_driving(example_pack: RobotPack) -> None:
+    session = docked(surface_pack(example_pack), DOWN, adapter=_WheelReportingMock(1.0, 1.0))
+    session.drive_surface_slide_from_wheels(link(0))
+
+    session.set_surface_slide(link(0), SurfaceSlideCommand((0.0, 0.0), 0.5))
+    session.step(0.01)
+    assert link(0) not in session.surface_slides.wheel_driven
+    assert session.surface_slides.commands[link(0)] == SurfaceSlideCommand((0.0, 0.0), 0.5)
+
+    session.drive_surface_slide_from_wheels(link(0))
+    session.clear_surface_slide()
+    assert not session.surface_slides.wheel_driven
+    assert not session.surface_slides.commands
+
+
+def test_wheel_driving_needs_a_drive_model_and_reported_wheels(example_pack: RobotPack) -> None:
+    undriven = docked(
+        surface_pack(example_pack, articulated=False),
+        DOWN,
+        adapter=_WheelReportingMock(1.0, 1.0),
+    )
+    with pytest.raises(SurfaceSlideError, match="surface_drive"):
+        undriven.drive_surface_slide_from_wheels(link(0))
+
+    unreported = docked(surface_pack(example_pack), DOWN)
+    with pytest.raises(SurfaceSlideError, match="reports no velocity"):
+        unreported.drive_surface_slide_from_wheels(link(0))
+    assert not unreported.surface_slides.commands
+
+    static = docked(
+        surface_pack(example_pack, realizations=("static_fixed",)),
+        DOWN,
+        adapter=_WheelReportingMock(1.0, 1.0),
+    )
+    with pytest.raises(SurfaceSlideError, match="static_fixed"):
+        static.drive_surface_slide_from_wheels(link(0))
 
 
 # ----------------------------------------------------------------------
