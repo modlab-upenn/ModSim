@@ -76,8 +76,8 @@ TRACK_M = 0.048
 """The wheels' contact points on the shell, 48 mm apart (T-RO Eq. 7, l_w)."""
 WHEEL_EFFORT_NM = 2.0944e-4
 """Full wheel effort: over the 1e-4 N m s joint damping, the 20 RPM rated speed."""
-LIFT_EFFORT_N = 0.087
-"""Full lift effort: over the 100 N s/m joint damping, the 0.87 mm/s rated lift speed."""
+LIFT_EFFORT_N = 87.0
+"""Full lift effort: over the 1e5 N s/m joint damping, the 0.87 mm/s rated lift speed."""
 STEP_S = 0.001
 UP: Vec3 = (0.0, 0.0, 1.0)
 

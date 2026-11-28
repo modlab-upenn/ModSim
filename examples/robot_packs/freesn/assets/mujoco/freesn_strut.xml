@@ -18,14 +18,20 @@
     runtime connection, and their touching faces would otherwise press on the
     shell at h = 0.
 
-    Wheel joints are continuous (unlimited hinges) about the URDF axes. Each
+    Wheel joints are continuous (unlimited hinges) about the pack URDF's axes,
+    which point so that a positive rate drives the strut along +x (T-RO Fig. 7
+    and Eq. 7). Each
     worm-gear drive is a viscous joint driven by a bounded effort, so effort
     over damping is the steady rate: the wheels' 2.094e-4 N m over 1e-4 N m s
-    is the 20 RPM no-load rated speed (2.094 rad/s), and the lifts' 0.087 N
-    over 100 N s/m is the T-RO 0.87 mm/s lift rate. Positive lift protrudes
+    is the 20 RPM no-load rated speed (2.094 rad/s), and the lifts' 87 N
+    over 1e5 N s/m is the T-RO 0.87 mm/s lift rate. The lift works against a
+    79 to 160 N magnet pull, so its effort is of that order, and its worm gear
+    cannot be back-driven: the damping lets gravity on a 55 g magnet array
+    move it by only 5.4 um/s. Positive lift protrudes
     the magnets toward their node, so the magnet height is h = -q, within the
-    papers' [-15, 10] mm. The URDF's lift axes point the other way, which
-    contradicts its own limits; these axes are corrected (docs/freesn.md).
+    papers' [-15, 10] mm. The Onshape export had both the lift and the wheel
+    axes the other way; the pack's URDF and this file are corrected
+    (docs/freesn.md).
     The URDF's empty "root" link is left out: strut_body is the root link.
   -->
   <compiler angle="radian" meshdir="../meshes/freesn_strut/meshes" />
@@ -55,7 +61,7 @@
       <joint type="hinge" limited="false" damping="0.0001" />
     </default>
     <default class="lift">
-      <joint type="slide" limited="true" range="-0.01 0.015" damping="100" />
+      <joint type="slide" limited="true" range="-0.01 0.015" damping="100000" />
     </default>
   </default>
 
@@ -91,40 +97,40 @@
       </body>
 
       <body name="wheel_upper_left" pos="0 0.028 0.0293348">
-        <joint name="dof_wheel_upper_left" class="wheel" axis="0 0.916515 0.4" />
+        <joint name="dof_wheel_upper_left" class="wheel" axis="0 -0.916515 -0.4" />
         <inertial pos="0 0 0" mass="0.005"
                   fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 4.03267e-08" />
         <geom name="wheel_upper_left_visual" class="visual" mesh="wheel_upper_left_mesh"
               material="wheel_material" pos="0 -0.028 -0.0293348" />
         <geom name="wheel_upper_left_collision" class="collision" type="cylinder"
-              size="0.01 0.003" zaxis="0 0.916515 0.4" />
+              size="0.01 0.003" zaxis="0 -0.916515 -0.4" />
       </body>
       <body name="wheel_upper_right" pos="0 -0.028 0.0293348">
-        <joint name="dof_wheel_upper_right" class="wheel" axis="0 0.916515 -0.4" />
+        <joint name="dof_wheel_upper_right" class="wheel" axis="0 -0.916515 0.4" />
         <inertial pos="0 0 0" mass="0.005"
                   fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 -4.03267e-08" />
         <geom name="wheel_upper_right_visual" class="visual" mesh="wheel_upper_right_mesh"
               material="wheel_material" pos="0 0.028 -0.0293348" />
         <geom name="wheel_upper_right_collision" class="collision" type="cylinder"
-              size="0.01 0.003" zaxis="0 0.916515 -0.4" />
+              size="0.01 0.003" zaxis="0 -0.916515 0.4" />
       </body>
       <body name="wheel_lower_left" pos="0 -0.028 -0.0293348">
-        <joint name="dof_wheel_lower_left" class="wheel" axis="0 -0.916515 -0.4" />
+        <joint name="dof_wheel_lower_left" class="wheel" axis="0 0.916515 0.4" />
         <inertial pos="0 0 0" mass="0.005"
                   fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 4.03267e-08" />
         <geom name="wheel_lower_left_visual" class="visual" mesh="wheel_lower_left_mesh"
               material="wheel_material" pos="0 0.028 0.0293348" />
         <geom name="wheel_lower_left_collision" class="collision" type="cylinder"
-              size="0.01 0.003" zaxis="0 -0.916515 -0.4" />
+              size="0.01 0.003" zaxis="0 0.916515 0.4" />
       </body>
       <body name="wheel_lower_right" pos="0 0.028 -0.0293348">
-        <joint name="dof_wheel_lower_right" class="wheel" axis="0 -0.916515 0.4" />
+        <joint name="dof_wheel_lower_right" class="wheel" axis="0 0.916515 -0.4" />
         <inertial pos="0 0 0" mass="0.005"
                   fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 -4.03267e-08" />
         <geom name="wheel_lower_right_visual" class="visual" mesh="wheel_lower_right_mesh"
               material="wheel_material" pos="0 -0.028 0.0293348" />
         <geom name="wheel_lower_right_collision" class="collision" type="cylinder"
-              size="0.01 0.003" zaxis="0 -0.916515 0.4" />
+              size="0.01 0.003" zaxis="0 0.916515 -0.4" />
       </body>
     </body>
   </worldbody>

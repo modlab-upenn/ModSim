@@ -213,16 +213,22 @@ def test_the_track_is_the_wheels_contact_chord_not_their_axle_spacing(
 def test_the_left_wheel_is_on_the_attachment_y_and_a_positive_rate_drives_x(
     pack: RobotPack, connector_id: str
 ) -> None:
-    """The differential model's conventions hold for the URDF's wheel names and axes.
+    """The differential model's conventions hold for the pack URDF's wheel axes.
 
     A rim turning at a unit rate about its joint axis moves at ``a x r`` at the
     contact, relative to the strut; rolling without slip carries the strut the
-    other way, which must be the attachment frame's +x.
+    other way, which must be the attachment frame's +x, and that is the
+    strut's +x (T-RO Fig. 7: forward is the vehicle frame's x, which is the
+    strut's x at both ends). The drive's left wheel, on the attachment's +y,
+    is the one the CAD calls ``*_right``: the CAD names are mirrored.
     """
     connector = _connector(pack, connector_id)
     assert connector.surface_drive is not None
+    assert connector.surface_drive.left_joint == f"dof_wheel_{connector_id}_right"
+    assert connector.surface_drive.right_joint == f"dof_wheel_{connector_id}_left"
     centre = _node_centre(connector)
     x_axis, y_axis, _ = _attachment_axes(connector)
+    assert x_axis == pytest.approx((1.0, 0.0, 0.0))
     joints = _urdf_joints()
     for joint_id, side in (
         (connector.surface_drive.left_joint, 1.0),
@@ -241,8 +247,9 @@ def test_the_lift_protrudes_toward_the_node_so_the_magnet_height_is_minus_q(
 ) -> None:
     """Positive lift protrudes the magnets (CAD notes), so h = 0 - q spans [-15, 10] mm.
 
-    The URDF's own lift axes point the other way, against its own limits; the
-    module type and the MJCF use the corrected axis (docs/freesn.md).
+    The Onshape export had both lift axes pointing inward, against its own
+    limits; the pack's URDF, the module type and the MJCF all use the outward
+    axis (docs/freesn.md).
     """
     connector = _connector(pack, connector_id)
     assert connector.magnet_height_joint == f"dof_lift_{connector_id}"
@@ -256,7 +263,7 @@ def test_the_lift_protrudes_toward_the_node_so_the_magnet_height_is_minus_q(
     assert (lower, upper) == (-0.01, 0.015)
     assert (-upper, -lower) == MAGNET_HEIGHT_RANGE_M
     _, urdf_axis = _urdf_joints()[joint.source_joint_name]
-    assert vec_dot(urdf_axis, connector.docking_axis) == pytest.approx(-1.0)
+    assert vec_dot(urdf_axis, connector.docking_axis) == pytest.approx(1.0)
     assert _mjcf_joint_axis(joint.source_joint_name) == pytest.approx(joint.axis)
 
 

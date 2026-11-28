@@ -56,7 +56,7 @@ module_types:
           max_velocity_rad_per_s: null
           max_velocity_m_per_s: 0.00087
           max_effort_nm: null
-          max_effort_n: 0.087
+          max_effort_n: 87.0
       - id: dof_lift_upper
         source_joint_name: dof_lift_upper
         type: prismatic
@@ -76,16 +76,16 @@ module_types:
           max_velocity_rad_per_s: null
           max_velocity_m_per_s: 0.00087
           max_effort_nm: null
-          max_effort_n: 0.087
+          max_effort_n: 87.0
       - id: dof_wheel_lower_left
         source_joint_name: dof_wheel_lower_left
         type: continuous
         parent_link: strut_body
         child_link: wheel_lower_left
         axis:
-          - -0.0
-          - -0.9165151167525768
-          - -0.40000005095500973
+          - 0.0
+          - 0.9165151167525768
+          - 0.40000005095500973
         control_modes:
           - effort
         limits:
@@ -103,9 +103,9 @@ module_types:
         parent_link: strut_body
         child_link: wheel_lower_right
         axis:
-          - -0.0
-          - -0.9165151167525768
-          - 0.40000005095500973
+          - 0.0
+          - 0.9165151167525768
+          - -0.40000005095500973
         control_modes:
           - effort
         limits:
@@ -123,9 +123,9 @@ module_types:
         parent_link: strut_body
         child_link: wheel_upper_left
         axis:
-          - -0.0
-          - 0.9165151167525768
-          - 0.40000005095500973
+          - 0.0
+          - -0.9165151167525768
+          - -0.40000005095500973
         control_modes:
           - effort
         limits:
@@ -143,9 +143,9 @@ module_types:
         parent_link: strut_body
         child_link: wheel_upper_right
         axis:
-          - -0.0
-          - 0.9165151167525768
-          - -0.40000005095500973
+          - 0.0
+          - -0.9165151167525768
+          - 0.40000005095500973
         control_modes:
           - effort
         limits:
@@ -170,7 +170,7 @@ module_types:
           rpy_rad:
             - 0.0
             - 0.0
-            - 3.141592653589793
+            - 0.0
         docking_axis:
           - 0.0
           - 0.0
@@ -186,17 +186,19 @@ module_types:
           - wheel_upper_right
         surface_drive:
           model: differential
-          left_joint: dof_wheel_upper_left
-          right_joint: dof_wheel_upper_right
+          left_joint: dof_wheel_upper_right
+          right_joint: dof_wheel_upper_left
           wheel_radius_m: 0.01
           track_m: 0.048
         metadata:
           pose_source: 'shell-contact apex (CAD contact_upper): D - R with D = 93.491 mm from the wheel
             and caster contacts on a 60 mm shell'
-          frame_x: strut -x, so the CAD left wheel is on the attachment frame's +y and a positive 
-            wheel rate drives along +x (docs/freesn.md)
+          frame_x: strut +x, the forward direction of T-RO Fig. 7; a positive wheel rate drives 
+            along it
           track_source: wheel contact points on the shell, 48 mm apart (T-RO Eq. 7 l_w), not the 56 
             mm axle spacing
+          wheel_sides: "the CAD names the wheels mirrored: its *_right wheel is on the attachment frame's
+            +y, the left side under T-RO Eq. 7, so it is the drive's left_joint (docs/freesn.md)"
       - id: lower
         connector_type: freesn_magnet
         parent_link: strut_body
@@ -207,8 +209,8 @@ module_types:
             - 0.0
             - -0.033491
           rpy_rad:
-            - 0.0
             - 3.141592653589793
+            - 0.0
             - 0.0
         docking_axis:
           - 0.0
@@ -225,17 +227,19 @@ module_types:
           - wheel_lower_right
         surface_drive:
           model: differential
-          left_joint: dof_wheel_lower_left
-          right_joint: dof_wheel_lower_right
+          left_joint: dof_wheel_lower_right
+          right_joint: dof_wheel_lower_left
           wheel_radius_m: 0.01
           track_m: 0.048
         metadata:
           pose_source: 'shell-contact apex (CAD contact_lower): D - R with D = 93.491 mm from the wheel
             and caster contacts on a 60 mm shell'
-          frame_x: strut -x, so the CAD left wheel is on the attachment frame's +y and a positive 
-            wheel rate drives along +x (docs/freesn.md)
+          frame_x: strut +x, the forward direction of T-RO Fig. 7; a positive wheel rate drives 
+            along it
           track_source: wheel contact points on the shell, 48 mm apart (T-RO Eq. 7 l_w), not the 56 
             mm axle spacing
+          wheel_sides: "the CAD names the wheels mirrored: its *_right wheel is on the attachment frame's
+            +y, the left side under T-RO Eq. 7, so it is the drive's left_joint (docs/freesn.md)"
     capabilities:
       - freeform_dock
       - surface_drive
