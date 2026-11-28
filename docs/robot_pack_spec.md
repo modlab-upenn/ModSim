@@ -688,6 +688,14 @@ cycles. They support the two-module primitive and composed twelve-module
 one-plane physics route, but are not a complete three-dimensional M-Blocks edge
 catalog; see `docs/mblocks_3d.md` for the implemented fidelity boundary.
 
+`examples/robot_packs/freesn` is the continuous-docking example: a node with
+a spherical `freesn_shell` surface connector, and a strut with two
+`freesn_magnet` point connectors that each carry `magnet_height_joint`,
+`surface_contact_links`, a differential `surface_drive`, per-axis
+`break_limits` and the interim `magnet_release_height_m`. It was imported from
+Onshape URDFs with `modsim pack init` and has a primitive-contact MuJoCo asset;
+see `docs/freesn.md` for its derivations and known gaps.
+
 Do not add proprietary or redistribution-restricted CAD, URDF, or mesh assets
 to the repository until their distribution terms are confirmed. The included
 SMORES-EP assets were explicitly authorized for repository collaborator access;

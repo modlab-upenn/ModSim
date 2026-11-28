@@ -1,16 +1,17 @@
 # Continuous docking 0.1
 
-**Status: Phases 1, 2 and 3 implemented (Phase 3 = MuJoCo, in parts 3a and 3b;
-§14.6); later phases are draft.**
+**Status: Phases 1 to 4 implemented (Phase 3 = MuJoCo, in parts 3a and 3b,
+§14.6; Phase 4 = the FreeSN pack, §14.7); Phase 5 is draft.**
 The schema, validator, core semantics and mock backend (§14.4), and the
-contract and cross-backend conformance work (§14.5), run and are tested. Sections and
-bullets marked *(Phase 3)* to *(Phase 5)* are still draft contract. **§14
+contract and cross-backend conformance work (§14.5), the MuJoCo work (§14.6)
+and the FreeSN pack (§14.7) run and are tested. Sections and bullets marked
+*(Phase 5)* are still draft contract. **§14
 records the review decisions. Where §14 and an earlier section differ, §14
 wins;** amendments that are implemented have been folded into the sections
 they amend. The implemented parts are also stated in `docking_semantics.md`,
 `backends.md`, `robot_pack_spec.md` and `model_views.md`.
 
-Implemented in Phases 1 and 2:
+Implemented in Phases 1 to 4:
 
 | Area | Code |
 |---|---|
@@ -27,6 +28,8 @@ Implemented in Phases 1 and 2:
 | MuJoCo retarget, side-A snapping, exclusion slots per weld (§7.2, §7.4; Phase 3a) | `modsim_backend_mujoco/adapter.py`, `scene.py`, `welds.py` |
 | MuJoCo ball pool and wrenches (§7.3; Phase 3b) | `modsim_backend_mujoco/adapter.py`, `scene.py`, `welds.py`, `wrenches.py` |
 | Wheel-driven slides (§11; Phase 3b) | `RuntimeSession.drive_surface_slide_from_wheels`, `runtime/surface_slide.py` |
+| Interim magnet-height release (§8.2; Phase 4) | `DockingPolicySpec.magnet_release_height_m`, `RuntimeSession._evaluate_magnet_releases`, the `magnet_lifted` guard in `connectors/guards.py` |
+| FreeSN pack and demos (Phase 4) | `examples/robot_packs/freesn`, `examples/scenarios/freesn_demos.py`, `docs/freesn.md` |
 
 Tests: `tests/test_continuous_docking.py`,
 `tests/test_continuous_docking_schema.py`, `tests/test_surface_slide.py`,
@@ -37,7 +40,9 @@ the new fields) and, from Phase 2, the point-to-surface section of
 using the synthetic pack in `tests/surface_fixtures.py`; from Phase 3,
 `tests/test_mujoco_surface_docking.py` and `tests/test_mujoco_balls.py`, with
 the MuJoCo-compilable sphere node and wheeled strut in
-`tests/surface_assets.py`.
+`tests/surface_assets.py`; and from Phase 4, `tests/test_magnet_release.py`,
+`tests/test_freesn_example_pack.py` and `tests/test_freesn_demos.py`, on the
+FreeSN pack.
 
 Continuous (freeform) docking means a point connector can attach **anywhere**
 on a surface connector, several point connectors can share one surface, and an
@@ -862,7 +867,10 @@ The core holds a `SurfaceSlideDriver` beside the `DockingManager` in
   MuJoCo, a forward roll and a turn in place of the synthetic wheeled strut
   settle within 10 µm and 1 µrad of the odometry integrated from the measured
   rates; while moving, the strut lags by the weld's tracking delay (§7.2). The
-  FreeSN geometry is set in Phase 4.
+  FreeSN pack (Phase 4) sets `track_m` to the wheels' 48 mm contact chord. Its
+  forward speed then reads 8.3 % below T-RO Eq. 7, because the model takes
+  the speed at the shell radius rather than at the contact points
+  (`freesn.md`).
 - Step order: `adapter.step` → `snapshot` → `ingest` → overloads → docking pass
   → **slide update**. The slide update integrates each `driven_fixed` command
   on the sphere (a rotation about the centre plus a spin about the normal) and
@@ -1063,7 +1071,9 @@ one-line note here.
   free joint, and refuses only a snap whose component already reaches module
   B.
 - The `spherical_attachment` builder. Delivered in Phase 2 (§14.5).
-- **Phase 4 note: reconfiguration retraction from a surface.** The scripted
+- **Phase 4 note: reconfiguration retraction from a surface.** *Still open:
+  Phase 4 added the pack and its demos but no scripted reconfiguration plan,
+  so nothing yet retracts from a surface.* The scripted
   reconfiguration planner retracts along the fixed connector's
   `world_docking_axis` (`runtime/reconfiguration.py`, where the retraction
   `direction` is set). A surface connector's authored axis is not the
@@ -1076,7 +1086,8 @@ one-line note here.
   connector.
 - **Phase 4 note: minimum separation.** Author the FreeSN shell's
   `min_separation_rad` as 1.012 rad (58°), just under 60°, not π/3, so that
-  equilateral triangles dock (§14.1, corrected in Phase 3b).
+  equilateral triangles dock (§14.1, corrected in Phase 3b). *Done in
+  Phase 4.*
 
 Phase 1 = schema, validator, core semantics and the mock backend. It runs
 without MuJoCo. Implement, in this order, and stop for review at the end:
@@ -1331,3 +1342,71 @@ opt-in options (`lift`, `contact_links`, `wheel_effort_nm`, `node_asset`,
   the refusal text "supports fixed and hinge physical connections", which now
   reads "fixed, hinge and ball".
 - The loop tests wrap azimuth differences.
+
+### 14.7 Phase 4 scope
+
+Phase 4 = the FreeSN example pack, `examples/robot_packs/freesn`. `freesn.md`
+records every figure and derivation in it. SMORES-EP and M-Blocks behaviour
+does not change: the new docking-policy field defaults to off, is left out of
+saved YAML at its default, and costs nothing when no connector type declares
+it.
+
+**Delivered:**
+
+1. **Interim undocking** (§8.2). `docking_policy.magnet_release_height_m` on a
+   point connector type releases a connection once the point side's magnet
+   height exceeds it. The release is reported as
+   `ConnectorOverloaded(quantity="magnet_height")`, in metres, and the
+   `magnet_lifted` guard refuses a dock while the magnets stay lifted, so an
+   auto-latching strut that is still seated does not latch again after its
+   cooldown. There are two validator rules: the field is refused on a surface
+   type, and a connector of the type without a `magnet_height_joint` is a
+   completeness issue. Studio keeps the field when editing. The rule is
+   interim, and F(h) replaces it in Phase 5. Tested in
+   `tests/test_magnet_release.py` on a mock that reports the lift joint.
+2. **The pack**, imported with `modsim pack init --from-urdf` (one draft per
+   URDF, merged and committed unchanged) and then authored through
+   `RobotPackWriter`:
+   - point connectors on `strut_body` at the shell-contact apex (§4.1),
+     z = ±33.491 mm;
+   - `surface_contact_links`: the body and that end's two wheels;
+   - `magnet_height_joint` on each lift joint, with offset 0;
+   - shell capacity 12 and `min_separation_rad` 1.012;
+   - the §14.1 break limits and a 3 mm release height;
+   - realisations `[driven_fixed, static_fixed]`, without `ball`;
+   - `track_m` 48 mm, the wheels' contact chord on the shell rather than
+     their 56 mm axle spacing.
+3. **A MuJoCo model** that collides with primitives (a sphere shell,
+   cylinder wheels, sphere casters, and an inscribed body cylinder), with
+   continuous wheel joints and damped worm-gear drives whose full effort
+   reaches the Table I rated speeds.
+4. **The grid mapping.** It is recorded as a gap, because T-RO gives neither
+   the grid's orientation on the node nor its labels. The view keeps the
+   identity orientation, and `freesn.md` tabulates the structural
+   correspondence the paper does fix.
+5. **Demos** (`examples/scenarios/freesn_demos.py`). In `node`, two struts
+   dock, slide and spin on their wheels, and undock by lifting their magnets.
+   In `triangle`, three nodes and three struts turn π/6 about one node on its
+   struts' wheels. `tests/test_freesn_demos.py` checks both against the
+   documented figures, and `tests/test_freesn_example_pack.py` checks the pack.
+
+**Found while deriving the pack, recorded for review:**
+
+- The exported URDF's lift axes point inward, against its own limits and the
+  CAD notes. The module type and the MJCF use outward axes, so h = −q spans
+  the papers' [−15, 10] mm. The URDF is kept as exported.
+- With the URDF's wheel axes, a positive rate drives a seated strut along
+  its −x, so both connector frames turn x to the strut's −x. The CAD notes'
+  "+X of its vehicle frame" has the opposite sign.
+- The differential model reads the forward speed at the shell radius. With
+  `track_m` = l_w, the FreeSN forward rate from T-RO Eq. 7 is 9.1 % higher
+  than the model's. Closing that gap needs a sphere-aware drive model.
+
+**Existing tests changed:** `tests/test_studio_surface_round_trip.py` now
+declares `magnet_release_height_m` in its fixture, so the editor round trip
+covers the new field.
+
+**Not in Phase 4:** a scripted FreeSN reconfiguration plan, and with it the
+retraction along the attachment normal (the §14.4 note stays open); F(h)
+and `physical` mode (Phase 5); and `SceneSpec.surface_realizations`
+(unscheduled).

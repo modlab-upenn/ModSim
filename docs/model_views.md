@@ -166,8 +166,12 @@ structure, but their labels and the grid's placement on the physical node are
 the hardware's. Comparing a `vertex_index` or `face_index` with a T-RO sensor
 or triangle label therefore needs a mapping: a `grid_orientation_local_wxyz`
 that places the grid as the sensors sit on the shell, and a table from ModSim
-indices to the paper's labels. Neither is provided in 0.1; the FreeSN pack in
-Phase 4 is where it belongs.
+indices to the paper's labels. The paper does not give enough to build
+either: it defines the node frame only by its origin and publishes no sensor
+or triangle numbering. The FreeSN pack therefore keeps the identity
+orientation and ModSim's numbering, and `freesn.md` records the gap together
+with the structural correspondence the paper does fix (vertex and triangle
+classes).
 
 `surfaces` lists every spherical surface connector in the world, sorted by
 connector id, with its capacity and its current attachments sorted by

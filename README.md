@@ -737,6 +737,9 @@ derived snapshots rather than canonical state.
   execution, and planner visualization
 - [3D M-Blocks integration](docs/mblocks_3d.md) — CAD-derived pack, lattice view,
   physical momentum pivots, kinematic/physics benchmarks, and fidelity gates
+- [FreeSN Robot Pack](docs/freesn.md) — continuous (freeform) docking on a
+  spherical node: the imported pack, its derivations, the node and triangle
+  demos, and known gaps
 - [Studio](docs/studio.md) — desktop authoring workflow
 - [Archived design history](docs/archive/) — dated roadmaps and handoff records
 
