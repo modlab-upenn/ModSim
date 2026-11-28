@@ -1314,4 +1314,8 @@ opt-in options (`lift`, `contact_links`, `wheel_effort_nm`, `node_asset`,
     where before they only reached the connector plane;
   - an opt-in `wheel_preload_m` presses them into the shell.
 - `surface_pack` gained `wheel_axis`; its default is unchanged.
+- In `tests/test_mujoco_backend.py`,
+  `test_a_compliant_connection_is_refused_instead_of_rigidly_welded` matched
+  the refusal text "supports fixed and hinge physical connections", which now
+  reads "fixed, hinge and ball".
 - The loop tests wrap azimuth differences.
