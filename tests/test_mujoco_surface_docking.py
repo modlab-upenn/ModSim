@@ -53,12 +53,14 @@ from modsim.runtime.surface_slide import SurfaceSlideCommand
 from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
 from modsim_backend_mujoco.scene import body_name
 from modsim_backend_mujoco.welds import (
+    ANCHOR,
     RELPOSE_POSITION,
     RELPOSE_ROTATION,
     ContactExclusionPool,
     ContactExclusionPoolExhaustedError,
     body_relative_transform,
     collision_signature,
+    weld_body_relpose,
 )
 from surface_assets import STRUT_CONTACT_LINKS, TRACK_M, WHEEL_RADIUS_M, wheeled_surface_pack
 from surface_fixtures import HALF_LENGTH_M, NODE, strut_id, strut_pose, surface_scene
@@ -243,8 +245,13 @@ def _retarget(
     )
 
 
-def test_a_retarget_rewrites_only_the_weld_relpose(tmp_path: Path, example_pack_dir: Path) -> None:
-    """No body is moved directly: the new pose lives in ``eq_data`` until the solver acts."""
+def test_a_retarget_rewrites_only_the_weld_pose(tmp_path: Path, example_pack_dir: Path) -> None:
+    """No body is moved directly: the new pose lives in ``eq_data`` until the solver acts.
+
+    A surface weld's anchor is the strut's origin (body A), so a retarget
+    rewrites the anchor with the relpose; the relpose position is then the
+    same point seen from body A, which is body A's origin.
+    """
     session, adapter = _session(_loaded(tmp_path, example_pack_dir))
     try:
         (committed,) = _dock(session)
@@ -260,12 +267,13 @@ def test_a_retarget_rewrites_only_the_weld_relpose(tmp_path: Path, example_pack_
         relative = body_relative_transform(
             update.connector_a_local, update.connector_b_local, update.relative_transform
         )
-        np.testing.assert_allclose(
-            model.eq_data[slot.equality_id, RELPOSE_POSITION], relative.translation, atol=1e-15
-        )
-        np.testing.assert_allclose(
-            model.eq_data[slot.equality_id, RELPOSE_ROTATION], relative.rotation, atol=1e-15
-        )
+        row = model.eq_data[slot.equality_id]
+        held = weld_body_relpose(row)
+        np.testing.assert_allclose(held.translation, relative.translation, atol=1e-15)
+        np.testing.assert_allclose(held.rotation, relative.rotation, atol=1e-15)
+        np.testing.assert_allclose(row[ANCHOR], relative.inverse().translation, atol=1e-15)
+        np.testing.assert_allclose(row[RELPOSE_POSITION], (0.0, 0.0, 0.0), atol=1e-15)
+        np.testing.assert_allclose(row[RELPOSE_ROTATION], relative.rotation, atol=1e-15)
         np.testing.assert_array_equal(data.qpos, qpos)
         np.testing.assert_array_equal(data.qvel, qvel)
     finally:

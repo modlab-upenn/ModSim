@@ -11,6 +11,7 @@ pure geometry and worth testing without a simulation running.
 from __future__ import annotations
 
 import heapq
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import ClassVar, Self
 
@@ -49,6 +50,21 @@ def collision_signature(body_a: int, body_b: int) -> int:
     if first < 0 or second >= 1 << 16:
         raise ValueError("MuJoCo contact exclusions require 16-bit non-negative body ids")
     return (first << 16) | second
+
+
+def weld_body_relpose(eq_data_row: Sequence[float]) -> Transform:
+    """Return body B's pose in body A that a weld's ``eq_data`` row holds.
+
+    The row's relpose position is the weld point in body A, and its anchor
+    the same point in body B (``_write_weld_pose`` in the adapter), so body
+    B's origin in body A is the position less the rotated anchor. For the
+    default anchor, zero, this is the relpose itself.
+    """
+    rotation = Transform(rotation=tuple(float(v) for v in eq_data_row[RELPOSE_ROTATION]))  # type: ignore[arg-type]
+    point_a = tuple(float(v) for v in eq_data_row[RELPOSE_POSITION])
+    anchor_b = rotation.apply_direction(tuple(float(v) for v in eq_data_row[ANCHOR]))  # type: ignore[arg-type]
+    translation = tuple(p - a for p, a in zip(point_a, anchor_b, strict=True))
+    return Transform(translation=translation, rotation=rotation.rotation)  # type: ignore[arg-type]
 
 
 def body_relative_transform(

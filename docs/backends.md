@@ -358,8 +358,9 @@ articulated bodies in either module or assembly.
 #### Retarget and side-A snapping
 
 `retarget_physical_connections` rewrites each weld's `eq_data` relpose to
-`body_relative_transform` of the update's three transforms, with no recompile,
-and moves no body. The weld then drives both sides onto the new pose under its
+`body_relative_transform` of the update's three transforms (and, for a surface
+weld, the anchor that follows body A; below), with no recompile, and moves no
+body. The weld then drives both sides onto the new pose under its
 solver settings (`constraint_time_constant_s` sets the time constant τ of the
 reserved welds). Like a dock, the new pose acts from the next constraint rows
 built: one internal step later by default, at once with
@@ -431,9 +432,25 @@ running, which is where a frame-convention error is cheapest to read.
 `eq_data` layout is `[0:3]` anchor, `[3:6]` relpose position, `[6:10]` relpose
 quaternion, `[10]` torque scale.
 
+**Weld anchor.** MuJoCo puts body B's end of a weld at the anchor (a point in
+body B) and body A's end at the relpose *position* (a point in body A); the
+weld's translational rows act there and only its rotational rows act
+elsewhere. A point-to-point weld keeps MuJoCo's default anchor, body B's
+origin, so its relpose position is body B's origin in body A. A **surface**
+weld (a request with `surface_realization` set; side A is the strut) is
+anchored at body A's origin instead, which the relpose position then states as
+zero. Body B is the node, and its origin is the sphere centre: anchored there,
+a strut turning about the centre, as gravity turns one on the side of a node,
+strained only the rotational rows, which MuJoCo regularises from the bodies'
+own small inertias, and the weld held the strut several times more loosely
+than its time constant implies (6 mm of sag for a FreeSN strut, against
+0.4 mm when anchored at the strut). A retarget moves the anchor with body A.
+`welds.weld_body_relpose` recovers body B's pose in body A from an `eq_data`
+row whatever its anchor.
+
 Snapshots report a full wrench for every active runtime constraint. A weld's
 three translational equality rows are the world-frame force on body A at its
-anchor. Its three rotational rows are mapped back to a moment in N m by
+weld point (the relpose position in body A). Its three rotational rows are mapped back to a moment in N m by
 inverting MuJoCo's weld rotation Jacobian,
 `0.5 * torquescale * vec(neg(q_b) * omega * q_a * relpose)`, so the moment is
 `A.T @ rows`. The anchor's lever arm about connector A is then added. A

@@ -76,6 +76,7 @@ class MuJoCoBackendAdapter:
     """Rigid-body physics backend built on MuJoCo."""
 
     __slots__ = (
+        "_anchored_at_body_a",
         "_ball_pool_size",
         "_balls",
         "_body_modules",
@@ -149,6 +150,8 @@ class MuJoCoBackendAdapter:
         self._sample_layout: SampleLayout | None = None
         self._forces: WrenchTable = WrenchTable.empty()
         self._wrench_references: dict[ConstraintHandle, tuple[int, np.ndarray]] = {}
+        self._anchored_at_body_a: set[ConstraintHandle] = set()
+        """Surface welds, whose anchor is body A's origin rather than body B's."""
         self._immediate_connection_changes = immediate_connection_changes
         self._rows_stale = False
         self._data: mujoco.MjData | None = None
@@ -253,6 +256,7 @@ class MuJoCoBackendAdapter:
         self._balls = BallPool.over(compiled.ball_pool)
         self._contact_exclusions = ContactExclusionPool.over(compiled.contact_exclusion_pool)
         self._wrench_references = {}
+        self._anchored_at_body_a = set()
         self._body_modules = {body: module for (module, _), body in compiled.body_ids.items()}
         self._free_joints = {}
         mujoco.mj_forward(compiled.model, self._data)
@@ -503,9 +507,14 @@ class MuJoCoBackendAdapter:
             model.eq_objtype[equality] = mujoco.mjtObj.mjOBJ_BODY
             model.eq_obj1id[equality] = body_a
             model.eq_obj2id[equality] = body_b
-            model.eq_data[equality, ANCHOR] = 0.0
-            model.eq_data[equality, RELPOSE_POSITION] = relative.translation
-            model.eq_data[equality, RELPOSE_ROTATION] = relative.rotation
+            # A surface weld is anchored at body A's origin, the strut (side A
+            # is the point side); other welds keep body B's origin, MuJoCo's
+            # default. See _weld_anchor.
+            if request.surface_realization is not None:
+                self._anchored_at_body_a.add(handle)
+            else:
+                self._anchored_at_body_a.discard(handle)
+            _write_weld_pose(model, equality, relative, self._weld_anchor(handle, relative))
             model.eq_data[equality, TORQUE_SCALE] = RIGID_TORQUE_SCALE
             for exclusion in exclusions:
                 _insert_exclusion(model, exclusion.signature)
@@ -627,10 +636,32 @@ class MuJoCoBackendAdapter:
             raise
         return ConnectionOutcome.accepted(handle)
 
+    def _weld_anchor(self, handle: ConstraintHandle, relative: Transform) -> Vec3:
+        """Return the weld point in body B's frame for a weld with body relpose ``relative``.
+
+        MuJoCo evaluates a weld's translational rows at its anchor, a point
+        given in body B's frame, and only its rotational rows elsewhere. The
+        default anchor, body B's origin, suits two modules welded face to
+        face. A surface weld's body B is the node, though, whose origin is the
+        sphere centre, far from the strut: a strut turning about that centre
+        (as gravity turns one on the side of a node) then strains only the
+        rotational rows, whose regularisation is sized from the bodies' own
+        small inertias, and the weld is many times softer than its time
+        constant says. A surface weld is therefore anchored at body A's
+        origin, the strut's frame, so the strut's weight loads the
+        translational rows. ``relative`` is body B's pose in body A, so body
+        A's origin in body B is its inverse's translation; it moves with a
+        retarget. ``_write_weld_pose`` stores it with the matching relpose.
+        """
+        if handle not in self._anchored_at_body_a:
+            return ZERO_VEC3
+        return relative.inverse().translation
+
     def remove_physical_connection(self, handle: ConstraintHandle) -> bool:
         """Deactivate a weld, hinge or ball and return its slot to its pool."""
         model, data = self._require_loaded()
         self._wrench_references.pop(handle, None)
+        self._anchored_at_body_a.discard(handle)
         self._rows_stale = True
         slot = self._welds.release(handle)
         if slot is not None:
@@ -663,6 +694,7 @@ class MuJoCoBackendAdapter:
         self._sample_layout = None
         self._forces = WrenchTable.empty()
         self._wrench_references = {}
+        self._anchored_at_body_a = set()
         self._body_modules = {}
         self._free_joints = {}
         self._data = None
@@ -959,7 +991,8 @@ class MuJoCoBackendAdapter:
         """Rewrite each weld's relative pose; the solver pulls the bodies onto it.
 
         Each accepted update rewrites the weld's ``eq_data`` relpose, the body
-        form of the three new transforms, with no recompile and no direct
+        form of the three new transforms, and, for a surface weld, the anchor
+        that follows body A (``_weld_anchor``), with no recompile and no direct
         move of either body. The weld then drives both sides toward the new
         pose under its own solver settings, so a target that has jumped is
         reached over a few constraint time constants and one that moves at
@@ -989,8 +1022,7 @@ class MuJoCoBackendAdapter:
                 update.connector_b_local,
                 update.relative_transform,
             )
-            model.eq_data[equality, RELPOSE_POSITION] = relative.translation
-            model.eq_data[equality, RELPOSE_ROTATION] = relative.rotation
+            _write_weld_pose(model, equality, relative, self._weld_anchor(update.handle, relative))
             self._wrench_references[update.handle] = (
                 int(model.eq_obj1id[equality]),
                 np.asarray(update.connector_a_local.translation, dtype=float),
@@ -1155,6 +1187,23 @@ def _split_joint(instance: JointInstanceId) -> tuple[ModuleInstanceId, str]:
         return split_joint_instance_id(instance)
     except ValueError as error:
         raise BackendError(str(error)) from error
+
+
+def _write_weld_pose(
+    model: mujoco.MjModel, equality: int, relative: Transform, anchor_b: Vec3
+) -> None:
+    """Store a weld's body relpose with its weld point at ``anchor_b`` (a point in body B).
+
+    MuJoCo puts body B's end of a weld at the anchor, in body B's frame, and
+    body A's end at the relpose *position*, in body A's frame. The weld holds
+    body B at ``relative`` (its pose in body A) only if that position is the
+    anchor seen from body A, ``relative`` applied to ``anchor_b``; with the
+    default anchor, body B's origin, it is the relpose translation itself.
+    ``welds.weld_body_relpose`` reads the body relpose back.
+    """
+    model.eq_data[equality, ANCHOR] = anchor_b
+    model.eq_data[equality, RELPOSE_POSITION] = relative.apply_point(anchor_b)
+    model.eq_data[equality, RELPOSE_ROTATION] = relative.rotation
 
 
 def _insert_exclusion(model: mujoco.MjModel, signature: int) -> None:
