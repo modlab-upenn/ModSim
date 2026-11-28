@@ -117,7 +117,7 @@ connector_types:
       center_m: [0.0, 0.0, 0.0]       # in the connector frame
       radius_m: 0.060
       capacity: 12                    # both papers
-      min_separation_rad: 1.0471975511965976   # 60 deg; see 14.1
+      min_separation_rad: 1.012           # just under 60 deg (58 deg); see 14.1
     acceptance_region:
       shape: sphere
       position_tolerance_m: 0.003     # seat-gap tolerance, see 4.1
@@ -571,8 +571,11 @@ sides stay connected without this weld (a loop), and
 loop of connections, so it refuses a loop retarget. A physics backend (MuJoCo)
 realises every retarget through its solver, which resolves a loop like any
 other set of constraints, so it accepts one; a consistent slide of every
-attachment in the loop then moves the whole loop
-(`test_a_closed_loop_of_two_struts_on_two_nodes_slides`). Cross-backend
+attachment in the loop then moves the whole loop. The main case is an
+equilateral triangle of three struts on three nodes, turned about one node
+(`test_a_triangle_of_three_struts_on_three_nodes_rotates_about_one_node`); a
+tilted case of two struts between two nodes is also covered
+(`test_a_tilted_loop_of_two_struts_on_two_nodes_slides`). Cross-backend
 conformance therefore compares only cases without loops, and it compares the
 constraint target each backend accepted (to 1e-6), not the measured pose,
 which a physics backend reaches only after the solver has pulled it over.
@@ -951,7 +954,7 @@ copies are in `Claude outputs/freesn_reference/papers/` (gitignored).
 |---|---|---|
 | Shell diameter / thickness | 120 mm / 0.8 mm | both papers |
 | Capacity | 12 | both papers |
-| Minimum separation | 60° | Both papers give the minimum central angle as just under 60°. Twelve struts at icosahedron vertices are 63.4° apart, so a 60° guard still admits a full node. |
+| Minimum separation | just under 60°: use 1.012 rad (58°) | Both papers give the minimum central angle as just under 60°. *Corrected in Phase 3b:* this table first said 60°, which would refuse an equilateral triangle, where the two struts on each node are exactly 60° apart: the guard refuses an angle below the limit, and a measured 60° can come out a hair under it. 1.012 rad admits the triangle with about 2° of margin, and twelve struts at icosahedron vertices (63.4° apart) still fit. **Phase 4:** the FreeSN pack must author `min_separation_rad: 1.012`, not π/3. `test_a_triangle_of_three_struts_on_three_nodes_rotates_about_one_node` covers the triangle. |
 | Discrete grid | 42 vertices, 80 spherical triangles | T-RO: sensors sit at the icosahedron's vertices and edge midpoints. This confirms the `icosphere_2` inference in §9. |
 | Magnet pull with the magnets touching the shell | about 140 N (T-RO), 160 N (ICRA) | Wheels lifted. This is **not** the normal strength of a seated strut. |
 | Normal strength, seated on wheels | **about 79 N** | T-RO. The magnetic force is shared with the wheels. Shear, bending and torsion reach their maxima in this state. |
@@ -1031,6 +1034,9 @@ one-line note here.
   own). When Phase 4 adds the FreeSN pack and its plans, retract along the
   live attachment normal (`world.surface_attachment(...)`) for a surface
   connector.
+- **Phase 4 note: minimum separation.** Author the FreeSN shell's
+  `min_separation_rad` as 1.012 rad (58°), just under 60°, not π/3, so that
+  equilateral triangles dock (§14.1, corrected in Phase 3b).
 
 Phase 1 = schema, validator, core semantics and the mock backend. It runs
 without MuJoCo. Implement, in this order, and stop for review at the end:
@@ -1209,9 +1215,11 @@ the retarget path.
    step slide (a 0.25 mm jump) is within 0.1 mm of its target from 5 τ on, and
    a 20 mm/s constant-velocity slide passes within 0.1 mm of every target it
    was commanded in the last 5 τ (it lags about 2 to 2.5 τ, about 0.5 mm, behind
-   the latest one); a closed loop of two struts on two nodes slides, its
-   upper attachments orbiting one node by 0.5 rad and carrying the other node
-   with them; a retargeted weld's wrench reproduces `J.T @ f` on the strut's free-joint
+   the latest one); an equilateral triangle of three struts on three nodes
+   (strut axes on the node-centre lines, 0.1 rad tilt tolerance, 1.012 rad
+   separation) turns 0.5 rad about one node when both struts on that node
+   slide together, added at the start of 3b; a tilted loop of two struts on
+   two nodes slides the same way; a retargeted weld's wrench reproduces `J.T @ f` on the strut's free-joint
    degrees of freedom; a load ramped along each of normal, shear, bending and
    torsion breaks the connection on that axis only, just above its limit; and
    three times the normal limit in compression never breaks the connection,

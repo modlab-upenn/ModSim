@@ -28,11 +28,14 @@ from modsim.core.transforms import (
     Transform,
     Vec3,
     angle_between,
+    minimal_rotation,
     quat_angle,
     quat_from_axis_angle,
+    vec_add,
     vec_cross,
     vec_dot,
     vec_norm,
+    vec_normalize,
     vec_scale,
     vec_sub,
 )
@@ -372,43 +375,175 @@ def test_a_constant_velocity_slide_reaches_each_target_within_five_time_constant
 
 
 # ----------------------------------------------------------------------
-# a closed loop of connections (7.2)
+# closed loops of connections (7.2)
 # ----------------------------------------------------------------------
 
-LOOP_OFFSET_M = 0.04
-"""Each strut's distance from the line joining the two node centres."""
-LOOP_TILT_TOLERANCE_RAD = 0.5
 LOOP_RATE_RAD_S = 0.5
 LOOP_DURATION_S = 1.0
+LOOP_TOLERANCE_RAD = 5e-3
+TRIANGLE_SEPARATION_RAD = 1.012
+"""Just under 60 degrees, as FreeSN's shell should be (docs/continuous_docking.md 14.1)."""
+UP: Vec3 = (0.0, 0.0, 1.0)
 
 
-def test_a_closed_loop_of_two_struts_on_two_nodes_slides(
-    tmp_path: Path, example_pack_dir: Path
-) -> None:
-    """Two struts bridge two nodes; their upper attachments orbit node 0 together.
-
-    The mock refuses this retarget because moving one side would tear the
-    loop; MuJoCo's solver resolves it, carrying node 1 and both struts round
-    node 0's z axis as one rigid body.
-    """
-    acceptance = {
-        "acceptance_region": {
-            "shape": "sphere",
-            "position_tolerance_m": 0.003,
-            "orientation_tolerance_rad": LOOP_TILT_TOLERANCE_RAD,
-            "max_relative_velocity_m_s": 0.05,
-        }
-    }
+def _loop_pack(
+    tmp_path: Path, example_pack_dir: Path, *, separation_rad: float, tilt_rad: float | None = None
+) -> LoadedRobotPack:
     surface = {
         "shape": "sphere",
         "center_m": [0.0, 0.0, 0.0],
         "radius_m": RADIUS_M,
         "capacity": 4,
-        "min_separation_rad": 0.4,
+        "min_separation_rad": separation_rad,
     }
-    loaded = _loaded(
+    if tilt_rad is None:
+        return _loaded(tmp_path, example_pack_dir, shell={"surface": surface})
+    acceptance = {
+        "acceptance_region": {
+            "shape": "sphere",
+            "position_tolerance_m": 0.003,
+            "orientation_tolerance_rad": tilt_rad,
+            "max_relative_velocity_m_s": 0.05,
+        }
+    }
+    return _loaded(
         tmp_path, example_pack_dir, shell=acceptance | {"surface": surface}, magnet=acceptance
     )
+
+
+def _azimuth(session: RuntimeSession, connection: ConnectionId) -> float:
+    """The attachment's angle about the node's z axis, from its x axis."""
+    attachment = session.world.surface_attachment(connection)
+    assert attachment is not None
+    return math.atan2(attachment.normal_local[1], attachment.normal_local[0])
+
+
+def _orbit(session: RuntimeSession, connections: list[ConnectionId]) -> tuple[list[Event], float]:
+    """Slide ``connections`` as one rigid turn about their node's z axis; return events, peak force.
+
+    The turn, written in each attachment's frame, is the same at every
+    instant: tangential velocity ``omega z x p`` and spin ``omega z . n``.
+    """
+    for connection in connections:
+        attachment = session.world.surface_attachment(connection)
+        assert attachment is not None
+        frame = attachment.frame_local
+        velocity = vec_scale(vec_cross(UP, frame.translation), LOOP_RATE_RAD_S)
+        session.set_surface_slide(
+            connection,
+            SurfaceSlideCommand(
+                tangential_velocity_m_s=(
+                    vec_dot(velocity, frame.apply_direction((1.0, 0.0, 0.0))),
+                    vec_dot(velocity, frame.apply_direction((0.0, 1.0, 0.0))),
+                ),
+                spin_rate_rad_s=LOOP_RATE_RAD_S * frame.apply_direction(UP)[2],
+            ),
+        )
+    events: list[Event] = []
+    peak_n = 0.0
+    for _ in range(round(LOOP_DURATION_S / CONTROL_STEP_S)):
+        events.extend(session.step(CONTROL_STEP_S))
+        assert session.surface_slide_report.refusals == ()
+        wrenches = session.adapter.snapshot().constraint_wrenches.values()
+        peak_n = max(peak_n, *(wrench.force_magnitude_n for wrench in wrenches))
+    session.clear_surface_slide()
+    for _ in range(20):
+        events.extend(session.step(CONTROL_STEP_S))
+    return events, peak_n
+
+
+def _turn_about_node_0(session: RuntimeSession, other: ModuleInstanceId) -> Transform:
+    """Return ``other``'s pose in node 0's frame."""
+    return session.world.module(other).pose.relative_to(session.world.module(NODE).pose)
+
+
+def _strut_between(upper_node: Vec3, lower_node: Vec3) -> Transform:
+    """A strut on the line between two node centres, ``upper`` pointing at ``upper_node``."""
+    axis = vec_normalize(vec_sub(upper_node, lower_node))
+    middle = vec_scale(vec_add(upper_node, lower_node), 0.5)
+    return Transform(translation=middle, rotation=minimal_rotation(UP, axis))
+
+
+def test_a_triangle_of_three_struts_on_three_nodes_rotates_about_one_node(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """The main loop case: an equilateral triangle, every strut on its node-centre line.
+
+    The two struts on each node are 60 degrees apart, which the 1.012 rad
+    guard admits with the default 0.1 rad tilt tolerance. Sliding both
+    attachments on node 0 together turns the triangle about node 0's z axis.
+    The mock refuses this retarget, because moving one side would tear the
+    loop; MuJoCo's solver resolves it and carries the other two nodes round.
+    """
+    loaded = _loop_pack(tmp_path, example_pack_dir, separation_rad=TRIANGLE_SEPARATION_RAD)
+    edge = 2 * RADIUS_M + 2 * HALF_LENGTH_M
+    centres: tuple[Vec3, ...] = (
+        (0.0, 0.0, 0.0),
+        (edge, 0.0, 0.0),
+        (edge / 2, edge * math.sqrt(3.0) / 2, 0.0),
+    )
+    nodes = [ModuleInstanceId(f"node_{index}") for index in range(3)]
+    placements = [
+        ModulePlacement(node, "node", Transform(translation=centre))
+        for node, centre in zip(nodes, centres, strict=True)
+    ]
+    # Strut i: upper on node i, lower on node i + 1.
+    placements += [
+        ModulePlacement(strut_id(i), "strut", _strut_between(centres[i], centres[(i + 1) % 3]))
+        for i in range(3)
+    ]
+    scene = SceneSpec.of(placements).with_world(
+        WorldSettings(gravity_m_s2=(0.0, 0.0, 0.0), timestep_s=STEP_S)
+    )
+    session = RuntimeSession.create(loaded, scene, "mujoco")
+    try:
+        committed = _dock(session)
+        assert len(committed) == 6
+        assert {event.realization for event in committed} == {SurfaceRealization.DRIVEN_FIXED}
+        on_node_0 = sorted(
+            e.connection_id for e in committed if str(e.connection_id).startswith("node_0/")
+        )
+        assert len(on_node_0) == 2
+        separation = abs(_azimuth(session, on_node_0[0]) - _azimuth(session, on_node_0[1]))
+        assert separation == pytest.approx(math.pi / 3, abs=1e-3)
+
+        start = {connection: _azimuth(session, connection) for connection in on_node_0}
+        before = {node: _turn_about_node_0(session, node) for node in nodes[1:]}
+        events, peak_n = _orbit(session, on_node_0)
+
+        assert not [e for e in events if isinstance(e, (ConnectorOverloaded, UndockCommitted))]
+        assert len(session.world.connections) == 6
+        turned = LOOP_RATE_RAD_S * LOOP_DURATION_S
+        for connection in on_node_0:
+            moved = _azimuth(session, connection) - start[connection]
+            assert moved == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD)
+        for node in nodes[1:]:
+            old, new = before[node].translation, _turn_about_node_0(session, node).translation
+            angle = math.atan2(new[1], new[0]) - math.atan2(old[1], old[0])
+            assert angle == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD), f"{node} lagged"
+            assert vec_norm(new) == pytest.approx(edge, abs=1e-4), f"{node} drifted off its edge"
+        assert peak_n < 1.0, "the loop fought its own retarget"
+    finally:
+        session.shutdown()
+
+
+LOOP_OFFSET_M = 0.04
+"""Each tilted strut's distance from the line joining the two node centres."""
+
+
+def test_a_tilted_loop_of_two_struts_on_two_nodes_slides(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """A tilted case: two parallel struts bridge two nodes off their centre line.
+
+    A straight strut seated on two spheres lies on their centre line, so two
+    struts between the same two nodes are each tilted about 0.34 rad from the
+    normal at both ends. The test widens the tilt tolerance to 0.5 rad and the
+    minimum separation down to 0.4 rad to dock them; the triangle above is
+    the main loop case. Both upper attachments orbit node 0 together, carrying
+    node 1 and the struts round node 0's z axis as one rigid body.
+    """
+    loaded = _loop_pack(tmp_path, example_pack_dir, separation_rad=0.4, tilt_rad=0.5)
     height = math.sqrt(RADIUS_M**2 - LOOP_OFFSET_M**2)
     span = 2 * HALF_LENGTH_M + 2 * height
     other_node = ModuleInstanceId("node_1")
@@ -432,50 +567,17 @@ def test_a_closed_loop_of_two_struts_on_two_nodes_slides(
         uppers = [e.connection_id for e in committed if str(e.connection_id).endswith("/upper")]
         assert len(uppers) == 2
 
-        def azimuth(connection: ConnectionId) -> float:
-            attachment = session.world.surface_attachment(connection)
-            assert attachment is not None
-            return math.atan2(attachment.normal_local[1], attachment.normal_local[0])
-
-        start = {connection: azimuth(connection) for connection in uppers}
-        for connection in uppers:
-            # A rigid turn about node 0's z axis, written in the attachment frame,
-            # where it is the same at every instant of the turn.
-            attachment = session.world.surface_attachment(connection)
-            assert attachment is not None
-            frame = attachment.frame_local
-            velocity = vec_scale(vec_cross((0.0, 0.0, 1.0), frame.translation), LOOP_RATE_RAD_S)
-            session.set_surface_slide(
-                connection,
-                SurfaceSlideCommand(
-                    tangential_velocity_m_s=(
-                        vec_dot(velocity, frame.apply_direction((1.0, 0.0, 0.0))),
-                        vec_dot(velocity, frame.apply_direction((0.0, 1.0, 0.0))),
-                    ),
-                    spin_rate_rad_s=LOOP_RATE_RAD_S * frame.apply_direction((0.0, 0.0, 1.0))[2],
-                ),
-            )
-
-        events: list[Event] = []
-        peak_n = 0.0
-        for _ in range(round(LOOP_DURATION_S / CONTROL_STEP_S)):
-            events.extend(session.step(CONTROL_STEP_S))
-            assert session.surface_slide_report.refusals == ()
-            wrenches = session.adapter.snapshot().constraint_wrenches.values()
-            peak_n = max(peak_n, *(wrench.force_magnitude_n for wrench in wrenches))
-        session.clear_surface_slide()
-        for _ in range(20):
-            events.extend(session.step(CONTROL_STEP_S))
+        start = {connection: _azimuth(session, connection) for connection in uppers}
+        events, peak_n = _orbit(session, uppers)
 
         assert not [e for e in events if isinstance(e, (ConnectorOverloaded, UndockCommitted))]
         assert len(session.world.connections) == 4
         turned = LOOP_RATE_RAD_S * LOOP_DURATION_S
         for connection in uppers:
-            assert azimuth(connection) - start[connection] == pytest.approx(turned, abs=5e-3)
-        relative = session.world.module(other_node).pose.relative_to(
-            session.world.module(NODE).pose
-        )
-        assert quat_angle(relative.rotation) == pytest.approx(turned, abs=5e-3)
+            moved = _azimuth(session, connection) - start[connection]
+            assert moved == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD)
+        relative = _turn_about_node_0(session, other_node)
+        assert quat_angle(relative.rotation) == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD)
         assert relative.apply_direction((1.0, 0.0, 0.0))[1] > 0.0, "node 1 turned the wrong way"
         assert peak_n < 1.0, "the loop fought its own retarget"
     finally:
