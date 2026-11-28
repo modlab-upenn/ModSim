@@ -1471,6 +1471,9 @@ class MainWindow(QMainWindow):
                     redock_cooldown_s=_optional_float(redock_cooldown.text()),
                     break_force_n=_optional_float(break_force.text()),
                     break_limits=connector_type.effective_docking_policy.break_limits,
+                    magnet_release_height_m=(
+                        connector_type.effective_docking_policy.magnet_release_height_m
+                    ),
                 )
                 if declare_policy.isChecked()
                 else None

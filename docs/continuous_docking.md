@@ -766,6 +766,18 @@ text gives only anchors: about 140–160 N with the magnets touching the shell,
 about 79 N normal strength when seated on the wheels, and under 30 N by about
 8 mm (§14.1).
 
+**Interim release (Phase 4).** Until F(h) is digitised, a point connector
+type may declare `docking_policy.magnet_release_height_m`. Each step, after
+the load checks, a connection whose point side has its magnets lifted above
+that height is released, reported as
+`ConnectorOverloaded(quantity="magnet_height")` in metres, and the
+`magnet_lifted` guard refuses a new dock while the magnets stay lifted. The
+FreeSN pack declares 3 mm, the height above which ICRA 2022 says a connector
+can be pulled off by the module's other connector. The rule is a threshold
+on the joint, not a force, so the load the connection carries before the
+release is unaffected. Phase 5 removes it from the FreeSN pack in favour of
+F(h). `docking_semantics.md` §8 states the contract.
+
 ## 9. Views and the Runtime Inspector
 
 - `DockedConnectionEdge` gains `attachment: SurfaceAttachmentDTO | None = None`

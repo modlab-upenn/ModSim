@@ -140,8 +140,12 @@ class ConnectorOverloaded(Event):
     quantities, checked against the opt-in ``docking_policy.break_limits``,
     are resolved about connector A's docking axis: ``normal_force`` and
     ``shear_force`` in newtons, ``bending_moment`` and ``torsion_moment`` in
-    newton-metres. ``measured_force_n`` and ``limit_n`` carry the value and
-    limit in that quantity's unit.
+    newton-metres. ``magnet_height`` is the interim release rule
+    (``docking_policy.magnet_release_height_m``), in metres: the point side's
+    magnets were lifted past the height at which they still hold, which stands
+    in for the hold F(h) falling below the load until F(h) is modelled.
+    ``measured_force_n`` and ``limit_n`` carry the value and limit in that
+    quantity's unit.
 
     Every exceeded quantity releases the connection. That is an approximation
     for shear and torsion: a real magnetic connector such as FreeSN slips

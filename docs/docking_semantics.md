@@ -42,7 +42,8 @@ semantics identical across the mock backend, MuJoCo, and anything later.
 1. adapter.step(dt)                 backend advances physics
 2. adapter.snapshot()               backend reports link poses, twists, forces
 3. world.ingest(snapshot)           adopt the sample; module roots and connector frames go stale
-4. overload evaluation              release connections past their break force or limits
+4. overload evaluation              release connections past their break force or limits,
+                                    then those past their magnet release height (§8)
 5. docking.run(world, adapter)      releases, then detection, then commits
 6. surface slide update             retarget sliding point-to-surface connections
 ```
@@ -232,6 +233,7 @@ geometrically valid while the runtime still refuses to latch.
 | `surface_full` | a surface connector already holds `capacity` connections |
 | `surface_separation` | the attachment is closer than `min_separation_rad` to another connection on the surface |
 | `cooldown` | `redock_cooldown_s` has not elapsed (point connectors only) |
+| `magnet_lifted` | a point connector's magnet height exceeds its type's `magnet_release_height_m` (interim rule, below) |
 | `physical_connection_undefined` | neither type declares a connection, or the two conflict |
 | `physical_connection_unsupported` | `custom`, a `ball` without its anchor, or a surface pair not authored as `fixed` |
 | `command_required` | not both types are auto-latching and no command was issued |
@@ -394,6 +396,19 @@ releases a connection. The first exceeded quantity is reported in
 constraint moments; otherwise `RuntimeSession.create` raises `BackendError`.
 Releasing on excess shear or torsion is an approximation for a magnetic
 connector that would slip instead (`continuous_docking.md` §8.1).
+
+**Interim magnet-height release.** A point connector type may declare
+`docking_policy.magnet_release_height_m`. After the load checks, each step
+releases every connection whose end of that type has a magnet height, read
+from its connector's `magnet_height_joint`, above the threshold. The release
+is reported as `ConnectorOverloaded(quantity="magnet_height")` with the
+height and threshold in metres, followed by the usual undock events. The
+`magnet_lifted` guard refuses a dock while the height is above the threshold,
+so an auto-latching strut that is still seated does not latch again after
+its cooldown. Without a reported joint state (the mock) the rule never
+applies. The rule is interim: Phase 5 replaces it with the force curve F(h),
+which releases through the ordinary overload path (`continuous_docking.md`
+§8.2).
 
 ## 9. The MuJoCo backend
 

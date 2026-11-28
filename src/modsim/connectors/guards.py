@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from modsim.core.entities import ConnectionRuntime, ConnectorInstance
+from modsim.core.ids import ConnectorInstanceId
 from modsim.core.state import WorldState
 from modsim.core.surface import SurfaceContact, central_angle
 from modsim.robot_packs.schema import (
@@ -99,6 +100,27 @@ def resolve_physical_connection(
     return left, None
 
 
+def magnet_release_exceeded(
+    world: WorldState,
+    connector: ConnectorInstanceId,
+) -> tuple[float, float] | None:
+    """Return ``(height, threshold)`` when a connector's magnets are lifted past its release height.
+
+    This is the interim release rule (``docking_policy.magnet_release_height_m``)
+    that stands in for the magnet force curve F(h) until Phase 5
+    (docs/continuous_docking.md 8.2): above the threshold the magnets hold
+    nothing. ``None`` when the type declares no threshold, the connector has
+    no magnet-height joint, or the backend has not reported the joint.
+    """
+    threshold = world.connector_type(connector).effective_docking_policy.magnet_release_height_m
+    if threshold is None:
+        return None
+    height = world.magnet_height_m(connector)
+    if height is None or height <= threshold:
+        return None
+    return height, threshold
+
+
 def evaluate_dock_guards(
     world: WorldState,
     connector_a: ConnectorInstance,
@@ -137,6 +159,13 @@ def evaluate_dock_guards(
                 "cooldown",
                 f"connector '{connector.id}' is in redock cooldown until "
                 f"{connector.available_at_s:.6g}s",
+            )
+        lifted = magnet_release_exceeded(world, connector.id)
+        if lifted is not None:
+            return _denied(
+                "magnet_lifted",
+                f"connector '{connector.id}' has its magnets lifted to {lifted[0]:.6g} m, above "
+                f"its release height of {lifted[1]:.6g} m",
             )
 
     type_a = world.connector_type(connector_a.id)

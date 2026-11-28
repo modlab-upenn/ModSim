@@ -519,7 +519,9 @@ class DockingPolicySpec(StrictModel):
     to this model's defaults.
     """
 
-    omitted_at_default: ClassVar[frozenset[str]] = frozenset({"break_limits"})
+    omitted_at_default: ClassVar[frozenset[str]] = frozenset(
+        {"break_limits", "magnet_release_height_m"}
+    )
 
     auto_latch: StrictBool = Field(
         default=False,
@@ -551,6 +553,15 @@ class DockingPolicySpec(StrictModel):
         description=(
             "Per-axis limits (normal, shear, bending, torsion) above which the connection "
             "releases. Opt-in: the descriptive connector limits never break a connection."
+        ),
+    )
+    magnet_release_height_m: PositiveFloat | None = Field(
+        default=None,
+        description=(
+            "Interim release rule for a point connector that declares magnet_height_joint: "
+            "the connection is released once the magnet height exceeds this value, and a "
+            "dock is refused while it does. It stands in for the force curve F(h) until "
+            "that is modelled (docs/continuous_docking.md 8.2). Null disables the rule."
         ),
     )
 

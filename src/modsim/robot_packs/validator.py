@@ -789,6 +789,26 @@ class RobotPackValidator:
                         suggested_fix="Use mode: continuous, or omit allowed_orientations.",
                     )
                 )
+            if spec.is_surface and spec.effective_docking_policy.magnet_release_height_m:
+                issues.append(
+                    self._issue(
+                        severity=Severity.ERROR,
+                        code="connector.magnet_release_on_surface",
+                        message=(
+                            "magnet_release_height_m reads the point side's magnet height; "
+                            "a surface connector has none"
+                        ),
+                        document=connector_document,
+                        path=(
+                            "connector_types",
+                            type_id,
+                            "docking_policy",
+                            "magnet_release_height_m",
+                        ),
+                        entity_ref=ref,
+                        suggested_fix="Declare it on the point connector type.",
+                    )
+                )
             for index, other in enumerate(spec.compatible_with):
                 if other not in connector_types:
                     continue
@@ -941,6 +961,27 @@ class RobotPackValidator:
                             document=module_document,
                             path=(*path, "magnet_height_joint"),
                             entity_ref=ref,
+                        )
+                    )
+                if (
+                    connector_type is not None
+                    and not connector_type.is_surface
+                    and connector_type.effective_docking_policy.magnet_release_height_m is not None
+                    and height_joint is None
+                ):
+                    issues.append(
+                        self._issue(
+                            severity=completeness_severity,
+                            code="connector.magnet_release_without_height_joint",
+                            message=(
+                                f"connector type '{connector.connector_type}' releases on magnet "
+                                "height, but this connector declares no magnet_height_joint, so "
+                                "the rule can never apply"
+                            ),
+                            document=module_document,
+                            path=(*path, "magnet_height_joint"),
+                            entity_ref=ref,
+                            suggested_fix="Name the prismatic lift joint in magnet_height_joint.",
                         )
                     )
                 for link_index, contact_link in enumerate(connector.surface_contact_links):

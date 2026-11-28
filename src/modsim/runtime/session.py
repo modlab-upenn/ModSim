@@ -17,6 +17,7 @@ from modsim.backends.base import (
 )
 from modsim.backends.registry import create_backend
 from modsim.connectors.docking import DockingManager, DockProposal
+from modsim.connectors.guards import magnet_release_exceeded
 from modsim.core.entities import JointCommand
 from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
 from modsim.core.ids import (
@@ -112,6 +113,8 @@ class RuntimeSession:
         default=None, init=False, repr=False
     )
     """Governing per-axis break limits by connector-type pair, built on first use."""
+    _releases_on_magnet_height: bool | None = field(default=None, init=False, repr=False)
+    """Whether any connector type declares ``magnet_release_height_m``, found on first use."""
 
     @classmethod
     def create(
@@ -458,6 +461,7 @@ class RuntimeSession:
         snapshot = self.adapter.snapshot()
         self.world.ingest(snapshot)
         events: list[Event] = list(self._evaluate_overloads(snapshot))
+        events.extend(self._evaluate_magnet_releases())
         if process_connectors:
             events.extend(self.process_docking())
         # Sliding runs after the docking pass, so connections released this
@@ -507,6 +511,48 @@ class RuntimeSession:
                 )
             )
             events.extend(self.docking.undock(self.world, self.adapter, connection.id))
+        return self.record_connection_changes(tuple(events))
+
+    def _evaluate_magnet_releases(self) -> tuple[Event, ...]:
+        """Release every connection whose point side lifted its magnets past its release height.
+
+        This is the interim rule ``docking_policy.magnet_release_height_m``,
+        which stands in for the magnet force curve F(h) until Phase 5
+        (docs/continuous_docking.md 8.2). It is reported as
+        ``ConnectorOverloaded(quantity="magnet_height")``, in metres, because
+        with F(h) the same release will come from the ordinary overload path.
+        It runs after the load checks, so a connection already released by
+        load is not released twice.
+        """
+        declared = self._releases_on_magnet_height
+        if declared is None:
+            declared = self._releases_on_magnet_height = any(
+                spec.effective_docking_policy.magnet_release_height_m is not None
+                for spec in self.world.pack.hardware_catalog.connector_types.values()
+            )
+        if not declared:
+            return ()
+        events: list[Event] = []
+        for connection in tuple(self.world.connections.values()):
+            for connector in connection.connectors:
+                lifted = magnet_release_exceeded(self.world, connector)
+                if lifted is None:
+                    continue
+                height, threshold = lifted
+                events.append(
+                    self.world.apply(
+                        ConnectorOverloaded(
+                            time_s=self.world.time_s,
+                            connection_id=connection.id,
+                            measured_force_n=height,
+                            limit_n=threshold,
+                            released=True,
+                            quantity="magnet_height",
+                        )
+                    )
+                )
+                events.extend(self.docking.undock(self.world, self.adapter, connection.id))
+                break
         return self.record_connection_changes(tuple(events))
 
     def _exceeded_axis_limit(

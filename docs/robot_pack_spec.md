@@ -338,6 +338,12 @@ description, so omitting it is identical to the defaults shown above:
   runtime. `max_normal_force_n` there limits tension (pull-off) only;
   compression never breaks a connection. Moment limits require a backend
   that reports constraint moments.
+- `magnet_release_height_m` (optional, point connector types only) is an
+  **interim** release rule. A connection is released once the point side's
+  magnet height, read from its connector's `magnet_height_joint`, exceeds
+  it, and a dock is refused while it does. It stands in for the magnet force
+  curve F(h), which replaces it in Phase 5 (`continuous_docking.md` §8.2).
+  FreeSN declares 3 mm.
 
 `docs/docking_semantics.md` describes how the runtime evaluates these fields.
 The optional `metadata` and `docking_policy` mappings are independent: custom
@@ -456,6 +462,8 @@ Validation rules for surface connectors:
 | `connector.surface_realization_unsupported` | completeness | `physical` is listed |
 | `connector.surface_not_on_root_link` | completeness | the mock backend cannot place a surface connector off the root link |
 | `connector.magnet_height_joint_invalid` | error | not a prismatic joint of the module |
+| `connector.magnet_release_on_surface` | error | a surface type declares `magnet_release_height_m` |
+| `connector.magnet_release_without_height_joint` | completeness | a connector's type declares `magnet_release_height_m`, but the connector declares no `magnet_height_joint` |
 | `connector.surface_drive_joint_invalid` | error | not a revolute or continuous joint of the module |
 
 "Completeness" issues are warnings in the authoring profile and errors in the
@@ -615,7 +623,7 @@ these are:
 
 - `interface` and `surface` on connector types;
 - `ball` and `surface_realizations` on `physical_connection`;
-- `break_limits` on `docking_policy`;
+- `break_limits` and `magnet_release_height_m` on `docking_policy`;
 - `max_torsion_moment_nm` on connector limits; and
 - `magnet_height_joint`, `magnet_height_offset_m`, `surface_contact_links` and
   `surface_drive` on module connectors.

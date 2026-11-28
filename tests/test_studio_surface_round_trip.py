@@ -2,9 +2,10 @@
 
 The connector-type editor rebuilds ``physical_connection``, ``limits`` and
 ``docking_policy`` from its widgets, which have no controls for
-``surface_realizations``, ``ball`` anchors, ``max_torsion_moment_nm`` or
-``break_limits``. These tests prove that editing an unrelated field and saving
-never drops them, through both the project API and the real editor panels.
+``surface_realizations``, ``ball`` anchors, ``max_torsion_moment_nm``,
+``break_limits`` or ``magnet_release_height_m``. These tests prove that
+editing an unrelated field and saving never drops them, through both the
+project API and the real editor panels.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ def _write_surface_pack(example_pack_dir: Path, destination: Path) -> RobotPack:
                     "max_bending_moment_nm": 1.6,
                     "max_torsion_moment_nm": 1.3,
                 },
+                "magnet_release_height_m": 0.003,
             }
         },
     )
