@@ -164,6 +164,7 @@ def surface_pack(
     lift: bool = True,
     contact_links: tuple[str, ...] = ("base_link",),
     wheel_effort_nm: float | None = None,
+    wheel_axis: Vec3 = (0.0, 1.0, 0.0),
     node_asset: str | None = None,
     strut_asset: str | None = None,
 ) -> RobotPack:
@@ -179,7 +180,8 @@ def surface_pack(
     The remaining options default to the original fixture. ``lift=False``
     leaves out the lift joint (and the magnet-height joint that names it),
     ``contact_links`` sets the upper connector's ``surface_contact_links``,
-    ``wheel_effort_nm`` makes both wheels effort-controlled, and
+    ``wheel_effort_nm`` makes both wheels effort-controlled, ``wheel_axis``
+    sets both wheel joints' axis, and
     ``node_asset``/``strut_asset`` name a different mechanical asset for each
     module type (see ``surface_assets`` for a MuJoCo-compilable pair).
     """
@@ -221,8 +223,8 @@ def surface_pack(
         "root_link": "base_link",
         "mass_kg": 0.43,
         "joints": [
-            _joint("wheel_left", "continuous", (0.0, 1.0, 0.0), wheel_effort_nm),
-            _joint("wheel_right", "continuous", (0.0, 1.0, 0.0), wheel_effort_nm),
+            _joint("wheel_left", "continuous", wheel_axis, wheel_effort_nm),
+            _joint("wheel_right", "continuous", wheel_axis, wheel_effort_nm),
             *([_joint("lift_upper", "prismatic", (0.0, 0.0, 1.0))] if lift else []),
         ]
         if articulated

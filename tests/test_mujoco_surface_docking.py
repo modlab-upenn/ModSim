@@ -20,8 +20,15 @@ mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not i
 import numpy as np
 
 from modsim.backends.base import ConnectionRetarget
+from modsim.core.entities import JointCommand
 from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
-from modsim.core.ids import ConnectionId, ConnectorInstanceId, ConstraintHandle, ModuleInstanceId
+from modsim.core.ids import (
+    ConnectionId,
+    ConnectorInstanceId,
+    ConstraintHandle,
+    JointInstanceId,
+    ModuleInstanceId,
+)
 from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
 from modsim.core.snapshot import ConstraintWrench
 from modsim.core.transforms import (
@@ -40,7 +47,7 @@ from modsim.core.transforms import (
     vec_sub,
 )
 from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
-from modsim.robot_packs.schema import AlignmentMode, SurfaceRealization
+from modsim.robot_packs.schema import AlignmentMode, ControlMode, SurfaceRealization
 from modsim.runtime.session import RuntimeSession
 from modsim.runtime.surface_slide import SurfaceSlideCommand
 from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
@@ -53,7 +60,7 @@ from modsim_backend_mujoco.welds import (
     body_relative_transform,
     collision_signature,
 )
-from surface_assets import STRUT_CONTACT_LINKS, wheeled_surface_pack
+from surface_assets import STRUT_CONTACT_LINKS, TRACK_M, WHEEL_RADIUS_M, wheeled_surface_pack
 from surface_fixtures import HALF_LENGTH_M, NODE, strut_id, strut_pose, surface_scene
 
 pytestmark = pytest.mark.mujoco
@@ -418,6 +425,11 @@ def _azimuth(session: RuntimeSession, connection: ConnectionId) -> float:
     return math.atan2(attachment.normal_local[1], attachment.normal_local[0])
 
 
+def _turned(before: float, after: float) -> float:
+    """Return ``after - before`` wrapped into (-pi, pi]."""
+    return math.remainder(after - before, math.tau)
+
+
 def _orbit(session: RuntimeSession, connections: list[ConnectionId]) -> tuple[list[Event], float]:
     """Slide ``connections`` as one rigid turn about their node's z axis; return events, peak force.
 
@@ -515,11 +527,11 @@ def test_a_triangle_of_three_struts_on_three_nodes_rotates_about_one_node(
         assert len(session.world.connections) == 6
         turned = LOOP_RATE_RAD_S * LOOP_DURATION_S
         for connection in on_node_0:
-            moved = _azimuth(session, connection) - start[connection]
+            moved = _turned(start[connection], _azimuth(session, connection))
             assert moved == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD)
         for node in nodes[1:]:
             old, new = before[node].translation, _turn_about_node_0(session, node).translation
-            angle = math.atan2(new[1], new[0]) - math.atan2(old[1], old[0])
+            angle = _turned(math.atan2(old[1], old[0]), math.atan2(new[1], new[0]))
             assert angle == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD), f"{node} lagged"
             assert vec_norm(new) == pytest.approx(edge, abs=1e-4), f"{node} drifted off its edge"
         assert peak_n < 1.0, "the loop fought its own retarget"
@@ -574,7 +586,7 @@ def test_a_tilted_loop_of_two_struts_on_two_nodes_slides(
         assert len(session.world.connections) == 4
         turned = LOOP_RATE_RAD_S * LOOP_DURATION_S
         for connection in uppers:
-            moved = _azimuth(session, connection) - start[connection]
+            moved = _turned(start[connection], _azimuth(session, connection))
             assert moved == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD)
         relative = _turn_about_node_0(session, other_node)
         assert quat_angle(relative.rotation) == pytest.approx(turned, abs=LOOP_TOLERANCE_RAD)
@@ -663,6 +675,178 @@ def test_a_retargeted_welds_wrench_reproduces_the_solver_force_on_the_strut(
         assert wrench.force_magnitude_n > 0.1
         assert wrench.torque_magnitude_nm is not None and wrench.torque_magnitude_nm > 1e-3
         np.testing.assert_allclose(reported[dofs], solver[dofs], rtol=1e-9, atol=1e-10)
+    finally:
+        session.shutdown()
+
+
+# ----------------------------------------------------------------------
+# wheel-driven sliding (11) and the residual weld wrench (7.4)
+# ----------------------------------------------------------------------
+
+LEFT_WHEEL = JointInstanceId("strut_0/wheel_left")
+RIGHT_WHEEL = JointInstanceId("strut_0/wheel_right")
+WHEEL_STEP_S = 0.002
+WHEEL_EFFORT_NM = 1e-6
+"""Spins the 7.5e-7 kg m^2 wheels up by about 1.3 rad/s^2: rim speeds of a few mm/s."""
+ODOMETRY_POSITION_M = 1e-5
+ODOMETRY_SPIN_RAD = 1e-6
+SETTLE_STEPS = 200
+"""0.4 s, twenty of MuJoCo's default 0.02 s weld time constants."""
+
+
+def _wheel_session(
+    tmp_path: Path, example_pack_dir: Path, **options: Any
+) -> tuple[RuntimeSession, ConnectionId]:
+    session, _ = _session(_loaded(tmp_path, example_pack_dir, **options))
+    (committed,) = _dock(session)
+    assert committed.realization is SurfaceRealization.DRIVEN_FIXED
+    command = session.drive_surface_slide_from_wheels(committed.connection_id)
+    assert vec_norm((*command.tangential_velocity_m_s, 0.0)) < 1e-9
+    assert abs(command.spin_rate_rad_s) < 1e-9
+    return session, committed.connection_id
+
+
+def _drive(session: RuntimeSession, left: float, right: float, steps: int) -> tuple[float, float]:
+    """Hold wheel efforts for ``steps``; return the odometry they produced.
+
+    The odometry is integrated here from the measured rates, independently of
+    the slide driver: arc length ``r (wl + wr) / 2 dt`` and spin
+    ``r (wr - wl) / track dt`` per step, each step's rates being the ones that
+    step's slide update reads.
+    """
+    session.set_joint_commands(
+        (
+            JointCommand(LEFT_WHEEL, ControlMode.EFFORT, left),
+            JointCommand(RIGHT_WHEEL, ControlMode.EFFORT, right),
+        )
+    )
+    arc = spin = 0.0
+    for _ in range(steps):
+        session.step(WHEEL_STEP_S)
+        assert session.surface_slide_report.refusals == ()
+        left_rate = session.world.joint_state(LEFT_WHEEL).velocity
+        right_rate = session.world.joint_state(RIGHT_WHEEL).velocity
+        arc += WHEEL_RADIUS_M * (left_rate + right_rate) / 2 * WHEEL_STEP_S
+        spin += WHEEL_RADIUS_M * (right_rate - left_rate) / TRACK_M * WHEEL_STEP_S
+    return arc, spin
+
+
+def _settle(session: RuntimeSession) -> None:
+    session.clear_joint_commands((LEFT_WHEEL, RIGHT_WHEEL))
+    for _ in range(SETTLE_STEPS):
+        session.step(WHEEL_STEP_S)
+
+
+@pytest.mark.parametrize("motion", ("forward", "turn"))
+def test_a_wheel_driven_slide_follows_wheel_odometry(
+    tmp_path: Path, example_pack_dir: Path, motion: str
+) -> None:
+    """Measured wheel rates drive the slide; once settled it matches odometry.
+
+    The wheels are spun up for 0.5 s and back down for 0.5 s, so they end at
+    rest: equal efforts roll the strut forward along the attachment's +x, and
+    opposite efforts turn it in place about the normal. The settled attachment
+    is within 10 um and 1 urad of the odometry; while moving it lags by the
+    weld's tracking delay (about 2 to 2.5 time constants of travel).
+    """
+    session, connection = _wheel_session(tmp_path, example_pack_dir)
+    try:
+        start = session.world.surface_attachment(connection)
+        assert start is not None
+        left, right = (1.0, 1.0) if motion == "forward" else (-1.0, 1.0)
+        half = 250
+        arc_up, spin_up = _drive(session, left * WHEEL_EFFORT_NM, right * WHEEL_EFFORT_NM, half)
+        arc_down, spin_down = _drive(
+            session, -left * WHEEL_EFFORT_NM, -right * WHEEL_EFFORT_NM, half
+        )
+        arc, spin = arc_up + arc_down, spin_up + spin_down
+        _settle(session)
+
+        end = session.world.surface_attachment(connection)
+        assert end is not None
+        travelled = angle_between(start.normal_local, end.normal_local) * RADIUS_M
+        if motion == "forward":
+            assert arc > 2e-3, "the wheels should roll the strut a few millimetres"
+            assert travelled == pytest.approx(arc, abs=ODOMETRY_POSITION_M)
+            heading = start.frame_local.apply_direction((1.0, 0.0, 0.0))
+            moved = vec_sub(end.frame_local.translation, start.frame_local.translation)
+            assert vec_dot(moved, heading) > 0.99 * vec_norm(moved), "it did not roll along +x"
+            assert end.spin_rad - start.spin_rad == pytest.approx(0.0, abs=ODOMETRY_SPIN_RAD)
+        else:
+            assert spin > 0.05, "the right wheel ran forward, so the strut turns left"
+            assert travelled == pytest.approx(0.0, abs=ODOMETRY_POSITION_M)
+            assert end.spin_rad - start.spin_rad == pytest.approx(spin, abs=ODOMETRY_SPIN_RAD)
+    finally:
+        session.shutdown()
+
+
+RESIDUAL_FORCE_BOUND_N = 2e-3
+RESIDUAL_MOMENT_BOUND_NM = 1e-4
+"""Regression bounds on the weld wrench during a steady slide with the wheels excluded.
+
+Measured when written: about 0.34 mN and 1.1e-5 N m at about 13 mm/s, gravity
+off, with the wheels pressed 0.2 mm into the shell. The bounds are some 6 and
+9 times that, and 1/24000 and 1/13000 of the magnet's smallest force (49 N)
+and moment (1.3 N m) limits.
+"""
+
+
+WHEEL_PRELOAD_M = 2e-4
+"""How far the residual test's wheels press into the shell, so unexcluded rims drag."""
+
+
+def _steady_slide_residual(
+    session: RuntimeSession, connection: ConnectionId
+) -> tuple[float, float]:
+    """Spin the wheels up, coast at constant rate, and return the peak weld force and moment."""
+    _drive(session, 2 * WHEEL_EFFORT_NM, 2 * WHEEL_EFFORT_NM, 250)
+    handle = session.world.connections[connection].constraint_handle
+    peak_force = peak_moment = 0.0
+    session.clear_joint_commands((LEFT_WHEEL, RIGHT_WHEEL))
+    for index in range(500):
+        session.step(WHEEL_STEP_S)
+        if index < 100:  # let the weld take up the new speed first
+            continue
+        wrench = session.adapter.snapshot().constraint_wrenches[handle]
+        assert wrench.torque_magnitude_nm is not None
+        peak_force = max(peak_force, wrench.force_magnitude_n)
+        peak_moment = max(peak_moment, wrench.torque_magnitude_nm)
+    return peak_force, peak_moment
+
+
+def test_the_residual_weld_wrench_of_a_steady_slide_stays_far_below_the_limits(
+    tmp_path: Path, example_pack_dir: Path
+) -> None:
+    """With the A4 exclusions, the weld carries almost nothing while the strut slides.
+
+    Gravity is off, so the residual is the slide's own: the centripetal force
+    of the orbit and the reaction of the coasting wheels. Without the wheel
+    exclusions (only the strut body listed) the rims, pressed 0.2 mm into the
+    shell, drag on it and the weld takes that friction instead, which is what
+    A4 removes.
+    """
+    session, connection = _wheel_session(
+        tmp_path, example_pack_dir, wheel_preload_m=WHEEL_PRELOAD_M
+    )
+    try:
+        force, moment = _steady_slide_residual(session, connection)
+        rate = session.world.joint_state(LEFT_WHEEL).velocity
+        assert rate > 1.2, "the wheels should still be coasting at about 1.3 rad/s"
+        assert force < RESIDUAL_FORCE_BOUND_N
+        assert moment < RESIDUAL_MOMENT_BOUND_NM
+        assert force < 49.0 / 1e4 and moment < 1.3 / 1e4
+    finally:
+        session.shutdown()
+
+    session, connection = _wheel_session(
+        tmp_path / "unexcluded",
+        example_pack_dir,
+        wheel_preload_m=WHEEL_PRELOAD_M,
+        contact_links=("base_link",),
+    )
+    try:
+        dragged, _ = _steady_slide_residual(session, connection)
+        assert dragged > 100 * force, "without the wheel exclusions the rims should drag"
     finally:
         session.shutdown()
 
