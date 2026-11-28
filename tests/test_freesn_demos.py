@@ -1,0 +1,195 @@
+"""The FreeSN demos on MuJoCo, checked against the documented FreeSN figures.
+
+``examples/scenarios/freesn_demos.py`` runs both scenes (docs/freesn.md). The
+figures they are held to:
+
+* wheels: 20 RPM no-load rated speed (both papers' Table I), radius 10 mm,
+  track 48 mm, the contact chord (T-RO Eq. 7);
+* lift: 0.87 mm/s rated speed (T-RO Table I), released above 3 mm (ICRA);
+* shell: 60 mm radius, minimum separation 1.012 rad (14.1);
+* the triangle: edge 2D, D = 93.491 mm from strut centre to node centre;
+* the break limits (14.1), which nothing in either scene comes near.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
+
+from modsim.core.events import ConnectorOverloaded, UndockCommitted
+from modsim.robot_packs.schema import AlignmentMode, SurfaceRealization
+
+pytestmark = pytest.mark.mujoco
+
+ROOT = Path(__file__).resolve().parents[1]
+
+WHEEL_RATED_RAD_S = 2 * math.pi * 20 / 60
+WHEEL_RADIUS_M = 0.01
+TRACK_M = 0.048
+SHELL_RADIUS_M = 0.06
+LIFT_RATED_M_S = 0.00087
+RELEASE_HEIGHT_M = 0.003
+MIN_SEPARATION_RAD = 1.012
+STRUT_CENTRE_TO_NODE_M = 0.0934908597
+SMALLEST_FORCE_LIMIT_N = 49.0
+SMALLEST_MOMENT_LIMIT_NM = 1.3
+
+ODOMETRY_POSITION_M = 1e-6
+ODOMETRY_SPIN_RAD = 1e-5
+"""The settled attachment against the wheel odometry (the Phase 3 bound was 10 um, 1 urad)."""
+
+
+def _load_demos() -> ModuleType:
+    name = "freesn_demos"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "examples/scenarios/freesn_demos.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve their module while executing
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def demos() -> ModuleType:
+    return _load_demos()
+
+
+@pytest.fixture(scope="module")
+def node_demo(demos: ModuleType) -> Any:
+    return demos.run_node_demo()
+
+
+@pytest.fixture(scope="module")
+def triangle_demo(demos: ModuleType) -> Any:
+    return demos.run_triangle_demo()
+
+
+# ----------------------------------------------------------------------
+# one node, two struts
+# ----------------------------------------------------------------------
+
+
+def test_both_struts_dock_as_driven_fixed_snapped_to_nominal(node_demo: Any) -> None:
+    assert len(node_demo.docked) == 2
+    for event in node_demo.docked:
+        assert event.realization is SurfaceRealization.DRIVEN_FIXED
+        assert event.alignment is AlignmentMode.NOMINAL, "each strut was alone, so it snapped"
+        assert not str(event.connector_a).endswith("/shell"), "side A is the point side"
+    assert {str(e.connector_a) for e in node_demo.docked} == {"strut_0/upper", "strut_1/lower"}
+
+
+def test_the_driving_strut_slides_as_far_as_its_wheels_roll(node_demo: Any) -> None:
+    """At the rated 20 RPM for 1 s the rims roll about 20.9 mm, and the attachment follows."""
+    assert node_demo.driver_peak_wheel_rate_rad_s == pytest.approx(WHEEL_RATED_RAD_S, rel=1e-3)
+    rated_arc = WHEEL_RADIUS_M * WHEEL_RATED_RAD_S * 1.0
+    assert node_demo.driver_odometry_m == pytest.approx(rated_arc, rel=1e-3)
+    assert node_demo.driver_travel_m == pytest.approx(
+        node_demo.driver_odometry_m, abs=ODOMETRY_POSITION_M
+    )
+    assert node_demo.driver_spin_change_rad == pytest.approx(0.0, abs=ODOMETRY_SPIN_RAD)
+
+
+def test_the_spinning_strut_turns_in_place_at_the_differential_rate(node_demo: Any) -> None:
+    """Opposite rated wheel rates turn the strut at 2 r w / track, about 0.873 rad/s."""
+    rated_spin = 2 * WHEEL_RADIUS_M * WHEEL_RATED_RAD_S / TRACK_M * 1.0
+    assert node_demo.spinner_odometry_rad == pytest.approx(rated_spin, rel=1e-3)
+    assert node_demo.spinner_spin_change_rad == pytest.approx(
+        node_demo.spinner_odometry_rad, abs=ODOMETRY_SPIN_RAD
+    )
+    assert node_demo.spinner_travel_m < 1e-5, "it turned in place"
+
+
+def test_the_slides_stay_apart_and_far_below_the_break_limits(node_demo: Any) -> None:
+    assert node_demo.min_separation_rad > MIN_SEPARATION_RAD
+    assert node_demo.drive_peak_force_n < SMALLEST_FORCE_LIMIT_N / 100
+    assert node_demo.drive_peak_moment_nm < SMALLEST_MOMENT_LIMIT_NM / 100
+    assert node_demo.other_overloads == 0
+
+
+def test_lifting_the_magnets_releases_each_strut_once_it_passes_3_mm(node_demo: Any) -> None:
+    """At the rated 0.87 mm/s the magnets pass 3 mm after 3 mm / 0.87 mm/s = 3.45 s."""
+    released = {e.connection_id for e in node_demo.releases}
+    assert released == {node_demo.driver_connection, node_demo.spinner_connection}
+    one_step_of_lift = LIFT_RATED_M_S * 0.001
+    for event in node_demo.releases:
+        assert event.quantity == "magnet_height"
+        assert event.limit_n == RELEASE_HEIGHT_M
+        assert RELEASE_HEIGHT_M < event.measured_force_n < RELEASE_HEIGHT_M + 2 * one_step_of_lift
+        assert event.released
+    for released_at in node_demo.release_times_s:
+        elapsed = released_at - node_demo.lift_started_s
+        assert elapsed == pytest.approx(RELEASE_HEIGHT_M / LIFT_RATED_M_S, abs=0.01)
+    undocked = [
+        e.connection_id
+        for e in node_demo.events
+        if isinstance(e, UndockCommitted) and e.connection_id in released
+    ]
+    assert sorted(undocked) == sorted(released)
+
+
+def test_a_released_strut_does_not_dock_again_while_its_magnets_stay_lifted(
+    node_demo: Any,
+) -> None:
+    """The scene holds 0.5 s after the lift ends, two and a half redock cooldowns."""
+    assert node_demo.redocks == 0
+    assert node_demo.connections_at_end == 0
+
+
+# ----------------------------------------------------------------------
+# the triangle
+# ----------------------------------------------------------------------
+
+
+def test_the_triangle_docks_all_six_connections_60_degrees_apart(triangle_demo: Any) -> None:
+    assert len(triangle_demo.docked) == 6
+    assert {e.realization for e in triangle_demo.docked} == {SurfaceRealization.DRIVEN_FIXED}
+    withheld = [e for e in triangle_demo.docked if e.nominal_alignment_withheld]
+    assert len(withheld) == 3, "the docks that closed onto a larger assembly kept their pose"
+    for separation in triangle_demo.separation_rad.values():
+        assert separation == pytest.approx(math.pi / 3, abs=1e-6)
+        assert separation > MIN_SEPARATION_RAD
+
+
+def test_the_triangle_turns_about_node_0_on_its_struts_wheels(triangle_demo: Any) -> None:
+    """Both struts on node 0 drive at the rated speed for 1.5 s: a turn of r w t / R = pi/6."""
+    rated_turn = WHEEL_RADIUS_M * WHEEL_RATED_RAD_S * 1.5 / SHELL_RADIUS_M
+    for odometry in triangle_demo.odometry_rad.values():
+        assert odometry == pytest.approx(rated_turn, rel=1e-3)
+    expected = sum(triangle_demo.odometry_rad.values()) / len(triangle_demo.odometry_rad)
+    for node, turned in triangle_demo.turned_rad.items():
+        assert turned == pytest.approx(expected, abs=1e-5), f"{node} lagged the wheels"
+        assert triangle_demo.edge_m[node] == pytest.approx(2 * STRUT_CENTRE_TO_NODE_M, abs=1e-5), (
+            f"{node} drifted off its edge"
+        )
+
+
+def test_the_triangle_holds_together_with_almost_no_load(triangle_demo: Any) -> None:
+    assert triangle_demo.releases == 0
+    assert triangle_demo.connections_at_end == 6
+    assert triangle_demo.peak_force_n < SMALLEST_FORCE_LIMIT_N / 1000
+    assert not [e for e in triangle_demo.events if isinstance(e, ConnectorOverloaded)]
+
+
+def test_the_command_line_prints_each_demos_summary(
+    demos: ModuleType,
+    node_demo: Any,
+    triangle_demo: Any,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``main`` runs the chosen scene and prints it; the runs are the fixtures' results."""
+    monkeypatch.setattr(demos, "run_node_demo", lambda **_: node_demo)
+    monkeypatch.setattr(demos, "run_triangle_demo", lambda **_: triangle_demo)
+    demos.main(["node"])
+    demos.main(["triangle"])
+    output = capsys.readouterr().out
+    assert "released node_0/shell<->strut_0/upper" in output
+    assert "node_1 turned" in output
