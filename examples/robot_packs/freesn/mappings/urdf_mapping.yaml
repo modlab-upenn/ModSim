@@ -6,9 +6,7 @@ module_types:
     asset_ref: freesn_node
     link_map:
       node_shell: node_shell
-      root: root
-    joint_map:
-      fixed_node_to_root_joint: fixed_node_to_root_joint
+    joint_map: {}
     connector_frame_map: {}
     constraint_map: {}
   freesn_strut:
@@ -16,7 +14,6 @@ module_types:
     link_map:
       magnet_array_lower: magnet_array_lower
       magnet_array_upper: magnet_array_upper
-      root: root
       strut_body: strut_body
       wheel_lower_left: wheel_lower_left
       wheel_lower_right: wheel_lower_right
@@ -29,6 +26,5 @@ module_types:
       dof_wheel_lower_right: dof_wheel_lower_right
       dof_wheel_upper_left: dof_wheel_upper_left
       dof_wheel_upper_right: dof_wheel_upper_right
-      fixed_node_to_root_joint: fixed_node_to_root_joint
     connector_frame_map: {}
     constraint_map: {}
