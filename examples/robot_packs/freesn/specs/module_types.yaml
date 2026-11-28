@@ -1,0 +1,116 @@
+schema_version: '0.1'
+module_types:
+  freesn_node:
+    name: freesn_node
+    asset_ref: freesn_node
+    root_link: root
+    mass_kg: 0.31
+    joints:
+      - id: fixed_node_to_root_joint
+        source_joint_name: fixed_node_to_root_joint
+        type: fixed
+        parent_link: root
+        child_link: node_shell
+        axis: null
+        control_modes: []
+        limits: null
+    connectors: []
+    capabilities: []
+  freesn_strut:
+    name: freesn_strut
+    asset_ref: freesn_strut
+    root_link: root
+    mass_kg: 0.4300006
+    joints:
+      - id: dof_lift_lower
+        source_joint_name: dof_lift_lower
+        type: prismatic
+        parent_link: strut_body
+        child_link: magnet_array_lower
+        axis:
+          - -0.0
+          - -0.0
+          - 1.0
+        control_modes: []
+        limits:
+          lower_position_rad: null
+          upper_position_rad: null
+          lower_position_m: -0.01
+          upper_position_m: 0.015
+          max_velocity_rad_per_s: null
+          max_velocity_m_per_s: 1.0
+          max_effort_nm: null
+          max_effort_n: 1.0
+      - id: dof_lift_upper
+        source_joint_name: dof_lift_upper
+        type: prismatic
+        parent_link: strut_body
+        child_link: magnet_array_upper
+        axis:
+          - -0.0
+          - -0.0
+          - -1.0
+        control_modes: []
+        limits:
+          lower_position_rad: null
+          upper_position_rad: null
+          lower_position_m: -0.01
+          upper_position_m: 0.015
+          max_velocity_rad_per_s: null
+          max_velocity_m_per_s: 1.0
+          max_effort_nm: null
+          max_effort_n: 1.0
+      - id: dof_wheel_lower_left
+        source_joint_name: dof_wheel_lower_left
+        type: continuous
+        parent_link: strut_body
+        child_link: wheel_lower_left
+        axis:
+          - -0.0
+          - -0.9165151167525768
+          - -0.40000005095500973
+        control_modes: []
+        limits: null
+      - id: dof_wheel_lower_right
+        source_joint_name: dof_wheel_lower_right
+        type: continuous
+        parent_link: strut_body
+        child_link: wheel_lower_right
+        axis:
+          - -0.0
+          - -0.9165151167525768
+          - 0.40000005095500973
+        control_modes: []
+        limits: null
+      - id: dof_wheel_upper_left
+        source_joint_name: dof_wheel_upper_left
+        type: continuous
+        parent_link: strut_body
+        child_link: wheel_upper_left
+        axis:
+          - -0.0
+          - 0.9165151167525768
+          - 0.40000005095500973
+        control_modes: []
+        limits: null
+      - id: dof_wheel_upper_right
+        source_joint_name: dof_wheel_upper_right
+        type: continuous
+        parent_link: strut_body
+        child_link: wheel_upper_right
+        axis:
+          - -0.0
+          - 0.9165151167525768
+          - -0.40000005095500973
+        control_modes: []
+        limits: null
+      - id: fixed_node_to_root_joint
+        source_joint_name: fixed_node_to_root_joint
+        type: fixed
+        parent_link: root
+        child_link: strut_body
+        axis: null
+        control_modes: []
+        limits: null
+    connectors: []
+    capabilities: []

@@ -1,0 +1,34 @@
+schema_version: '0.1'
+backend: urdf
+asset_catalog: urdf
+module_types:
+  freesn_node:
+    asset_ref: freesn_node
+    link_map:
+      node_shell: node_shell
+      root: root
+    joint_map:
+      fixed_node_to_root_joint: fixed_node_to_root_joint
+    connector_frame_map: {}
+    constraint_map: {}
+  freesn_strut:
+    asset_ref: freesn_strut
+    link_map:
+      magnet_array_lower: magnet_array_lower
+      magnet_array_upper: magnet_array_upper
+      root: root
+      strut_body: strut_body
+      wheel_lower_left: wheel_lower_left
+      wheel_lower_right: wheel_lower_right
+      wheel_upper_left: wheel_upper_left
+      wheel_upper_right: wheel_upper_right
+    joint_map:
+      dof_lift_lower: dof_lift_lower
+      dof_lift_upper: dof_lift_upper
+      dof_wheel_lower_left: dof_wheel_lower_left
+      dof_wheel_lower_right: dof_wheel_lower_right
+      dof_wheel_upper_left: dof_wheel_upper_left
+      dof_wheel_upper_right: dof_wheel_upper_right
+      fixed_node_to_root_joint: fixed_node_to_root_joint
+    connector_frame_map: {}
+    constraint_map: {}

@@ -1,0 +1,22 @@
+schema_version: '0.1'
+id: freesn
+name: FreeSN
+version: 0.1.0
+description: Draft merged from the freesn_node and freesn_strut URDF drafts.
+metadata: {}
+model_views: []
+assets:
+  urdf:
+    freesn_node: assets/urdf/freesn_node.urdf
+    freesn_strut: assets/urdf/freesn_strut.urdf
+  mesh_directories:
+    meshes: assets/meshes
+  mujoco: {}
+  isaac_usd: {}
+  thumbnails: {}
+specs:
+  modules: specs/module_types.yaml
+  connectors: specs/connector_types.yaml
+  capabilities: specs/capabilities.yaml
+mappings:
+  urdf: mappings/urdf_mapping.yaml

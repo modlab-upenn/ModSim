@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="freesn_node">
+    <link name="node_shell">
+        <inertial>
+            <mass value="0.31" />
+            <origin xyz="-1.82478e-18 0 0" rpy="0 -0 0" />
+            <inertia ixx="0.000734168" ixy="0" ixz="0" iyy="0.000734168" iyz="0" izz="0.000734168" />
+        </inertial>
+        <visual>
+            <origin xyz="0 0 0" rpy="0 -0 0" />
+            <geometry>
+                <mesh filename="../meshes/freesn_node/meshes/node_shell.stl" scale="1 1 1" />
+            </geometry>
+            <material name="0.549020_0.560784_0.580392_0.000000_0.000000">
+                <color rgba="0.54902 0.560784 0.580392 1" />
+            </material>
+        </visual>
+    </link>
+    <link name="root" />
+    <joint name="fixed_node_to_root_joint" type="fixed">
+        <origin xyz="0 0 0" rpy="0 -0 0" />
+        <axis xyz="0 0 1" />
+        <parent link="root" />
+        <child link="node_shell" />
+    </joint>
+</robot>
