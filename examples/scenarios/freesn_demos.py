@@ -41,7 +41,7 @@ from typing import Any
 
 from modsim.core.entities import JointCommand
 from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
-from modsim.core.ids import ConnectionId, JointInstanceId, ModuleInstanceId
+from modsim.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
 from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
 from modsim.core.surface import central_angle
 from modsim.core.transforms import (
@@ -126,11 +126,19 @@ def _joint(strut: ModuleInstanceId, name: str) -> JointInstanceId:
     return JointInstanceId(f"{strut}/{name}")
 
 
-def _wheels(strut: ModuleInstanceId, connector: str) -> tuple[JointInstanceId, JointInstanceId]:
-    """Return the (left, right) wheel joints of one end of a strut."""
+def _wheels(
+    session: RuntimeSession, strut: ModuleInstanceId, connector: str
+) -> tuple[JointInstanceId, JointInstanceId]:
+    """Return the (left, right) wheel joints of one end of a strut, as its drive declares them.
+
+    The drive's left wheel is the one on the attachment frame's +y, which the
+    CAD calls ``*_right`` (docs/freesn.md), so the pack is read, not the names.
+    """
+    spec = session.world.connector_spec(ConnectorInstanceId(f"{strut}/{connector}"))
+    assert spec.surface_drive is not None
     return (
-        _joint(strut, f"dof_wheel_{connector}_left"),
-        _joint(strut, f"dof_wheel_{connector}_right"),
+        _joint(strut, spec.surface_drive.left_joint),
+        _joint(strut, spec.surface_drive.right_joint),
     )
 
 
@@ -147,18 +155,28 @@ def _wrap(angle: float) -> float:
 
 @dataclass(slots=True)
 class _Odometry:
-    """Wheel odometry of one strut end, integrated from the measured rates."""
+    """Wheel odometry of one strut end, integrated from the measured rates by T-RO Eq. 7.
+
+    The vehicle turns about its node at ``r (wl + wr) / sqrt(4 R^2 - track^2)``
+    and steers at ``r (wr - wl) / track``; the attachment point travels ``R``
+    times the turn.
+    """
 
     left: JointInstanceId
     right: JointInstanceId
-    arc_m: float = 0.0
+    turn_rad: float = 0.0
     spin_rad: float = 0.0
     peak_rate_rad_s: float = 0.0
+
+    @property
+    def arc_m(self) -> float:
+        return SHELL_RADIUS_M * self.turn_rad
 
     def add(self, session: RuntimeSession, dt_s: float) -> None:
         left = session.world.joint_state(self.left).velocity
         right = session.world.joint_state(self.right).velocity
-        self.arc_m += WHEEL_RADIUS_M * (left + right) / 2.0 * dt_s
+        contact_diameter = math.sqrt(4.0 * SHELL_RADIUS_M**2 - TRACK_M**2)
+        self.turn_rad += WHEEL_RADIUS_M * (left + right) / contact_diameter * dt_s
         self.spin_rad += WHEEL_RADIUS_M * (right - left) / TRACK_M * dt_s
         self.peak_rate_rad_s = max(self.peak_rate_rad_s, abs(left), abs(right))
 
@@ -276,7 +294,7 @@ class NodeDemoResult:
 def run_node_demo(
     *,
     drive_s: float = 1.0,
-    settle_s: float = 0.6,
+    settle_s: float = 1.0,
     lift_s: float = 4.0,
     hold_s: float = 0.5,
     view: bool = False,
@@ -285,7 +303,7 @@ def run_node_demo(
 
     ``settle_s`` lets the welds catch up with the slide targets once the wheels
     stop: they track a moving target with a lag of about 2 to 2.5 weld time
-    constants (docs/continuous_docking.md 7.2), and 0.6 s brings the settled
+    constants (docs/continuous_docking.md 7.2), and 1 s brings the settled
     attachment within 1 um of the wheel odometry.
     """
     loaded = RobotPackLoader().load(PACK)
@@ -307,8 +325,8 @@ def run_node_demo(
             # Slide and spin on the wheels: the slides follow the measured rates.
             session.drive_surface_slide_from_wheels(driver)
             session.drive_surface_slide_from_wheels(spinner)
-            driver_odometry = _Odometry(*_wheels(DRIVER, "upper"))
-            spinner_odometry = _Odometry(*_wheels(SPINNER, "lower"))
+            driver_odometry = _Odometry(*_wheels(session, DRIVER, "upper"))
+            spinner_odometry = _Odometry(*_wheels(session, SPINNER, "lower"))
             odometry = (driver_odometry, spinner_odometry)
             driver_start = _attachment_normal(session, driver)
             driver_spin = _attachment_spin(session, driver)
@@ -318,12 +336,14 @@ def run_node_demo(
                 (
                     *(
                         JointCommand(j, ControlMode.EFFORT, WHEEL_EFFORT_NM)
-                        for j in _wheels(DRIVER, "upper")
+                        for j in _wheels(session, DRIVER, "upper")
                     ),
                     JointCommand(
-                        _wheels(SPINNER, "lower")[0], ControlMode.EFFORT, -WHEEL_EFFORT_NM
+                        _wheels(session, SPINNER, "lower")[0], ControlMode.EFFORT, -WHEEL_EFFORT_NM
                     ),
-                    JointCommand(_wheels(SPINNER, "lower")[1], ControlMode.EFFORT, WHEEL_EFFORT_NM),
+                    JointCommand(
+                        _wheels(session, SPINNER, "lower")[1], ControlMode.EFFORT, WHEEL_EFFORT_NM
+                    ),
                 )
             )
             min_separation = math.pi
@@ -474,7 +494,7 @@ def run_triangle_demo(
                 )
                 sign = 1.0 if forward > 0.0 else -1.0
                 strut, connector = _point_side(connection)
-                wheels = _wheels(strut, connector)
+                wheels = _wheels(session, strut, connector)
                 commands += [
                     JointCommand(j, ControlMode.EFFORT, sign * WHEEL_EFFORT_NM) for j in wheels
                 ]
@@ -500,9 +520,7 @@ def run_triangle_demo(
         docked=docked,
         separation_rad=separation,
         turned_rad=turned,
-        odometry_rad={
-            c: sign * entry.arc_m / SHELL_RADIUS_M for c, (sign, entry) in odometry.items()
-        },
+        odometry_rad={c: sign * entry.turn_rad for c, (sign, entry) in odometry.items()},
         edge_m=edge_m,
         peak_force_n=runner.peak_force_n,
         releases=sum(isinstance(e, (UndockCommitted, ConnectorOverloaded)) for e in runner.events),

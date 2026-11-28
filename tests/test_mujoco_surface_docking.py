@@ -718,9 +718,10 @@ def _drive(session: RuntimeSession, left: float, right: float, steps: int) -> tu
     """Hold wheel efforts for ``steps``; return the odometry they produced.
 
     The odometry is integrated here from the measured rates, independently of
-    the slide driver: arc length ``r (wl + wr) / 2 dt`` and spin
-    ``r (wr - wl) / track dt`` per step, each step's rates being the ones that
-    step's slide update reads.
+    the slide driver, with T-RO 2023 Eq. 7: the strut turns about the centre
+    at ``r (wl + wr) / sqrt(4 R^2 - track^2)``, so the attachment point travels
+    ``R`` times that per unit time, and spins at ``r (wr - wl) / track``. Each
+    step's rates are the ones that step's slide update reads.
     """
     session.set_joint_commands(
         (
@@ -734,7 +735,8 @@ def _drive(session: RuntimeSession, left: float, right: float, steps: int) -> tu
         assert session.surface_slide_report.refusals == ()
         left_rate = session.world.joint_state(LEFT_WHEEL).velocity
         right_rate = session.world.joint_state(RIGHT_WHEEL).velocity
-        arc += WHEEL_RADIUS_M * (left_rate + right_rate) / 2 * WHEEL_STEP_S
+        turn = WHEEL_RADIUS_M * (left_rate + right_rate) / math.sqrt(4 * RADIUS_M**2 - TRACK_M**2)
+        arc += RADIUS_M * turn * WHEEL_STEP_S
         spin += WHEEL_RADIUS_M * (right_rate - left_rate) / TRACK_M * WHEEL_STEP_S
     return arc, spin
 

@@ -43,7 +43,7 @@ from modsim.core.transforms import (
     vec_scale,
     vec_sub,
 )
-from modsim.robot_packs.schema import SurfaceDriveSpec, SurfaceRealization
+from modsim.robot_packs.schema import SurfaceDriveSpec, SurfaceRealization, SurfaceShape
 
 _BISECTION_STEPS = 60
 _MIN_MOTION = 1e-15
@@ -97,21 +97,59 @@ def differential_slide_command(
     drive: SurfaceDriveSpec,
     left_rate_rad_s: float,
     right_rate_rad_s: float,
+    *,
+    sphere_radius_m: float | None = None,
 ) -> SurfaceSlideCommand:
     """Return the slide produced by two wheel rates under a differential drive.
 
-    Forward speed is the mean rim speed along the attachment frame's +x, and
-    the spin rate about the outward normal is the rim-speed difference over
-    the track, positive when the right wheel is faster. A wheel-driven slide
-    (``RuntimeSession.drive_surface_slide_from_wheels``) feeds it the measured
-    wheel rates every step.
+    The spin rate about the outward normal is the rim-speed difference over
+    the track, positive when the right wheel is faster. The forward speed,
+    along the attachment frame's +x, is the speed of the attachment point on
+    the surface, which is what the slide driver integrates.
+
+    On a sphere of radius R (``sphere_radius_m``), the strut turns about an
+    axis through the centre, and its wheels touch the shell at
+    rho = sqrt(R^2 - (track / 2)^2) from that axis, not at R. The mean rim
+    speed r (wl + wr) / 2 is the contact points' speed, so the strut turns at
+    r (wl + wr) / (2 rho) and the attachment point moves at R / rho times the
+    rim speed (T-RO 2023, Eq. 7, with l_w the track). Without a radius the
+    forward speed is the mean rim speed, as on a plane. A wheel-driven slide
+    (``RuntimeSession.drive_surface_slide_from_wheels``) passes the surface's
+    radius and feeds the measured rates every step.
     """
     left = drive.wheel_radius_m * left_rate_rad_s
     right = drive.wheel_radius_m * right_rate_rad_s
+    forward = (left + right) / 2.0
+    if sphere_radius_m is not None:
+        forward *= sphere_radius_m / contact_radius_m(drive, sphere_radius_m)
     return SurfaceSlideCommand(
-        tangential_velocity_m_s=((left + right) / 2.0, 0.0),
+        tangential_velocity_m_s=(forward, 0.0),
         spin_rate_rad_s=(right - left) / drive.track_m,
     )
+
+
+def contact_radius_m(drive: SurfaceDriveSpec, sphere_radius_m: float) -> float:
+    """Return how far the wheels' contact points are from the axis a forward roll turns about.
+
+    The contact points are on the sphere, ``track / 2`` either side of the
+    attachment, so they are sqrt(R^2 - (track / 2)^2) from the axis through
+    the centre. A track as wide as the sphere has no such contact.
+    """
+    half_track = drive.track_m / 2.0
+    if not half_track < sphere_radius_m:
+        raise SurfaceSlideError(
+            f"a {drive.track_m:.6g} m track cannot rest on a sphere of radius "
+            f"{sphere_radius_m:.6g} m"
+        )
+    return math.sqrt(sphere_radius_m * sphere_radius_m - half_track * half_track)
+
+
+def _sphere_radius(world: WorldState, connection: ConnectionId) -> float | None:
+    """Return the radius of the sphere a connection's point side slides on, if it is one."""
+    surface = world.connector_type(world.connections[connection].connector_b).surface
+    if surface is None or surface.shape is not SurfaceShape.SPHERE:
+        return None
+    return surface.radius_m
 
 
 def _finite(*values: object) -> bool:
@@ -190,6 +228,9 @@ class SurfaceSlideDriver:
                 f"connector '{runtime.connector_a}' declares no surface_drive, so "
                 f"'{connection}' cannot follow its wheels"
             )
+        radius = _sphere_radius(world, connection)
+        if radius is not None:
+            contact_radius_m(drive, radius)  # refuse a track wider than the sphere
         command = self._wheel_command(world, connection, drive)
         if command is None:
             raise SurfaceSlideError(
@@ -210,7 +251,9 @@ class SurfaceSlideDriver:
             right = world.joint_state(joint_instance_id(module, drive.right_joint)).velocity
         except KeyError:
             return None
-        return differential_slide_command(drive, left, right)
+        return differential_slide_command(
+            drive, left, right, sphere_radius_m=_sphere_radius(world, connection)
+        )
 
     def _store(
         self,

@@ -4,7 +4,7 @@
 figures they are held to:
 
 * wheels: 20 RPM no-load rated speed (both papers' Table I), radius 10 mm,
-  track 48 mm, the contact chord (T-RO Eq. 7);
+  track 48 mm, the contact chord, and the kinematics of T-RO Eq. 7;
 * lift: 0.87 mm/s rated speed (T-RO Table I), released above 3 mm (ICRA);
 * shell: 60 mm radius, minimum separation 1.012 rad (14.1);
 * the triangle: edge 2D, D = 93.491 mm from strut centre to node centre;
@@ -35,6 +35,8 @@ WHEEL_RATED_RAD_S = 2 * math.pi * 20 / 60
 WHEEL_RADIUS_M = 0.01
 TRACK_M = 0.048
 SHELL_RADIUS_M = 0.06
+CONTACT_DIAMETER_M = math.sqrt(4 * SHELL_RADIUS_M**2 - TRACK_M**2)
+"""T-RO Eq. 7's sqrt(4 r_n^2 - l_w^2): twice the contact points' distance from the turn axis."""
 LIFT_RATED_M_S = 0.00087
 RELEASE_HEIGHT_M = 0.003
 MIN_SEPARATION_RAD = 1.012
@@ -87,9 +89,15 @@ def test_both_struts_dock_as_driven_fixed_snapped_to_nominal(node_demo: Any) -> 
 
 
 def test_the_driving_strut_slides_as_far_as_its_wheels_roll(node_demo: Any) -> None:
-    """At the rated 20 RPM for 1 s the rims roll about 20.9 mm, and the attachment follows."""
+    """At the rated 20 RPM for 1 s the attachment travels about 22.9 mm (T-RO Eq. 7).
+
+    The strut turns about the node at 2 r w / sqrt(4 R^2 - l_w^2), so the
+    attachment point on the shell moves R / rho = 1.091 times the 20.9 mm the
+    rims roll.
+    """
     assert node_demo.driver_peak_wheel_rate_rad_s == pytest.approx(WHEEL_RATED_RAD_S, rel=1e-3)
-    rated_arc = WHEEL_RADIUS_M * WHEEL_RATED_RAD_S * 1.0
+    turn_rate = 2 * WHEEL_RADIUS_M * WHEEL_RATED_RAD_S / CONTACT_DIAMETER_M
+    rated_arc = SHELL_RADIUS_M * turn_rate * 1.0
     assert node_demo.driver_odometry_m == pytest.approx(rated_arc, rel=1e-3)
     assert node_demo.driver_travel_m == pytest.approx(
         node_demo.driver_odometry_m, abs=ODOMETRY_POSITION_M
@@ -159,8 +167,11 @@ def test_the_triangle_docks_all_six_connections_60_degrees_apart(triangle_demo: 
 
 
 def test_the_triangle_turns_about_node_0_on_its_struts_wheels(triangle_demo: Any) -> None:
-    """Both struts on node 0 drive at the rated speed for 1.5 s: a turn of r w t / R = pi/6."""
-    rated_turn = WHEEL_RADIUS_M * WHEEL_RATED_RAD_S * 1.5 / SHELL_RADIUS_M
+    """Both struts on node 0 drive at the rated speed for 1.5 s, a turn of about 0.571 rad.
+
+    T-RO Eq. 7: the turn rate is 2 r w / sqrt(4 R^2 - l_w^2).
+    """
+    rated_turn = 2 * WHEEL_RADIUS_M * WHEEL_RATED_RAD_S / CONTACT_DIAMETER_M * 1.5
     for odometry in triangle_demo.odometry_rad.values():
         assert odometry == pytest.approx(rated_turn, rel=1e-3)
     expected = sum(triangle_demo.odometry_rad.values()) / len(triangle_demo.odometry_rad)

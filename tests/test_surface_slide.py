@@ -369,6 +369,57 @@ def test_the_differential_drive_model_maps_wheel_rates_to_a_slide() -> None:
     assert turning.spin_rate_rad_s == pytest.approx(0.02 / 0.05)
 
 
+def _tro_eq_7(
+    wheel_radius_m: float, node_radius_m: float, wheel_interval_m: float, left: float, right: float
+) -> tuple[float, float]:
+    """T-RO 2023 Eq. 7, as printed: the vehicle's forward and steering rates about its node.
+
+    [w_f]   [ r_w / sqrt(4 r_n^2 - l_w^2)   r_w / sqrt(4 r_n^2 - l_w^2) ] [w_l]
+    [w_s] = [ -r_w / l_w                    r_w / l_w                   ] [w_r]
+    """
+    gain = wheel_radius_m / math.sqrt(4.0 * node_radius_m**2 - wheel_interval_m**2)
+    return (
+        gain * left + gain * right,
+        -wheel_radius_m / wheel_interval_m * left + wheel_radius_m / wheel_interval_m * right,
+    )
+
+
+@pytest.mark.parametrize(
+    ("radius_m", "track_m", "left", "right"),
+    [
+        (0.06, 0.048, 2.0944, 2.0944),  # FreeSN at 20 RPM
+        (0.06, 0.048, -1.0, 1.0),
+        (0.06, 0.048, 0.3, 1.7),
+        (0.12, 0.056, 2.0, -0.5),
+        (0.05, 0.099, 1.0, 1.0),  # contacts almost on the equator
+    ],
+)
+def test_on_a_sphere_the_drive_model_is_t_ro_equation_7(
+    radius_m: float, track_m: float, left: float, right: float
+) -> None:
+    """The forward roll turns the strut at the contact-point radius, not at R.
+
+    The command's tangential velocity is the attachment point's speed on the
+    sphere, so the strut's angular rate about the centre is that speed over R.
+    """
+    drive = SurfaceDriveSpec(
+        left_joint="wheel_left", right_joint="wheel_right", wheel_radius_m=0.01, track_m=track_m
+    )
+    command = differential_slide_command(drive, left, right, sphere_radius_m=radius_m)
+    forward_rate, steering_rate = _tro_eq_7(0.01, radius_m, track_m, left, right)
+    assert command.tangential_velocity_m_s[0] / radius_m == pytest.approx(forward_rate, rel=1e-12)
+    assert command.tangential_velocity_m_s[1] == 0.0
+    assert command.spin_rate_rad_s == pytest.approx(steering_rate, rel=1e-12, abs=1e-15)
+
+
+def test_a_track_as_wide_as_the_sphere_has_no_contact_radius() -> None:
+    drive = SurfaceDriveSpec(
+        left_joint="wheel_left", right_joint="wheel_right", wheel_radius_m=0.01, track_m=0.12
+    )
+    with pytest.raises(SurfaceSlideError, match="cannot rest on a sphere"):
+        differential_slide_command(drive, 1.0, 1.0, sphere_radius_m=0.06)
+
+
 # ----------------------------------------------------------------------
 # wheel-driven slides (section 11)
 # ----------------------------------------------------------------------
@@ -405,14 +456,16 @@ class _WheelReportingMock(MockBackendAdapter):
 def test_a_wheel_driven_slide_integrates_the_measured_wheel_rates(
     example_pack: RobotPack,
 ) -> None:
-    """On a kinematic backend the slide is exactly the wheels' odometry."""
+    """On a kinematic backend the slide is exactly the wheels' odometry on the sphere."""
     adapter = _WheelReportingMock(2.0, 2.0)
     session = docked(surface_pack(example_pack), DOWN, adapter=adapter)
     start = session.world.surface_attachment(link(0))
     assert start is not None
 
+    # T-RO Eq. 7: the strut turns about the centre at r (wl + wr) / sqrt(4 R^2 - track^2).
+    turn_rate = WHEEL_RADIUS_M * (2.0 + 2.0) / math.sqrt(4 * RADIUS_M**2 - TRACK_M**2)
     command = session.drive_surface_slide_from_wheels(link(0))
-    assert command.tangential_velocity_m_s == pytest.approx((0.02, 0.0))
+    assert command.tangential_velocity_m_s == pytest.approx((turn_rate * RADIUS_M, 0.0))
     dt, steps = 0.01, 50
     for _ in range(steps):
         session.step(dt)
@@ -425,10 +478,9 @@ def test_a_wheel_driven_slide_integrates_the_measured_wheel_rates(
 
     end = session.world.surface_attachment(link(0))
     assert end is not None
-    forward = WHEEL_RADIUS_M * 2.0 * dt * steps
     spin = WHEEL_RADIUS_M * 2.0 / TRACK_M * dt * steps
     assert central_angle(start.normal_local, end.normal_local) == pytest.approx(
-        forward / RADIUS_M, rel=1e-9
+        turn_rate * dt * steps, rel=1e-9
     )
     heading = start.frame_local.apply_direction((1.0, 0.0, 0.0))
     moved = vec_sub(end.frame_local.translation, start.frame_local.translation)
