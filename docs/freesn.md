@@ -17,14 +17,36 @@ point connector). It runs on the mock and on MuJoCo.
   Self-reconfigurable Robot*, ICRA 2022: the connector, its force
   characterisation and Table I.
 - Tu et al., *configuration identification* of FreeSN, IEEE T-RO 2023: the
-  42-sensor node, the strength tests, Table I and the drive kinematics
-  (Eq. 7).
-- The public Onshape document for the two assemblies, exported to URDF. Its
-  notes are in `Claude outputs/freesn_reference/onshape-freesn-notes.md`
+  42-sensor node, the strength tests, Table I, the module frames (Fig. 7) and
+  the drive kinematics (Eq. 7).
+- A CAD model of the two modules in a public Onshape document, exported to
+  URDF. Its notes are in `Claude outputs/freesn_reference/onshape-freesn-notes.md`
   (local, gitignored, with the papers).
 
 Where the papers differ, the T-RO value is used (`continuous_docking.md`
 §14.1).
+
+### The CAD is a reconstruction, not FreeSN's own
+
+**The meshes and URDFs are a CAD reconstruction made for ModSim from the
+dimensions the papers publish. They are not the FreeSN authors' CAD.** The
+papers give the shell (120 mm, 0.8 mm), the wheels (20 mm), the caster balls
+(8 mm), the module height (77 mm), the magnets (eight, 10 × 10 mm), the
+magnet-height range and the masses. Everything else was estimated to make a
+buildable model, and every figure in this document that rests on an estimate
+is marked *(est.)*. The estimated parameters are:
+
+| Estimated parameter | Value | What depends on it |
+|---|---|---|
+| Wheel contact chord l_w | 48 mm | the track, the wheel positions and axes, and so the connector apex |
+| Caster lateral offset | 26 mm | the caster positions |
+| Body profile | a bicone, radius 44 mm at the middle to 28 mm at ±30 mm | the body mesh and its collision cylinder |
+| Magnet layout | a 2 × 4 grid at 10.5 mm pitch | the magnet meshes (visual only) |
+| Mass split | body 300 g, each magnet array 55 g, each wheel 5 g | the inertias; the 430 g total is T-RO's |
+
+The distance from the strut centre to a node centre, D, follows from l_w and
+the 77 mm module height. It is therefore an estimate too, but the CAD notes'
+93.5 mm agrees with the 93.491 mm derived below.
 
 ## How the pack was made
 
@@ -46,70 +68,83 @@ Where the papers differ, the T-RO value is used (`continuous_docking.md`
    in the writer's canonical form and Studio can load, edit and save it:
    connector types, connectors, joint control modes and limits,
    capabilities, model views, and the MuJoCo assets.
+3. The joint axes in the pack's copy of the strut URDF were then corrected
+   (below).
 
-The URDFs and meshes are kept as exported. The two places where the pack
-departs from them are listed next.
-
-### Departures from the URDF
+### Departures from the export
 
 **Root links.** Onshape adds an empty `root` link with a fixed joint to the
 real body. A surface connector must sit on the module's root link (§3.2:
 the mock reports every link at the module pose), so the node's root link is
 `node_shell` and the strut's is `strut_body`. The `root` links and their fixed
-joints are left out of the module types and mappings. The MJCF has no `root`
-body.
+joints are left out of the module types and mappings, though the URDFs keep
+them. The MJCF has no `root` body.
 
-**Lift axes.** The URDF's lift joints point inward: `dof_lift_upper` moves
-along the strut's −z and `dof_lift_lower` along +z, so a positive position
-retracts the magnets away from their node. That contradicts the URDF's own
-limits. The CAD notes say that positive lift protrudes the magnets and that
-h = −q, and limits of −10 to +15 mm then give h ∈ [−15, 10] mm, the range
-in both papers' Table I. Read with the exported axes, the same limits would
-give [−10, 15] mm. The module type and the MJCF therefore use outward axes,
-+z for `dof_lift_upper` and −z for `dof_lift_lower`, so that
-h = `magnet_height_offset_m` − q with an offset of 0. The URDF is not edited,
-and `test_the_lift_protrudes_toward_the_node_so_the_magnet_height_is_minus_q`
-pins both facts.
+**Lift axes, corrected in the pack's URDF.** The export's lift joints pointed
+inward: a positive `dof_lift_upper` moved the magnets along the strut's −z,
+away from their node, and `dof_lift_lower` along +z. That contradicts the
+export's own limits. The CAD notes say that positive lift protrudes the
+magnets, so h = −q, and the limits of −10 to +15 mm then give
+h ∈ [−15, 10] mm, the range in both papers' Table I. Read with the exported
+axes, the same limits would give [−10, 15] mm. The pack's
+`assets/urdf/freesn_strut.urdf`, the module type and the MJCF therefore all
+use outward axes: +z for `dof_lift_upper` and −z for `dof_lift_lower`. The
+magnet height is h = `magnet_height_offset_m` − q, with an offset of 0.
+
+**Wheel axes, corrected in the pack's URDF.** In the export, a positive rate
+of any of the four wheel joints rolled a seated strut along its own −x. In
+T-RO Fig. 7 a vehicle drives forward along its x. Both vehicle frames have
+the strut's x (the lower one is the strut frame, and the upper one is the
+strut frame with y and z reversed), so forward is the strut's +x at both
+ends. The pack's URDF, the module type and the MJCF flip all four wheel axes,
+so that a positive rate drives the strut along +x. Flipping an axis leaves a
+wheel's inertia unchanged.
+
+The source URDFs outside the repository are unchanged.
 
 ## Geometry
 
-Every length below comes from the URDF (wheel joint origins and axes), the
-`strut_body` mesh (casters) and the papers (shell and wheel diameters).
+Every length below comes from the pack's URDF (wheel joint origins and
+axes), the `strut_body` mesh (casters) and the papers (shell and wheel
+diameters).
 
 | Quantity | Value | How |
 |---|---|---|
 | Shell radius R | 60 mm | 120 mm diameter, both papers; the shell mesh agrees |
 | Wheel radius r | 10 mm | 20 mm wheels, both papers; the wheel meshes agree |
-| Wheel centres | y = ±28 mm, z = ±29.3348 mm | URDF joint origins |
-| Strut centre to node centre D | 93.491 mm | a seated wheel centre is R + r = 70 mm from the node centre: D = 29.3348 + √(70² − 28²) mm. The casters give the same D to 0.1 µm. The CAD notes give about 93.5 mm. |
-| Connector (apex) | z = ±33.491 mm on `strut_body` | D − R. This is the shell-contact apex (`contact_upper`/`contact_lower` in the CAD), where §4.1 puts the point connector |
-| Wheel contact points | y = ±24 mm, 23.6° from the strut axis | the point at R on the line from the node centre to each wheel centre |
-| Track `track_m` | **48 mm** | the distance between the two contact points: 2R · 28/70. This is T-RO's l_w and the CAD's "wheel contact chord". The axle spacing, 56 mm, is not the track. |
-| Casters | 4 mm spheres at x = ±26 mm, z = ±35.01 mm | fitted to the `strut_body` mesh (residual under 1 µm); 8 mm caster balls in both papers |
+| Wheel centres | y = ±28 mm, z = ±29.3348 mm *(est.)* | URDF joint origins, which follow from l_w |
+| Strut centre to node centre D | 93.491 mm *(est.)* | a seated wheel centre is R + r = 70 mm from the node centre, so D = 29.3348 + √(70² − 28²) mm. The casters give the same D to 0.1 µm. |
+| Connector (apex) | z = ±33.491 mm on `strut_body` *(est.)* | D − R. This is the shell-contact apex (`contact_upper`/`contact_lower` in the CAD), where §4.1 puts the point connector. |
+| Wheel contact points | y = ±24 mm, 23.6° from the strut axis *(est.)* | the point at R on the line from the node centre to each wheel centre |
+| Track `track_m` | **48 mm** *(est.)* | the distance between the two contact points, 2R · 28/70, which is l_w. The axle spacing, 56 mm, is not the track. |
+| Contact radius ρ | 54.991 mm *(est.)* | √(R² − (l_w/2)²): the contact points' distance from the axis a forward roll turns about |
+| Casters | 4 mm spheres at x = ±26 mm *(est.)*, z = ±35.01 mm | fitted to the `strut_body` mesh (residual under 1 µm); 8 mm caster balls in both papers |
 
 ### Connector frames and the drive conventions
 
 The differential model (`continuous_docking.md` §11) works in the attachment
 frame. Its z axis is the outward normal and its x axis is the point
-connector's x axis projected onto the tangent plane. Forward is +x, the
-left wheel is on +y, and the spin is positive when the right wheel is faster.
+connector's x axis projected onto the tangent plane. Forward is +x, the left
+wheel is on +y, and the spin is positive when the right wheel is faster.
+T-RO's vehicle frames are the attachment frames: z is the outward normal at
+both ends, and Eq. 7's steering rate is positive when the right wheel is
+faster, which puts the left wheel on +y.
 
-From the URDF's axes, a positive rate of any of the four wheel joints rolls
-a seated strut along its own −x. Both connectors therefore have their x axis
-along the strut's −x. `upper` has rpy (0, 0, π) and `lower` has rpy (0, π, 0),
-which also turns its z axis to the docking axis. With these frames, the
-CAD's `*_left` wheel is on the attachment's +y at both ends, and equal
-positive rates drive forward. `surface_drive` names the CAD's left and right
-joints as they are.
+Both connectors have their x axis along the strut's +x. `upper` has rpy
+(0, 0, 0). `lower` has rpy (π, 0, 0), which turns its z axis to its docking
+axis, the strut's −z, and keeps x.
 
-The CAD notes say that a positive rate drives the vehicle along "+X of its
-vehicle frame", and T-RO says that the lower vehicle frame is parallel to the
-strut frame. Read together, these give the opposite sign to the exported
-axes. The pack follows the URDF axes, and
+**The CAD's wheel names are mirrored.** With forward along the strut's +x,
+the wheel on the attachment frame's +y (the left wheel) at the upper end is
+the one the CAD calls `wheel_upper_right`, at y = −28 mm. At the lower end it
+is `wheel_lower_right`, at y = +28 mm. The pack keeps the CAD's joint and
+link names, and names the drive's wheels by position:
+`left_joint: dof_wheel_*_right` and `right_joint: dof_wheel_*_left`.
 `test_the_left_wheel_is_on_the_attachment_y_and_a_positive_rate_drives_x`
-checks the convention from the URDF directly.
+checks this from the URDF geometry. Renaming the joints, links and meshes
+would make the names agree, and is left for review.
 
-### Forward speed: a known gap in the drive model
+### Forward speed (T-RO Eq. 7)
 
 T-RO Eq. 7 gives a vehicle's angular rates about its node:
 
@@ -118,20 +153,14 @@ forward  = r (w_l + w_r) / sqrt(4 R^2 - l_w^2)
 steering = r (w_r - w_l) / l_w
 ```
 
-`differential_slide_command` takes the forward speed as r(w_l + w_r)/2 at the
-shell, an angular rate of r(w_l + w_r)/(2R). It reads the steering rate
-exactly as Eq. 7 does once `track_m` = l_w = 48 mm. The forward rate, though,
-is low by the factor ρ/R = √(1 − (l_w/2R)²) = 0.917. The contact points are
-ρ = 55 mm from the axis the strut turns about, not R = 60 mm, so the real strut
-covers about 9.1 % more ground than the model integrates.
-
-Two parameters cannot fix both rates while `track_m` is the contact chord.
-Setting `wheel_radius_m` = rR/ρ and `track_m` = l_w R/ρ would reproduce Eq. 7
-exactly, but then the track would not be the contact chord. The pack keeps
-the physical values, r = 10 mm and `track_m` = 48 mm, as Phase 4 asked. A
-sphere-aware drive model (one that knows R, or a contact radius) would close
-the gap. It is recorded here and in the pack metadata (`forward_speed_note`)
-for review.
+The strut turns about an axis through the node centre, and its wheels touch
+the shell at the contact radius ρ = √(R² − (l_w/2)²) from that axis, not at R.
+`differential_slide_command` therefore converts the forward roll on a sphere
+at ρ (`continuous_docking.md` §11). The attachment point moves at R/ρ times
+the mean rim speed, 1.091 times for FreeSN. The spin is the rim-speed
+difference over `track_m`. With `track_m` = l_w both rates are Eq. 7, and
+`test_on_a_sphere_the_drive_model_is_t_ro_equation_7` checks them against the
+equation written out independently.
 
 ## Connector settings
 
@@ -145,14 +174,14 @@ for review.
 | `docking_policy` | `auto_latch: true`, `alignment: nominal`, 0.2 s cooldown | |
 | `surface_contact_links` | `strut_body` and the two wheels of that end | the casters are part of `strut_body` |
 | `magnet_height_joint` | `dof_lift_upper` / `dof_lift_lower`, offset 0 | the CAD zero pose has h = 0 |
-| `surface_drive` | differential, that end's left and right wheels, r = 0.01 m, track 0.048 m | above |
+| `surface_drive` | differential, that end's wheels by position, r = 0.01 m, track 0.048 m *(est.)* | above |
 
 The descriptive `limits` repeat the break limits on both types.
 
 ## MuJoCo model
 
-`assets/mujoco/freesn_node.xml` and `freesn_strut.xml` keep the Onshape
-meshes as visuals only and collide with primitives:
+`assets/mujoco/freesn_node.xml` and `freesn_strut.xml` keep the meshes as
+visuals only and collide with primitives:
 
 - the shell: one 60 mm sphere;
 - the wheels: cylinders of radius 10 mm and half-width 3 mm about each
@@ -160,7 +189,7 @@ meshes as visuals only and collide with primitives:
   point;
 - the casters: four 4 mm spheres, which also touch the shell when seated;
 - the strut body: a cylinder of radius 36 mm and half-height 15 mm,
-  inscribed in the 44-to-28 mm bicone, for contact between struts. It stays
+  inscribed in the bicone *(est.)*, for contact between struts. It stays
   at least 26 mm clear of a seated node.
 
 The magnet arrays have no collision geometry. The magnetic hold is the
@@ -171,12 +200,25 @@ their measured rates drive the slide.
 
 The wheel joints are continuous (unlimited hinges). Each worm-gear drive is a
 damped joint driven by a bounded effort, so its steady rate is effort over
-damping. A wheel's 2.0944e-4 N·m over 1e-4 N·m·s is 2.094 rad/s, the 20 RPM
-no-load rated speed. A lift's 0.087 N over 100 N·s/m is 0.87 mm/s, the T-RO
-rated lift speed. Both joints are effort-controlled, which is what the MuJoCo
-adapter supports, and the module type's `max_effort` and `max_velocity`
-limits state those figures. Masses and inertias are the URDF's: 310 g per
-node and 430 g per strut (T-RO).
+damping:
+
+- **Wheels.** 2.0944e-4 N·m over 1e-4 N·m·s is 2.094 rad/s, the 20 RPM no-load
+  rated speed.
+- **Lifts.** 87 N over 1e5 N·s/m is 0.87 mm/s, the T-RO rated lift speed. The
+  real lift works against a 79 to 160 N magnet pull, so its effort is of that
+  order. Its worm gear cannot be back-driven, and the high damping models
+  that: gravity on a 55 g magnet array moves it by only 5.4 µm/s. With
+  0.1 % of that damping, gravity alone would lift a hanging strut's magnets
+  past 3 mm in about half a second.
+
+Both drives are effort-controlled, which is what the MuJoCo adapter supports,
+and the module type's `max_effort` and `max_velocity` limits state those
+figures. Masses and inertias are the URDF's: 310 g per node and 430 g per
+strut (T-RO), split as estimated above.
+
+Since Phase 4, MuJoCo anchors a surface weld at the strut rather than at the
+node centre (`backends.md`, weld anchor). Under gravity a weld anchored at the
+node centre held a strut on the side of a node 6 mm low.
 
 ## Interim undocking
 
@@ -236,31 +278,49 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
 ```
 
 - **`node`**: one node and two struts. Both dock as `driven_fixed`, snapped
-  to nominal. Strut 0 drives forward at full wheel effort for 1 s (about
-  21 mm on the shell), and strut 1 turns in place (about 0.87 rad). Both
+  to nominal. Strut 0 drives forward at full wheel effort for 1 s, about
+  22.9 mm on the shell, and strut 1 turns in place by about 0.87 rad. Both
   follow their measured wheel rates. Then both lift their magnets at
   0.87 mm/s. Each connection is released 3.45 s later, when h passes 3 mm,
   and neither strut docks again.
 - **`triangle`**: three nodes and three struts in an equilateral triangle
   (edge 2D = 187 mm, 60° between the two struts on each node). The two struts
-  on node 0 drive at full effort for 1.5 s, which turns the triangle π/6 about
-  node 0, with peak weld force about 0.014 N and no release.
+  on node 0 drive at full effort for 1.5 s, which turns the triangle about
+  0.571 rad about node 0, with peak weld force about 0.016 N and no release.
 
-`tests/test_freesn_demos.py` runs both demos and checks them against the
-figures above. `tests/test_freesn_example_pack.py` checks the pack: the
-published figures, the geometry derived from the URDF, the drive
-conventions, the MJCF, and capacity, separation and the grid on the mock.
+## Tests
+
+- `tests/test_freesn_example_pack.py`: the published figures, the geometry
+  derived from the URDF, the drive conventions and the wheel naming, the
+  corrected lift and wheel axes, the MJCF, and capacity, separation and the
+  grid on the mock.
+- `tests/test_freesn_demos.py`: runs both demos and holds them to the figures
+  above, including T-RO Eq. 7.
+- `tests/test_freesn_gravity.py`: gravity on, a node fixed in the world, one
+  strut hanging below it and one on its side. Both hold, with each weld
+  carrying its strut's weight: 4.2 N in tension, or in shear with the weight's
+  moment about the apex. Both then slide backward on their wheels for 1 s
+  with no overload, release or separation clamp, and settle within 0.1 mm of
+  the wheel odometry. Forward, they would close on each other and stop at the
+  1.012 rad separation.
+
+  A scene cannot fix a module to the world, so the test compiles the node
+  without its free joint. It runs the welds at a 5 ms time constant, because
+  the static sag under a constant load grows with the square of the time
+  constant: about 0.4 mm at MuJoCo's default 0.02 s.
 
 ## Limitations
 
+- The CAD is a reconstruction with estimated dimensions (above), not
+  FreeSN's own.
 - The magnetic hold is a constraint, and the interim release is a threshold
   (above). F(h), slip under shear and torsion, and the wheels' share of the
   normal load wait for Phase 5.
-- The forward speed of a wheel-driven slide is 8.3 % lower than T-RO Eq. 7
-  (above).
+- The CAD's wheel names are mirrored relative to the drive (above).
 - The sensor-grid orientation and labels are unknown (above).
-- The worm gears are modelled as damped, back-drivable joints. Under
-  `driven_fixed` the wheels carry no load, so this matters only for
-  `static_fixed`.
-- The scenes run without gravity and without a floor.
+- ModSim has no scene-level way to fix a module to the world; only the
+  gravity test does it, and only on MuJoCo.
+- The worm gears are modelled as damped joints, so a large enough load still
+  back-drives them slowly. Under `driven_fixed` the wheels carry no load.
+- The demos run without gravity and without a floor.
 - Acceptance tolerances are not measured on hardware.

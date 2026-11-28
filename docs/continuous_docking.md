@@ -554,7 +554,8 @@ class SupportsConnectionRetarget(Protocol):
 
 **MuJoCo** *(implemented in Phase 3a)*. Rewrite the weld's `eq_data` relpose,
 which is `body_relative_transform` of the three new transforms, and nothing
-else. This is O(1) per connection and needs no recompile. No body is moved
+else but the anchor: since Phase 4 a surface weld is anchored at the strut
+(body A), and the anchor moves with it (`backends.md`, weld anchor). This is O(1) per connection and needs no recompile. No body is moved
 directly: the weld drives both sides onto the new pose under its own solver
 settings, like any other constraint error. Like a dock, the new pose acts from
 the next constraint rows built, one internal step later, or at once with
@@ -866,11 +867,17 @@ The core holds a `SurfaceSlideDriver` beside the `DockingManager` in
   on the +y side, and the spin is positive when the right wheel is faster. On
   MuJoCo, a forward roll and a turn in place of the synthetic wheeled strut
   settle within 10 µm and 1 µrad of the odometry integrated from the measured
-  rates; while moving, the strut lags by the weld's tracking delay (§7.2). The
-  FreeSN pack (Phase 4) sets `track_m` to the wheels' 48 mm contact chord. Its
-  forward speed then reads 8.3 % below T-RO Eq. 7, because the model takes
-  the speed at the shell radius rather than at the contact points
-  (`freesn.md`).
+  rates; while moving, the strut lags by the weld's tracking delay (§7.2).
+  *Phase 4:* on a sphere of radius R the forward roll is converted at the
+  wheels' contact-point radius ρ = √(R² − (track/2)²), the contact points'
+  distance from the axis the strut turns about: the strut turns at
+  r(ω_l + ω_r)/(2ρ), and the attachment point moves R/ρ times the mean rim
+  speed. This is T-RO 2023 Eq. 7 with l_w = `track_m`, and
+  `test_on_a_sphere_the_drive_model_is_t_ro_equation_7` checks it against
+  the equation written out independently. A track as wide as the sphere is
+  refused with `SurfaceSlideError`. The spin is unchanged. Before Phase 4 the
+  forward roll was converted at R, which read FreeSN's forward speed 8.3 %
+  low.
 - Step order: `adapter.step` → `snapshot` → `ingest` → overloads → docking pass
   → **slide update**. The slide update integrates each `driven_fixed` command
   on the sphere (a rotation about the centre plus a spin about the normal) and
@@ -1386,25 +1393,54 @@ it.
    correspondence the paper does fix.
 5. **Demos** (`examples/scenarios/freesn_demos.py`). In `node`, two struts
    dock, slide and spin on their wheels, and undock by lifting their magnets.
-   In `triangle`, three nodes and three struts turn π/6 about one node on its
+   In `triangle`, three nodes and three struts turn about one node on its
    struts' wheels. `tests/test_freesn_demos.py` checks both against the
    documented figures, and `tests/test_freesn_example_pack.py` checks the pack.
 
-**Found while deriving the pack, recorded for review:**
+**Changed on review, before merge:**
 
-- The exported URDF's lift axes point inward, against its own limits and the
-  CAD notes. The module type and the MJCF use outward axes, so h = −q spans
-  the papers' [−15, 10] mm. The URDF is kept as exported.
-- With the URDF's wheel axes, a positive rate drives a seated strut along
-  its −x, so both connector frames turn x to the strut's −x. The CAD notes'
-  "+X of its vehicle frame" has the opposite sign.
-- The differential model reads the forward speed at the shell radius. With
-  `track_m` = l_w, the FreeSN forward rate from T-RO Eq. 7 is 9.1 % higher
-  than the model's. Closing that gap needs a sphere-aware drive model.
+6. **The drive model is sphere-aware** (§11). On a sphere the forward roll is
+   converted at the contact-point radius √(R² − (track/2)²), not at R, which
+   is T-RO Eq. 7. Before, FreeSN's forward speed read 8.3 % low.
+7. **The pack's URDF is corrected.** The Onshape export's lift axes pointed
+   inward, against its own limits and the CAD notes, and its wheel axes drove
+   a seated strut along its −x. The pack's copy of the URDF, the module type
+   and the MJCF now use outward lift axes (h = −q spans the papers'
+   [−15, 10] mm) and wheel axes that drive along +x, the forward direction of
+   T-RO Fig. 7. Both connector frames' x is the strut's +x. With these axes
+   the drive's left wheel, on the attachment frame's +y, is the one the CAD
+   calls `*_right`: the CAD's wheel names are mirrored, and `surface_drive`
+   names the joints by position.
+8. **The lifts cannot be back-driven.** Lift damping and effort are both
+   1000 times larger (1e5 N·s/m, 87 N), which keeps the 0.87 mm/s rated
+   speed and stops gravity on a 55 g magnet array from lifting it past 3 mm
+   in half a second.
+9. **Surface welds are anchored at the strut** (`backends.md`, weld anchor).
+   A MuJoCo weld acts translationally at its anchor, which was the node's
+   centre. Under gravity a side strut turned about that centre, held only by
+   the weakly regularised rotational rows, and sagged 6 mm. Anchored at the
+   strut it sags 0.4 mm at the default 0.02 s time constant. Point-to-point
+   welds are unchanged.
+10. **A gravity test** (`tests/test_freesn_gravity.py`): a node fixed in the
+    world with one strut hanging below it and one on its side. Both hold, each
+    weld carrying its strut's weight, then both slide on their wheels with
+    no overload, release or separation clamp, within 0.1 mm of the wheel
+    odometry. A scene cannot fix a module to the world, so the test builds
+    the node without its free joint; the weld time constant is 5 ms, since
+    the static sag grows with its square.
 
-**Existing tests changed:** `tests/test_studio_surface_round_trip.py` now
-declares `magnet_release_height_m` in its fixture, so the editor round trip
-covers the new field.
+**Existing tests changed:**
+
+- `tests/test_studio_surface_round_trip.py` declares
+  `magnet_release_height_m` in its fixture, so the editor round trip covers
+  the new field.
+- The expected forward slide in `tests/test_surface_slide.py`
+  (`test_a_wheel_driven_slide_integrates_the_measured_wheel_rates`) and the
+  independent odometry in `tests/test_mujoco_surface_docking.py` (`_drive`)
+  now follow T-RO Eq. 7.
+- `test_a_retarget_rewrites_only_the_weld_relpose` is now
+  `test_a_retarget_rewrites_only_the_weld_pose`, and checks the body relpose
+  through `weld_body_relpose` along with the anchor that moves with the strut.
 
 **Not in Phase 4:** a scripted FreeSN reconfiguration plan, and with it the
 retraction along the attachment normal (the §14.4 note stays open); F(h)
