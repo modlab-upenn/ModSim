@@ -1408,14 +1408,18 @@ it.
    a seated strut along its −x. The pack's copy of the URDF, the module type
    and the MJCF now use outward lift axes (h = −q spans the papers'
    [−15, 10] mm) and wheel axes that drive along +x, the forward direction of
-   T-RO Fig. 7. Both connector frames' x is the strut's +x. With these axes
-   the drive's left wheel, on the attachment frame's +y, is the one the CAD
-   calls `*_right`: the CAD's wheel names are mirrored, and `surface_drive`
-   names the joints by position.
-8. **The lifts cannot be back-driven.** Lift damping and effort are both
-   1000 times larger (1e5 N·s/m, 87 N), which keeps the 0.87 mm/s rated
-   speed and stops gravity on a 55 g magnet array from lifting it past 3 mm
-   in half a second.
+   T-RO Fig. 7. Both connector frames' x is the strut's +x. The export's
+   wheel names were mirrored; the pack swaps `left` and `right` in the wheel
+   links, joints and meshes, so each name is T-RO's side in the attachment
+   frame and `surface_drive` names `dof_wheel_<end>_left` as its left joint
+   (`freesn.md`, which wheel is left).
+8. **The lifts cannot be back-driven.** Each lift has a 20 N friction loss,
+   far above gravity on its 55 g magnet array and well below the 87 N drive,
+   with stiff friction-constraint settings and a 1 kg armature so that
+   MuJoCo's soft friction creeps under 0.1 µm/s. The damping is the motor's
+   speed–torque line: (87 − 20) N over it is the 0.87 mm/s rated speed. With
+   the defaults, gravity alone would lift a hanging strut's magnets past 3 mm
+   in under a second.
 9. **Surface welds are anchored at the strut** (`backends.md`, weld anchor).
    A MuJoCo weld acts translationally at its anchor, which was the node's
    centre. Under gravity a side strut turned about that centre, held only by
@@ -1426,9 +1430,16 @@ it.
     world with one strut hanging below it and one on its side. Both hold, each
     weld carrying its strut's weight, then both slide on their wheels with
     no overload, release or separation clamp, within 0.1 mm of the wheel
-    odometry. A scene cannot fix a module to the world, so the test builds
-    the node without its free joint; the weld time constant is 5 ms, since
-    the static sag grows with its square.
+    odometry. A hanging strut's magnets hold their height to 6 µm for 120 s,
+    and its lift still drives at 0.87 mm/s. The weld time constant is 5 ms,
+    since the static sag grows with its square; `freesn.md` records it as the
+    recommended FreeSN setting, at least about twice the timestep.
+11. **A placement can be fixed to the world** (`ModulePlacement.fixed`,
+    `backends.md`). MuJoCo leaves out the module's free joint and refuses to
+    move it; the mock needs nothing. A nominal snap never moves a fixed
+    module: the dock keeps its measured pose and sets
+    `nominal_alignment_withheld`, which point-to-point docks can now do too
+    (`docking_semantics.md` §7). The gravity test uses it.
 
 **Existing tests changed:**
 

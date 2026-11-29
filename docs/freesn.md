@@ -68,8 +68,8 @@ the 77 mm module height. It is therefore an estimate too, but the CAD notes'
    in the writer's canonical form and Studio can load, edit and save it:
    connector types, connectors, joint control modes and limits,
    capabilities, model views, and the MuJoCo assets.
-3. The joint axes in the pack's copy of the strut URDF were then corrected
-   (below).
+3. The joint axes and the wheel names in the pack's copy of the strut URDF
+   were then corrected (below).
 
 ### Departures from the export
 
@@ -99,6 +99,13 @@ strut frame with y and z reversed), so forward is the strut's +x at both
 ends. The pack's URDF, the module type and the MJCF flip all four wheel axes,
 so that a positive rate drives the strut along +x. Flipping an axis leaves a
 wheel's inertia unchanged.
+
+**Wheel names, corrected in the pack.** The export named each end's wheels
+mirrored: its `wheel_upper_left` was T-RO's right wheel at the upper end, and
+so on at both ends. The pack swaps `left` and `right` in the wheel links,
+joints, mesh files, mappings, module type and MJCF, so every name matches
+T-RO's side (below). Each body keeps its own geometry and inertia; only the
+names move.
 
 The source URDFs outside the repository are unchanged.
 
@@ -134,15 +141,20 @@ Both connectors have their x axis along the strut's +x. `upper` has rpy
 (0, 0, 0). `lower` has rpy (π, 0, 0), which turns its z axis to its docking
 axis, the strut's −z, and keeps x.
 
-**The CAD's wheel names are mirrored.** With forward along the strut's +x,
-the wheel on the attachment frame's +y (the left wheel) at the upper end is
-the one the CAD calls `wheel_upper_right`, at y = −28 mm. At the lower end it
-is `wheel_lower_right`, at y = +28 mm. The pack keeps the CAD's joint and
-link names, and names the drive's wheels by position:
-`left_joint: dof_wheel_*_right` and `right_joint: dof_wheel_*_left`.
+**Which wheel is left.** Left and right are seen in each end's attachment
+frame: x the strut's +x (forward), z the shell's outward normal, from the
+node toward the strut, so the left wheel is on the frame's +y.
+
+| End | Attachment z | Left wheel (`*_left`) | Right wheel (`*_right`) |
+|---|---|---|---|
+| `upper` | strut −z (the node is above the strut's +z end) | strut y = −28 mm | strut y = +28 mm |
+| `lower` | strut +z | strut y = +28 mm | strut y = −28 mm |
+
+So the same side of the strut body carries the left wheel at one end and the
+right wheel at the other. `surface_drive` names them directly:
+`left_joint: dof_wheel_<end>_left`, `right_joint: dof_wheel_<end>_right`.
 `test_the_left_wheel_is_on_the_attachment_y_and_a_positive_rate_drives_x`
-checks this from the URDF geometry. Renaming the joints, links and meshes
-would make the names agree, and is left for review.
+checks this from the URDF geometry.
 
 ### Forward speed (T-RO Eq. 7)
 
@@ -174,7 +186,7 @@ equation written out independently.
 | `docking_policy` | `auto_latch: true`, `alignment: nominal`, 0.2 s cooldown | |
 | `surface_contact_links` | `strut_body` and the two wheels of that end | the casters are part of `strut_body` |
 | `magnet_height_joint` | `dof_lift_upper` / `dof_lift_lower`, offset 0 | the CAD zero pose has h = 0 |
-| `surface_drive` | differential, that end's wheels by position, r = 0.01 m, track 0.048 m *(est.)* | above |
+| `surface_drive` | differential, `dof_wheel_<end>_left` and `_right`, r = 0.01 m, track 0.048 m *(est.)* | above |
 
 The descriptive `limits` repeat the break limits on both types.
 
@@ -198,18 +210,32 @@ shell. Under `driven_fixed` the core excludes the strut body and that end's
 wheels from colliding with the shell (A4), so the wheels spin freely and
 their measured rates drive the slide.
 
-The wheel joints are continuous (unlimited hinges). Each worm-gear drive is a
-damped joint driven by a bounded effort, so its steady rate is effort over
-damping:
+The wheel joints are continuous (unlimited hinges). Each worm-gear drive is
+driven by a bounded effort, and its damping is the motor's speed–torque line,
+so its steady rate is the effort left after any friction loss, over damping:
 
 - **Wheels.** 2.0944e-4 N·m over 1e-4 N·m·s is 2.094 rad/s, the 20 RPM no-load
   rated speed.
-- **Lifts.** 87 N over 1e5 N·s/m is 0.87 mm/s, the T-RO rated lift speed. The
-  real lift works against a 79 to 160 N magnet pull, so its effort is of that
-  order. Its worm gear cannot be back-driven, and the high damping models
-  that: gravity on a 55 g magnet array moves it by only 5.4 µm/s. With
-  0.1 % of that damping, gravity alone would lift a hanging strut's magnets
-  past 3 mm in about half a second.
+- **Lifts.** (87 N − 20 N) over 77011.494 N·s/m is 0.87 mm/s, the T-RO rated
+  lift speed. The real lift works against a 79 to 160 N magnet pull, so its
+  effort is of that order.
+
+**The lifts cannot be back-driven.** A worm gear holds its load by friction,
+so each lift has a 20 N friction loss: far above any gravity load on its
+55 g magnet array (0.54 N) and well below the drive's 87 N. MuJoCo's friction
+loss is a soft constraint. Below its limit it acts as a damper of coefficient
+b/R, with b = 2/(d·τ) and R = (1 − d)/d divided by the joint's effective
+mass, so it creeps under any load at the load over b/R. With MuJoCo's
+defaults (τ = 0.02 s, d = 0.9) and a 55 g array that is about 50 N·s/m: a
+hanging array would creep 10 mm/s, and at the drive's speed the friction
+would never reach its 20 N. The lift joints therefore set
+`solreffriction="0.002 1"` and `solimpfriction="0.9999 0.9999 0.001"`, and a
+1 kg `armature`, which stands for the worm gear's reflected inertia (the
+real one is far larger). Together these raise b/R to about 1e7 N·s/m: a
+hanging strut's magnets creep 6 µm in 120 s, and the drive still runs at
+0.87 mm/s, give or take the array's weight (0.877 mm/s with gravity and
+0.863 against it). At a 2 ms timestep MuJoCo raises the 2 ms friction time
+constant to 4 ms, and the creep doubles, still under 0.1 mm in 120 s.
 
 Both drives are effort-controlled, which is what the MuJoCo adapter supports,
 and the module type's `max_effort` and `max_velocity` limits state those
@@ -219,6 +245,25 @@ strut (T-RO), split as estimated above.
 Since Phase 4, MuJoCo anchors a surface weld at the strut rather than at the
 node centre (`backends.md`, weld anchor). Under gravity a weld anchored at the
 node centre held a strut on the side of a node 6 mm low.
+
+**Recommended setting: a 5 ms weld time constant.** A weld is a soft
+constraint, so a constant load leaves a static error that grows with the
+square of its time constant. At MuJoCo's default 0.02 s a strut's own weight
+sags its attachment by about 0.4 mm, more than the 0.1 mm slide tolerance;
+at 5 ms it is 16 times less. Pass it to the session:
+
+```python
+session = RuntimeSession.create(
+    loaded, scene, "mujoco", constraint_time_constant_s=0.005
+)
+```
+
+Keep it at least about twice the physics timestep: below that MuJoCo's
+integrator cannot resolve the constraint, and the adapter refuses a value
+under twice the timestep. With the 1 ms step used here, 5 ms leaves a margin
+of 2.5. A 2.5 ms step would need 5 ms exactly; a coarser step needs a longer
+time constant, and the sag grows with it. The gravity test runs at 5 ms. The
+demos run without gravity, where nothing loads a weld, and keep the default.
 
 ## Interim undocking
 
@@ -296,18 +341,19 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
   grid on the mock.
 - `tests/test_freesn_demos.py`: runs both demos and holds them to the figures
   above, including T-RO Eq. 7.
-- `tests/test_freesn_gravity.py`: gravity on, a node fixed in the world, one
-  strut hanging below it and one on its side. Both hold, with each weld
-  carrying its strut's weight: 4.2 N in tension, or in shear with the weight's
-  moment about the apex. Both then slide backward on their wheels for 1 s
-  with no overload, release or separation clamp, and settle within 0.1 mm of
-  the wheel odometry. Forward, they would close on each other and stop at the
-  1.012 rad separation.
-
-  A scene cannot fix a module to the world, so the test compiles the node
-  without its free joint. It runs the welds at a 5 ms time constant, because
-  the static sag under a constant load grows with the square of the time
-  constant: about 0.4 mm at MuJoCo's default 0.02 s.
+- `tests/test_freesn_gravity.py`: gravity on, a node placed `fixed`
+  (`ModulePlacement.fixed`, `backends.md`), the welds at the recommended
+  5 ms time constant.
+  - One strut hangs below the node and one sits on its side. Both hold, with
+    each weld carrying its strut's weight: 4.2 N in tension, or in shear with
+    the weight's moment about the apex. Both then slide backward on their
+    wheels for 1 s with no overload, release or separation clamp, and settle
+    within 0.1 mm of the wheel odometry. Forward, they would close on each
+    other and stop at the 1.012 rad separation.
+  - With the hanging strut alone, gravity pulls its connected magnet array
+    toward the release for 120 s. The magnet height must drift less than
+    0.1 mm (it drifts 6 µm). At full effort the lift must then still move at
+    0.87 mm/s in both directions, within the array's weight (1 %).
 
 ## Limitations
 
@@ -316,11 +362,11 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
 - The magnetic hold is a constraint, and the interim release is a threshold
   (above). F(h), slip under shear and torsion, and the wheels' share of the
   normal load wait for Phase 5.
-- The CAD's wheel names are mirrored relative to the drive (above).
 - The sensor-grid orientation and labels are unknown (above).
-- ModSim has no scene-level way to fix a module to the world; only the
-  gravity test does it, and only on MuJoCo.
-- The worm gears are modelled as damped joints, so a large enough load still
-  back-drives them slowly. Under `driven_fixed` the wheels carry no load.
+- The lifts' worm gears are modelled with MuJoCo's soft friction loss, which
+  creeps slowly under any load below its limit (6 µm in 120 s for a hanging
+  array). The wheels' worm gears are damped joints, so a large enough load
+  still back-drives them slowly. Under `driven_fixed` the wheels carry no
+  load.
 - The demos run without gravity and without a floor.
 - Acceptance tolerances are not measured on hardware.
