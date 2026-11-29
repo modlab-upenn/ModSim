@@ -34,7 +34,9 @@ papers give the shell (120 mm, 0.8 mm), the wheels (20 mm), the caster balls
 (8 mm), the module height (77 mm), the magnets (eight, 10 × 10 mm), the
 magnet-height range and the masses. Everything else was estimated to make a
 buildable model, and every figure in this document that rests on an estimate
-is marked *(est.)*. The estimated parameters are:
+is marked *(est.)*. The reconstruction is original work made for this
+repository and, like the rest of it, is released under the repository's MIT
+licence (`LICENSE`). The estimated parameters are:
 
 | Estimated parameter | Value | What depends on it |
 |---|---|---|
@@ -265,9 +267,7 @@ sags its attachment by about 0.4 mm, more than the 0.1 mm slide tolerance;
 at 5 ms it is 16 times less. Pass it to the session:
 
 ```python
-session = RuntimeSession.create(
-    loaded, scene, "mujoco", constraint_time_constant_s=0.005
-)
+session = RuntimeSession.create(loaded, scene, "mujoco", constraint_time_constant_s=0.005)
 ```
 
 Keep it at least about twice the physics timestep: below that MuJoCo's
