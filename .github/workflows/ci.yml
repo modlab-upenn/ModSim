@@ -86,6 +86,9 @@ jobs:
           tests/test_mujoco_welds.py
           tests/test_mujoco_surface_docking.py
           tests/test_mujoco_balls.py
+          tests/test_mujoco_fixed_placement.py
+          tests/test_freesn_demos.py
+          tests/test_freesn_gravity.py
           tests/test_backend_conformance.py
           tests/test_benchmark_smoke.py
 

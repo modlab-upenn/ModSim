@@ -1430,7 +1430,7 @@ it.
     world with one strut hanging below it and one on its side. Both hold, each
     weld carrying its strut's weight, then both slide on their wheels with
     no overload, release or separation clamp, within 0.1 mm of the wheel
-    odometry. A hanging strut's magnets hold their height to 6 µm for 120 s,
+    odometry. A hanging strut's magnets creep about 0.05 µm/s (tested over 30 s),
     and its lift still drives at 0.87 mm/s. The weld time constant is 5 ms,
     since the static sag grows with its square; `freesn.md` records it as the
     recommended FreeSN setting, at least about twice the timestep.

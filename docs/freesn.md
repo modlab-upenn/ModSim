@@ -363,9 +363,11 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
     within 0.1 mm of the wheel odometry. Forward, they would close on each
     other and stop at the 1.012 rad separation.
   - With the hanging strut alone, gravity pulls its connected magnet array
-    toward the release for 120 s. The magnet height must drift less than
-    0.1 mm (it drifts 6 µm). At full effort the lift must then still move at
-    0.87 mm/s in both directions, within the array's weight (1 %).
+    toward the release for 30 s. The magnet height must drift less than
+    25 µm, the 0.1 mm-per-120 s bound scaled to the hold, since the creep is
+    a steady rate (it drifts about 1.5 µm). At full effort the lift must then
+    still move at 0.87 mm/s in both directions, within the array's weight
+    (1 %).
   - A session stepping at 2 ms warns that the strut needs 1 ms or less; at
     1 ms and 0.5 ms it does not.
 
