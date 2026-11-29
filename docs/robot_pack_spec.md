@@ -262,6 +262,11 @@ Module rules:
 - A capability's required connector types must be present on the advertising
   module.
 - A connector needs `frame`, `local_pose`, or both.
+- `max_timestep_s` (optional, positive, omitted when null) is the largest
+  physics timestep at which the module type's simulation assets behave as
+  authored, for example because a solver time constant in its MJCF must stay
+  at least twice the step. A session whose backend steps more coarsely warns
+  (`backends.md`). FreeSN's strut declares 0.001 s (`freesn.md`).
 
 Joint types are `fixed`, `revolute`, `continuous`, `prismatic`, `floating`, and
 `planar`. Revolute, continuous, prismatic, and planar joints require a unit

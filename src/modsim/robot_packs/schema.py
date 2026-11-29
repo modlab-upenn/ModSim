@@ -633,6 +633,8 @@ class ConnectorTypeSpec(StrictModel):
 class ModuleType(StrictModel):
     """A reusable robot module type backed by a mechanical asset."""
 
+    omitted_at_default: ClassVar[frozenset[str]] = frozenset({"max_timestep_s"})
+
     id: Identifier
     name: NonEmptyString | None = None
     asset_ref: Identifier
@@ -641,6 +643,15 @@ class ModuleType(StrictModel):
     joints: tuple[JointSpec, ...] = ()
     connectors: tuple[ConnectorSpec, ...] = ()
     capabilities: tuple[Identifier, ...] = ()
+    max_timestep_s: PositiveFloat | None = Field(
+        default=None,
+        description=(
+            "The largest physics timestep at which this module type's simulation assets "
+            "behave as authored, for example because a solver time constant in them must "
+            "stay at least twice the step. A session whose backend steps more coarsely "
+            "warns. Null means no limit."
+        ),
+    )
 
     @model_validator(mode="after")
     def require_unique_child_ids(self) -> Self:

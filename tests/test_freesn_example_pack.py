@@ -484,3 +484,14 @@ def test_the_grid_view_keeps_modsims_numbering_with_the_t_ro_structure(pack: Rob
     (surface,) = view.surfaces
     assert surface.capacity == CAPACITY
     assert len(surface.attachments) == 1
+
+
+def test_the_strut_needs_a_timestep_of_1_ms_or_less(pack: RobotPack) -> None:
+    """The lift friction's time constant is 2 ms; MuJoCo raises any below twice the step."""
+    assert _strut(pack).max_timestep_s == 0.001
+    assert pack.hardware_catalog.module_types["freesn_node"].max_timestep_s is None
+    default = next(d for d in _mjcf("freesn_strut.xml").iter("default") if d.get("class") == "lift")
+    joint = default.find("joint")
+    assert joint is not None
+    friction_time_constant_s = float(joint.get("solreffriction", "nan").split()[0])
+    assert friction_time_constant_s == pytest.approx(2 * 0.001)

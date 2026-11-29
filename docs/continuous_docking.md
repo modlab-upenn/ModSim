@@ -1442,6 +1442,10 @@ it.
     module: the dock keeps its measured pose and sets
     `nominal_alignment_withheld`, which point-to-point docks can now do too
     (`docking_semantics.md` §7). The gravity test uses it.
+12. **FreeSN needs a timestep of 1 ms or less.** The lift friction's 2 ms
+    time constant would be raised by MuJoCo at any coarser step. The strut
+    declares `ModuleType.max_timestep_s: 0.001`, and a session on a backend
+    that steps more coarsely warns (`backends.md`, `ReportsPhysicsTimestep`).
 
 **Existing tests changed:**
 

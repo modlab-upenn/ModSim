@@ -232,10 +232,22 @@ would never reach its 20 N. The lift joints therefore set
 `solreffriction="0.002 1"` and `solimpfriction="0.9999 0.9999 0.001"`, and a
 1 kg `armature`, which stands for the worm gear's reflected inertia (the
 real one is far larger). Together these raise b/R to about 1e7 N·s/m: a
-hanging strut's magnets creep 6 µm in 120 s, and the drive still runs at
-0.87 mm/s, give or take the array's weight (0.877 mm/s with gravity and
-0.863 against it). At a 2 ms timestep MuJoCo raises the 2 ms friction time
-constant to 4 ms, and the creep doubles, still under 0.1 mm in 120 s.
+hanging strut's magnets creep about 0.05 µm/s (6 µm in 120 s), and the
+drive still runs at 0.87 mm/s, give or take the array's weight (0.877 mm/s
+with gravity and 0.863 against it).
+
+**The strut needs a timestep of 1 ms or less.** MuJoCo raises any solver time
+constant below twice the timestep to twice the timestep. The lift friction's
+2 ms time constant therefore holds as authored only at a step of 1 ms or
+less; at 2 ms it acts at 4 ms and the creep doubles. The FreeSN demos and
+tests step at 1 ms. The strut module type declares
+`max_timestep_s: 0.001` (`robot_pack_spec.md`), and `RuntimeSession.create`
+warns with a `RuntimeWarning` when the backend steps more coarsely. MuJoCo's
+own default is 2 ms, so a FreeSN scene must set it:
+
+```python
+scene = scene.with_world(WorldSettings(timestep_s=0.001))
+```
 
 Both drives are effort-controlled, which is what the MuJoCo adapter supports,
 and the module type's `max_effort` and `max_velocity` limits state those
@@ -354,6 +366,8 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
     toward the release for 120 s. The magnet height must drift less than
     0.1 mm (it drifts 6 µm). At full effort the lift must then still move at
     0.87 mm/s in both directions, within the array's weight (1 %).
+  - A session stepping at 2 ms warns that the strut needs 1 ms or less; at
+    1 ms and 0.5 ms it does not.
 
 ## Limitations
 
@@ -365,7 +379,7 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
 - The sensor-grid orientation and labels are unknown (above).
 - The lifts' worm gears are modelled with MuJoCo's soft friction loss, which
   creeps slowly under any load below its limit (6 µm in 120 s for a hanging
-  array). The wheels' worm gears are damped joints, so a large enough load
+  array). It needs a timestep of 1 ms or less (above). The wheels' worm gears are damped joints, so a large enough load
   still back-drives them slowly. Under `driven_fixed` the wheels carry no
   load.
 - The demos run without gravity and without a floor.

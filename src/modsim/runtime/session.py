@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +14,7 @@ from modsim.backends.base import (
     BackendCapabilities,
     BackendError,
     BackendHandleRegistry,
+    ReportsPhysicsTimestep,
     SupportsJointCommands,
 )
 from modsim.backends.registry import create_backend
@@ -66,6 +68,28 @@ def _governing_break_limits(
         if declared:
             result[quantity] = min(declared)
     return result
+
+
+def _warn_on_coarse_timestep(pack: RobotPack, scene: SceneSpec, adapter: BackendAdapter) -> None:
+    """Warn when the backend steps more coarsely than a module type in the scene allows.
+
+    ``ModuleType.max_timestep_s`` states the largest step at which the type's
+    assets behave as authored. Only a backend that reports its step
+    (``ReportsPhysicsTimestep``) is checked; the kinematic mock has none.
+    """
+    if not isinstance(adapter, ReportsPhysicsTimestep):
+        return
+    step_s = adapter.physics_timestep_s
+    for type_id in sorted({placement.module_type_id for placement in scene.placements}):
+        limit = pack.hardware_catalog.module_types[type_id].max_timestep_s
+        if limit is not None and step_s > limit * (1.0 + 1e-9):
+            warnings.warn(
+                f"module type '{type_id}' needs a physics timestep of at most {limit:g} s, "
+                f"but backend '{adapter.capabilities().name}' steps at {step_s:g} s; set "
+                "WorldSettings.timestep_s, or its simulation will not behave as authored",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
 
 def _check_break_limit_support(pack: RobotPack, capabilities: BackendCapabilities) -> None:
@@ -147,6 +171,7 @@ class RuntimeSession:
             raise BackendError("; ".join(problems))
         _check_break_limit_support(pack, resolved.capabilities())
         handles = resolved.load(pack, scene, root=pack_root)
+        _warn_on_coarse_timestep(pack, scene, resolved)
         world = WorldState.from_scene(pack, scene)
         session = cls(
             world=world,

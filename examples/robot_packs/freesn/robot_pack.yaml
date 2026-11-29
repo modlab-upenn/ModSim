@@ -19,8 +19,8 @@ metadata:
     triangle labels; the spherical_attachment view keeps ModSim's numbering (docs/freesn.md)
   wheel_axis_note: the Onshape export's wheel axes drove the strut along -x; the pack's URDF, module
     type and MuJoCo asset flip them so a positive rate drives along +x (T-RO Fig. 7)
-  wheel_name_note: the Onshape export named each end's wheels mirrored; the pack's URDF, meshes,
-    module type and MuJoCo asset swap left and right so each name matches T-RO's side, seen in the
+  wheel_name_note: the Onshape export named each end's wheels mirrored; the pack's URDF, meshes, 
+    module type and MuJoCo asset swap left and right so each name matches T-RO's side, seen in the 
     attachment frame (docs/freesn.md)
   asset_provenance: the meshes and URDFs are a CAD reconstruction from the papers' dimensions, with 
     some values estimated; they are not official FreeSN CAD (docs/freesn.md)

@@ -350,6 +350,22 @@ class SupportsModuleWrenches(Protocol):
 
 
 @runtime_checkable
+class ReportsPhysicsTimestep(Protocol):
+    """Optional backend ability to report the integration step it actually uses.
+
+    A scene's ``WorldSettings.timestep_s`` is a request, and ``None`` leaves
+    the engine's default. The session reads this after loading to check
+    ``ModuleType.max_timestep_s``. A backend without a fixed step (the
+    kinematic mock) does not implement it.
+    """
+
+    @property
+    def physics_timestep_s(self) -> float:
+        """Return the physics integration step in seconds."""
+        ...
+
+
+@runtime_checkable
 class BackendAdapter(Protocol):
     """Minimal interface a physics backend must provide to ModSim."""
 

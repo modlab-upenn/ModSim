@@ -50,6 +50,13 @@ still any welded group that contains a fixed module.
 `test_every_backend_refuses_to_move_a_fixed_module` in
 `tests/test_backend_conformance.py` checks this on every installed backend.
 
+**A module type can need a fine timestep.** `ModuleType.max_timestep_s`
+(`robot_pack_spec.md`) states the largest physics step at which the type's
+assets behave as authored. A backend that reports its step implements
+`ReportsPhysicsTimestep` (`physics_timestep_s`, the step it actually uses,
+which is the engine default when the scene names none). After loading,
+`RuntimeSession.create` emits a `RuntimeWarning` for each module type in the
+scene whose limit that step exceeds. The mock has no step and is not checked.
 `SceneSpec.connection_budget` (`ConnectionBudget`) states how many connections
 of each constraint type can be active at once. It is a sizing hint for engines
 that reserve constraint storage in advance; engines that allocate on demand

@@ -10,7 +10,8 @@ release, and no drift beyond the slide tolerance.
 The lifts' worm gears cannot be back-driven. With the hanging strut alone,
 gravity pulls its connected magnet array away from the node, toward the 3 mm
 release, and the lift's friction loss must hold it for 120 s; driven at full
-effort it must still move at the rated 0.87 mm/s.
+effort it must still move at the rated 0.87 mm/s. The pack needs a timestep
+of 1 ms or less and the session warns on a coarser one.
 """
 
 # ruff: noqa: E402 -- optional MuJoCo must be skipped before backend imports
@@ -20,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import sys
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -314,3 +316,26 @@ def test_a_hanging_struts_lift_still_drives_at_its_rated_speed(hanging: _Scene) 
         assert abs(rate) == pytest.approx(LIFT_RATED_M_S, rel=0.01)
     assert _magnet_height(hanging) < RELEASE_HEIGHT_M
     assert hanging.releases() == []
+
+
+def _session_at(timestep_s: float) -> RuntimeSession:
+    loaded = RobotPackLoader().load(ROOT / "examples/robot_packs/freesn")
+    scene = SceneSpec.of(
+        [ModulePlacement(NODE, "freesn_node"), ModulePlacement(HANGING, "freesn_strut")]
+    ).with_world(WorldSettings(timestep_s=timestep_s))
+    return RuntimeSession.create(loaded, scene, "mujoco")
+
+
+def test_the_session_warns_when_the_timestep_is_coarser_than_the_strut_allows() -> None:
+    """The lift friction's 2 ms time constant needs a step of 1 ms or less.
+
+    MuJoCo raises a time constant below twice the timestep to twice the
+    timestep, so at 2 ms the friction would act at 4 ms and creep twice as
+    fast. The strut declares max_timestep_s: 0.001, and the session warns.
+    """
+    with pytest.warns(RuntimeWarning, match=r"'freesn_strut'.*at most 0\.001 s.*0\.002 s"):
+        _session_at(0.002).shutdown()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _session_at(0.001).shutdown()
+        _session_at(0.0005).shutdown()

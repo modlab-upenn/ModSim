@@ -197,8 +197,9 @@ module_types:
             along it
           track_source: wheel contact points on the shell, 48 mm apart (T-RO Eq. 7 l_w), not the 56 
             mm axle spacing
-          wheel_sides: left and right are seen in the attachment frame (z the shell's outward normal,
-            the strut's -z here; x the strut's +x), so the left wheel is on the strut's -y (docs/freesn.md)
+          wheel_sides: left and right are seen in the attachment frame (z the shell's outward 
+            normal, the strut's -z here; x the strut's +x), so the left wheel is on the strut's -y 
+            (docs/freesn.md)
       - id: lower
         connector_type: freesn_magnet
         parent_link: strut_body
@@ -238,9 +239,11 @@ module_types:
             along it
           track_source: wheel contact points on the shell, 48 mm apart (T-RO Eq. 7 l_w), not the 56 
             mm axle spacing
-          wheel_sides: left and right are seen in the attachment frame (z the shell's outward normal,
-            the strut's +z here; x the strut's +x), so the left wheel is on the strut's +y (docs/freesn.md)
+          wheel_sides: left and right are seen in the attachment frame (z the shell's outward 
+            normal, the strut's +z here; x the strut's +x), so the left wheel is on the strut's +y 
+            (docs/freesn.md)
     capabilities:
       - freeform_dock
       - surface_drive
       - magnet_lift
+    max_timestep_s: 0.001

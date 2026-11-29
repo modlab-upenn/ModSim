@@ -734,6 +734,12 @@ class MuJoCoBackendAdapter:
         """Return the current simulation time."""
         return float(self._require_loaded()[1].time)
 
+    @property
+    def physics_timestep_s(self) -> float:
+        """Return the compiled model's integration step (``ReportsPhysicsTimestep``)."""
+        model, _ = self._require_loaded()
+        return float(model.opt.timestep)
+
     def set_module_pose(self, module_id: ModuleInstanceId, pose: Transform) -> None:
         """Teleport one module's root body and clear its velocity.
 
