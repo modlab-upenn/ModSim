@@ -15,16 +15,16 @@ module_types:
       magnet_array_lower: magnet_array_lower
       magnet_array_upper: magnet_array_upper
       strut_body: strut_body
-      wheel_lower_left: wheel_lower_left
       wheel_lower_right: wheel_lower_right
-      wheel_upper_left: wheel_upper_left
+      wheel_lower_left: wheel_lower_left
       wheel_upper_right: wheel_upper_right
+      wheel_upper_left: wheel_upper_left
     joint_map:
       dof_lift_lower: dof_lift_lower
       dof_lift_upper: dof_lift_upper
-      dof_wheel_lower_left: dof_wheel_lower_left
       dof_wheel_lower_right: dof_wheel_lower_right
-      dof_wheel_upper_left: dof_wheel_upper_left
+      dof_wheel_lower_left: dof_wheel_lower_left
       dof_wheel_upper_right: dof_wheel_upper_right
+      dof_wheel_upper_left: dof_wheel_upper_left
     connector_frame_map: {}
     constraint_map: {}

@@ -219,13 +219,15 @@ def test_the_left_wheel_is_on_the_attachment_y_and_a_positive_rate_drives_x(
     contact, relative to the strut; rolling without slip carries the strut the
     other way, which must be the attachment frame's +x, and that is the
     strut's +x (T-RO Fig. 7: forward is the vehicle frame's x, which is the
-    strut's x at both ends). The drive's left wheel, on the attachment's +y,
-    is the one the CAD calls ``*_right``: the CAD names are mirrored.
+    strut's x at both ends). The wheel names follow T-RO's sides in that
+    frame: ``*_left`` is on the attachment's +y, which is the strut's -y at
+    the upper end and +y at the lower end (the Onshape export had them
+    mirrored).
     """
     connector = _connector(pack, connector_id)
     assert connector.surface_drive is not None
-    assert connector.surface_drive.left_joint == f"dof_wheel_{connector_id}_right"
-    assert connector.surface_drive.right_joint == f"dof_wheel_{connector_id}_left"
+    assert connector.surface_drive.left_joint == f"dof_wheel_{connector_id}_left"
+    assert connector.surface_drive.right_joint == f"dof_wheel_{connector_id}_right"
     centre = _node_centre(connector)
     x_axis, y_axis, _ = _attachment_axes(connector)
     assert x_axis == pytest.approx((1.0, 0.0, 0.0))

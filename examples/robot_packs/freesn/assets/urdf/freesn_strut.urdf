@@ -49,7 +49,7 @@
             </material>
         </visual>
     </link>
-    <link name="wheel_lower_left">
+    <link name="wheel_lower_right">
         <inertial>
             <mass value="0.005" />
             <origin xyz="6.12323e-19 -6.93889e-18 1.38778e-17" rpy="0 -0 0" />
@@ -58,14 +58,14 @@
         <visual>
             <origin xyz="0 0.028 0.0293348" rpy="0 -0 0" />
             <geometry>
-                <mesh filename="../meshes/freesn_strut/meshes/wheel_lower_left.stl" scale="1 1 1" />
+                <mesh filename="../meshes/freesn_strut/meshes/wheel_lower_right.stl" scale="1 1 1" />
             </geometry>
             <material name="0.200000_0.698039_0.250980_0.000000_0.000000">
                 <color rgba="0.2 0.698039 0.25098 1" />
             </material>
         </visual>
     </link>
-    <link name="wheel_lower_right">
+    <link name="wheel_lower_left">
         <inertial>
             <mass value="0.005" />
             <origin xyz="6.12323e-19 0 1.38778e-17" rpy="0 -0 0" />
@@ -74,23 +74,7 @@
         <visual>
             <origin xyz="0 -0.028 0.0293348" rpy="0 -0 0" />
             <geometry>
-                <mesh filename="../meshes/freesn_strut/meshes/wheel_lower_right.stl" scale="1 1 1" />
-            </geometry>
-            <material name="0.200000_0.698039_0.250980_0.000000_0.000000">
-                <color rgba="0.2 0.698039 0.25098 1" />
-            </material>
-        </visual>
-    </link>
-    <link name="wheel_upper_left">
-        <inertial>
-            <mass value="0.005" />
-            <origin xyz="6.12323e-19 6.93889e-18 -1.38778e-17" rpy="0 -0 0" />
-            <inertia ixx="1.4e-07" ixy="0" ixz="0" iyy="2.324e-07" iyz="4.03267e-08" izz="1.576e-07" />
-        </inertial>
-        <visual>
-            <origin xyz="0 -0.028 -0.0293348" rpy="0 -0 0" />
-            <geometry>
-                <mesh filename="../meshes/freesn_strut/meshes/wheel_upper_left.stl" scale="1 1 1" />
+                <mesh filename="../meshes/freesn_strut/meshes/wheel_lower_left.stl" scale="1 1 1" />
             </geometry>
             <material name="0.200000_0.698039_0.250980_0.000000_0.000000">
                 <color rgba="0.2 0.698039 0.25098 1" />
@@ -100,13 +84,29 @@
     <link name="wheel_upper_right">
         <inertial>
             <mass value="0.005" />
+            <origin xyz="6.12323e-19 6.93889e-18 -1.38778e-17" rpy="0 -0 0" />
+            <inertia ixx="1.4e-07" ixy="0" ixz="0" iyy="2.324e-07" iyz="4.03267e-08" izz="1.576e-07" />
+        </inertial>
+        <visual>
+            <origin xyz="0 -0.028 -0.0293348" rpy="0 -0 0" />
+            <geometry>
+                <mesh filename="../meshes/freesn_strut/meshes/wheel_upper_right.stl" scale="1 1 1" />
+            </geometry>
+            <material name="0.200000_0.698039_0.250980_0.000000_0.000000">
+                <color rgba="0.2 0.698039 0.25098 1" />
+            </material>
+        </visual>
+    </link>
+    <link name="wheel_upper_left">
+        <inertial>
+            <mass value="0.005" />
             <origin xyz="6.12323e-19 0 -1.38778e-17" rpy="0 -0 0" />
             <inertia ixx="1.4e-07" ixy="0" ixz="0" iyy="2.324e-07" iyz="-4.03267e-08" izz="1.576e-07" />
         </inertial>
         <visual>
             <origin xyz="0 0.028 -0.0293348" rpy="0 -0 0" />
             <geometry>
-                <mesh filename="../meshes/freesn_strut/meshes/wheel_upper_right.stl" scale="1 1 1" />
+                <mesh filename="../meshes/freesn_strut/meshes/wheel_upper_left.stl" scale="1 1 1" />
             </geometry>
             <material name="0.200000_0.698039_0.250980_0.000000_0.000000">
                 <color rgba="0.2 0.698039 0.25098 1" />
@@ -127,29 +127,29 @@
         <child link="magnet_array_upper" />
         <limit effort="1" velocity="1" lower="-0.01" upper="0.015" />
     </joint>
-    <joint name="dof_wheel_lower_left" type="continuous">
+    <joint name="dof_wheel_lower_right" type="continuous">
         <origin xyz="0 -0.028 -0.0293348" rpy="0 -0 0" />
         <axis xyz="0 0.916515 0.4" />
         <parent link="strut_body" />
-        <child link="wheel_lower_left" />
+        <child link="wheel_lower_right" />
     </joint>
-    <joint name="dof_wheel_lower_right" type="continuous">
+    <joint name="dof_wheel_lower_left" type="continuous">
         <origin xyz="0 0.028 -0.0293348" rpy="0 -0 0" />
         <axis xyz="0 0.916515 -0.4" />
         <parent link="strut_body" />
-        <child link="wheel_lower_right" />
+        <child link="wheel_lower_left" />
     </joint>
-    <joint name="dof_wheel_upper_left" type="continuous">
+    <joint name="dof_wheel_upper_right" type="continuous">
         <origin xyz="0 0.028 0.0293348" rpy="0 -0 0" />
         <axis xyz="0 -0.916515 -0.4" />
         <parent link="strut_body" />
-        <child link="wheel_upper_left" />
+        <child link="wheel_upper_right" />
     </joint>
-    <joint name="dof_wheel_upper_right" type="continuous">
+    <joint name="dof_wheel_upper_left" type="continuous">
         <origin xyz="0 -0.028 0.0293348" rpy="0 -0 0" />
         <axis xyz="0 -0.916515 0.4" />
         <parent link="strut_body" />
-        <child link="wheel_upper_right" />
+        <child link="wheel_upper_left" />
     </joint>
     <joint name="fixed_node_to_root_joint" type="fixed">
         <origin xyz="0 0 0" rpy="0 -0 0" />
