@@ -1,3 +1,9 @@
 # Golden writer output: the trailing spaces are part of the canonical YAML
 # that RobotPackWriter emits when it folds long strings, so keep them exact.
 tests/data/writer_654b35c/** -whitespace
+
+# The example packs are written by RobotPackWriter, which leaves a trailing
+# space on each line where it folds a long string. Exempt their YAML from
+# whitespace checks so a Studio save needs no hand edits; the writer's
+# trailing spaces will be fixed separately, and this exemption removed then.
+examples/robot_packs/**/*.yaml -whitespace
