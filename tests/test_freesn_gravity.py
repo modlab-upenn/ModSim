@@ -1,16 +1,16 @@
 """FreeSN struts under gravity on a node fixed in the world (MuJoCo).
 
-The demos run without gravity. Here gravity is on: node 0 is held in place,
-one strut hangs below it and one sticks out sideways, so the hanging strut
-pulls on its connection (normal load) and the side strut shears and bends it.
-Both hold, then both drive on their wheels, with no overload, no release, and
-no drift beyond the slide tolerance.
+The demos run without gravity. Here gravity is on: node 0 is placed
+``fixed`` (``ModulePlacement.fixed``; MuJoCo attaches its root body to the
+world), one strut hangs below it and one sticks out sideways, so the hanging
+strut pulls on its connection (normal load) and the side strut shears and
+bends it. Both hold, then both drive on their wheels, with no overload, no
+release, and no drift beyond the slide tolerance.
 
-Node 0 is placed ``fixed`` (``ModulePlacement.fixed``): MuJoCo attaches its
-root body to the world, and the solver treats it as immovable. Pinning the
-node from outside the solver is not enough: between pins the solver treats it
-as a free body that falls with the struts, and the welds then carry almost
-none of their weight.
+The lifts' worm gears cannot be back-driven. With the hanging strut alone,
+gravity pulls its connected magnet array away from the node, toward the 3 mm
+release, and the lift's friction loss must hold it for 120 s; driven at full
+effort it must still move at the rated 0.87 mm/s.
 """
 
 # ruff: noqa: E402 -- optional MuJoCo must be skipped before backend imports
@@ -30,7 +30,7 @@ mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not i
 
 from modsim.core.entities import JointCommand
 from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
-from modsim.core.ids import ConnectionId, JointInstanceId, ModuleInstanceId
+from modsim.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
 from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
 from modsim.core.transforms import (
     Transform,
@@ -73,6 +73,12 @@ adapter's ``constraint_time_constant_s``, at least twice the 1 ms step) it is
 16 times less.
 """
 
+LIFT_EFFORT_N = 87.0
+LIFT_RATED_M_S = 0.00087
+MAGNET_ARRAY_MASS_KG = 0.055
+LIFT_FRICTION_N = 20.0
+RELEASE_HEIGHT_M = 0.003
+
 SLIDE_TOLERANCE_M = 1e-4
 """How close a settled slide must be to its target: the Phase 3 tolerance (0.1 mm)."""
 SPIN_TOLERANCE_RAD = 1e-3
@@ -90,20 +96,24 @@ def _load_demos() -> ModuleType:
 
 
 class _Scene:
-    """The gravity scene: one held node and two docked struts."""
+    """The gravity scene: one node fixed in the world and its docked struts."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, side: bool = True) -> None:
         demos = _load_demos()
         loaded = RobotPackLoader().load(ROOT / "examples/robot_packs/freesn")
-        scene = SceneSpec.of(
-            [
-                ModulePlacement(NODE, "freesn_node", Transform.identity(), fixed=True),
-                ModulePlacement(HANGING, "freesn_strut", demos.strut_pose((0.0, 0.0, -1.0))),
+        placements = [
+            ModulePlacement(NODE, "freesn_node", Transform.identity(), fixed=True),
+            ModulePlacement(HANGING, "freesn_strut", demos.strut_pose((0.0, 0.0, -1.0))),
+        ]
+        if side:
+            placements.append(
                 ModulePlacement(
                     SIDE, "freesn_strut", demos.strut_pose((1.0, 0.0, 0.0), connector="lower")
-                ),
-            ]
-        ).with_world(WorldSettings(gravity_m_s2=(0.0, 0.0, -GRAVITY_M_S2), timestep_s=STEP_S))
+                )
+            )
+        scene = SceneSpec.of(placements).with_world(
+            WorldSettings(gravity_m_s2=(0.0, 0.0, -GRAVITY_M_S2), timestep_s=STEP_S)
+        )
         self.session = RuntimeSession.create(
             loaded, scene, "mujoco", constraint_time_constant_s=WELD_TIME_CONSTANT_S
         )
@@ -114,11 +124,12 @@ class _Scene:
         self.events: list[Event] = []
         self.peak: dict[str, float] = dict.fromkeys(BREAK_LIMITS, 0.0)
         committed = [e for e in self.step() if isinstance(e, DockCommitted)]
-        assert len(committed) == 2
+        assert len(committed) == len(placements) - 1
         assert {e.realization for e in committed} == {SurfaceRealization.DRIVEN_FIXED}
         by_strut = {ModuleInstanceId(str(e.connector_a).split("/")[0]): e for e in committed}
         self.hanging: ConnectionId = by_strut[HANGING].connection_id
-        self.side: ConnectionId = by_strut[SIDE].connection_id
+        if side:
+            self.side: ConnectionId = by_strut[SIDE].connection_id
 
     def step(self) -> tuple[Event, ...]:
         events = self.session.step(STEP_S)
@@ -174,6 +185,14 @@ class _Scene:
 @pytest.fixture
 def scene() -> Iterator[_Scene]:
     built = _Scene()
+    yield built
+    built.session.shutdown()
+
+
+@pytest.fixture
+def hanging() -> Iterator[_Scene]:
+    """The node and the hanging strut only."""
+    built = _Scene(side=False)
     yield built
     built.session.shutdown()
 
@@ -245,3 +264,53 @@ def test_two_struts_hold_under_gravity_and_then_slide_on_their_wheels(scene: _Sc
         assert scene.peak[key] < limit / 4, f"{key} reached {scene.peak[key]:.4g}"
     node = scene.session.world.module(NODE).pose
     assert vec_norm(vec_sub(node.translation, scene.node_start.translation)) < 1e-6
+
+
+HANGING_MAGNETS = ConnectorInstanceId(f"{HANGING}/upper")
+HANGING_LIFT = JointInstanceId(f"{HANGING}/dof_lift_upper")
+
+
+def _magnet_height(scene: _Scene) -> float:
+    height = scene.session.world.magnet_height_m(HANGING_MAGNETS)
+    assert height is not None
+    return height
+
+
+def test_a_hanging_struts_magnets_hold_their_height_for_120_s(hanging: _Scene) -> None:
+    """Gravity pulls the connected magnet array away from the node; the worm gear holds it.
+
+    The 0.54 N load is far below the lift's 20 N friction loss. MuJoCo's
+    friction loss is soft and creeps under any load, so this bounds that
+    creep: under 0.1 mm in 120 s, against 3 mm to the release.
+    """
+    start = _magnet_height(hanging)
+    for _ in range(round(120.0 / STEP_S)):
+        hanging.session.step(STEP_S)
+    drift = _magnet_height(hanging) - start
+    assert abs(drift) < 1e-4, f"the magnets drifted {drift * 1e3:.4f} mm"
+    assert len(hanging.session.world.connections) == 1
+    assert hanging.releases() == []
+
+
+def test_a_hanging_struts_lift_still_drives_at_its_rated_speed(hanging: _Scene) -> None:
+    """Full effort beats the friction loss and moves the magnets at 0.87 mm/s either way.
+
+    The steady rate is (87 N - 20 N) / damping. The array's weight adds to or
+    takes from the 67 N, so the two directions differ by 2 x 0.54 / 67, 1.6 %.
+    """
+    weight_share = MAGNET_ARRAY_MASS_KG * GRAVITY_M_S2 / (LIFT_EFFORT_N - LIFT_FRICTION_N)
+    for effort, sign in ((-LIFT_EFFORT_N, 1.0), (LIFT_EFFORT_N, -1.0)):
+        # -q is h: a negative effort lifts the magnets away from the node, with gravity.
+        hanging.session.set_joint_commands(
+            (JointCommand(HANGING_LIFT, ControlMode.EFFORT, effort),)
+        )
+        hanging.run(0.2)  # past the start-up transient
+        before = _magnet_height(hanging)
+        hanging.run(1.0)
+        rate = (_magnet_height(hanging) - before) / 1.0
+        hanging.session.clear_joint_commands((HANGING_LIFT,))
+        expected = sign * LIFT_RATED_M_S * (1.0 + sign * weight_share)
+        assert rate == pytest.approx(expected, rel=1e-3)
+        assert abs(rate) == pytest.approx(LIFT_RATED_M_S, rel=0.01)
+    assert _magnet_height(hanging) < RELEASE_HEIGHT_M
+    assert hanging.releases() == []

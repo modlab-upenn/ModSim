@@ -25,17 +25,25 @@
     the left wheel is on the strut's -y at the upper end and +y at the lower
     end. The Onshape export had them mirrored.
 
-    Each worm-gear drive is a viscous joint driven by a bounded effort, so effort
-    over damping is the steady rate: the wheels' 2.094e-4 N m over 1e-4 N m s
-    is the 20 RPM no-load rated speed (2.094 rad/s), and the lifts' 87 N
-    over 1e5 N s/m is the T-RO 0.87 mm/s lift rate. The lift works against a
-    79 to 160 N magnet pull, so its effort is of that order, and its worm gear
-    cannot be back-driven: the damping lets gravity on a 55 g magnet array
-    move it by only 5.4 um/s. Positive lift protrudes
-    the magnets toward their node, so the magnet height is h = -q, within the
-    papers' [-15, 10] mm. The Onshape export had both the lift and the wheel
-    axes the other way; the pack's URDF and this file are corrected
-    (docs/freesn.md).
+    Each worm-gear drive is driven by a bounded effort, and its damping is
+    the motor's speed-torque line, so the steady rate is net effort over
+    damping. The wheels: 2.094e-4 N m over 1e-4 N m s is the 20 RPM no-load
+    rated speed (2.094 rad/s). The lifts: 87 N, of the order of the 79 to
+    160 N magnet pull they work against, less a 20 N friction loss, over
+    77011.494 N s/m is the T-RO 0.87 mm/s lift rate.
+
+    A lift's worm gear cannot be back-driven. The friction loss models that:
+    20 N is far above any gravity load on the 55 g magnet array (0.54 N) and
+    well below the drive's 87 N. MuJoCo's friction loss is a soft constraint
+    that creeps under a load below its limit, at the load over b/R. Its
+    solver settings (time constant 2 ms, impedance 0.9999) and the 1 kg
+    armature, the worm gear's reflected inertia, make that creep under
+    0.1 um/s. With the defaults a hanging array would creep 10 mm/s.
+
+    Positive lift protrudes the magnets toward their node, so the magnet
+    height is h = -q, within the papers' [-15, 10] mm. The Onshape export had
+    both the lift and the wheel axes the other way; the pack's URDF and this
+    file are corrected (docs/freesn.md).
     The URDF's empty "root" link is left out: strut_body is the root link.
   -->
   <compiler angle="radian" meshdir="../meshes/freesn_strut/meshes" />
@@ -65,7 +73,9 @@
       <joint type="hinge" limited="false" damping="0.0001" />
     </default>
     <default class="lift">
-      <joint type="slide" limited="true" range="-0.01 0.015" damping="100000" />
+      <joint type="slide" limited="true" range="-0.01 0.015" damping="77011.494"
+             frictionloss="20" armature="1" solreffriction="0.002 1"
+             solimpfriction="0.9999 0.9999 0.001" />
     </default>
   </default>
 

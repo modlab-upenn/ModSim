@@ -64,6 +64,8 @@ RELEASE_HEIGHT_M = 0.003
 WHEEL_RATED_RAD_S = 2 * math.pi * 20 / 60
 LIFT_RATED_M_S = 0.00087
 MAGNET_HEIGHT_RANGE_M = (-0.015, 0.010)
+MAGNET_ARRAY_MASS_KG = 0.055
+GRAVITY_M_S2 = 9.81
 NODE_MASS_KG = 0.31
 STRUT_MASS_KG = 0.43
 
@@ -309,13 +311,13 @@ def _mjcf_joint_axis(joint_name: str) -> tuple[float, ...]:
     return _floats(joint.get("axis"))
 
 
-def _mjcf_damping(joint_class: str) -> float:
+def _mjcf_joint_default(joint_class: str, attribute: str, missing: str = "nan") -> float:
     default = next(
         d for d in _mjcf("freesn_strut.xml").iter("default") if d.get("class") == joint_class
     )
     joint = default.find("joint")
     assert joint is not None
-    return float(joint.get("damping", "nan"))
+    return float(joint.get(attribute, missing))
 
 
 def test_the_mjcf_uses_primitive_collision_geoms() -> None:
@@ -352,19 +354,40 @@ def test_the_wheel_joints_are_continuous_about_the_urdf_axes(pack: RobotPack) ->
 
 
 def test_full_effort_over_damping_is_the_rated_speed(pack: RobotPack) -> None:
-    """Each worm-gear drive's steady rate at full effort is its Table I no-load speed."""
+    """Each worm-gear drive's steady rate at full effort is its Table I no-load speed.
+
+    The steady rate is the effort left after friction loss, over damping.
+    """
     for joint in _strut(pack).joints:
         assert joint.limits is not None
         if joint.id.startswith("dof_wheel_"):
             assert joint.limits.max_effort_nm is not None
-            steady = joint.limits.max_effort_nm / _mjcf_damping("wheel")
+            assert _mjcf_joint_default("wheel", "frictionloss", "0") == 0.0
+            steady = joint.limits.max_effort_nm / _mjcf_joint_default("wheel", "damping")
             assert steady == pytest.approx(WHEEL_RATED_RAD_S, rel=1e-4)
             assert joint.limits.max_velocity_rad_per_s == pytest.approx(steady, rel=1e-4)
         else:
             assert joint.limits.max_effort_n is not None
-            steady = joint.limits.max_effort_n / _mjcf_damping("lift")
-            assert steady == pytest.approx(LIFT_RATED_M_S, rel=1e-9)
-            assert joint.limits.max_velocity_m_per_s == pytest.approx(steady)
+            net = joint.limits.max_effort_n - _mjcf_joint_default("lift", "frictionloss")
+            steady = net / _mjcf_joint_default("lift", "damping")
+            assert steady == pytest.approx(LIFT_RATED_M_S, rel=1e-6)
+            assert joint.limits.max_velocity_m_per_s == pytest.approx(steady, rel=1e-6)
+
+
+def test_the_lift_friction_holds_any_gravity_load_and_yields_to_the_drive(
+    pack: RobotPack,
+) -> None:
+    """The worm gear cannot be back-driven: friction loss sits between the two loads.
+
+    Gravity on a 55 g magnet array is 0.54 N; the drive pushes 87 N. The
+    friction loss is far above the first and well below the second.
+    """
+    friction = _mjcf_joint_default("lift", "frictionloss")
+    gravity_load = MAGNET_ARRAY_MASS_KG * GRAVITY_M_S2
+    for joint in _strut(pack).joints:
+        if joint.id.startswith("dof_lift_"):
+            assert joint.limits is not None and joint.limits.max_effort_n is not None
+            assert 10 * gravity_load < friction < joint.limits.max_effort_n / 2
 
 
 # ----------------------------------------------------------------------
