@@ -1446,6 +1446,10 @@ it.
     time constant would be raised by MuJoCo at any coarser step. The strut
     declares `ModuleType.max_timestep_s: 0.001`, and a session on a backend
     that steps more coarsely warns (`backends.md`, `ReportsPhysicsTimestep`).
+13. **The regression suite compares against a pre-continuous-docking
+    baseline.** `scripts/regression/` drops the fields this branch added
+    once each is checked to hold its default, and runs each side's own copy
+    of a script case (`scripts/regression/README.md`).
 
 **Existing tests changed:**
 
