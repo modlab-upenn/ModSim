@@ -123,6 +123,8 @@ class CompiledScene:
     """Authored exclusion signatures retained beside the runtime pool."""
     anisotropic_ground_geoms: tuple[int, ...] = ()
     """Tire geoms whose first contact tangent follows their local cylinder axis."""
+    fixed_modules: frozenset[ModuleInstanceId] = frozenset()
+    """Modules placed ``fixed``: their root body is attached to the world, with no free joint."""
 
 
 def _asset_path(
@@ -265,7 +267,8 @@ def build_scene(
             frame=frame,
         )
 
-    _add_freejoints(spec, module_types)
+    fixed = frozenset(placement.instance_id for placement in scene.placements if placement.fixed)
+    _add_freejoints(spec, {k: v for k, v in module_types.items() if k not in fixed})
     _add_effort_actuators(spec, module_types)
     _add_connector_sites(spec, module_types)
     anisotropic_ground_geom_names = _add_ground_contact_pairs(spec) if ground else ()
@@ -361,11 +364,12 @@ def _add_ground_contact_pairs(spec: mujoco.MjSpec) -> tuple[str, ...]:
 
 
 def _add_freejoints(spec: mujoco.MjSpec, module_types: dict[ModuleInstanceId, ModuleType]) -> None:
-    """Give every module's root link six degrees of freedom.
+    """Give each listed module's root link six degrees of freedom.
 
     A URDF root link attaches rigidly to the world. Modules must be able to move
     and, once docked, be held together by a constraint rather than by the model
-    tree, so each gets a free joint.
+    tree, so each gets a free joint. A module placed ``fixed`` is left out and
+    stays attached to the world at its placement pose.
     """
     for module_id, module_type in module_types.items():
         name = body_name(module_id, module_type.root_link)
@@ -721,4 +725,5 @@ def _index(
         static_contact_exclusions=static_exclusions,
         exclusions_per_weld=exclusions_per_weld,
         anisotropic_ground_geoms=tuple(anisotropic_ground_geoms),
+        fixed_modules=frozenset(p.instance_id for p in scene.placements if p.fixed),
     )

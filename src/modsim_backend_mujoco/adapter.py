@@ -1054,6 +1054,10 @@ class MuJoCoBackendAdapter:
     def _find_free_joint(self, module_id: ModuleInstanceId) -> tuple[int, int, int]:
         model, _ = self._require_loaded()
         compiled = self._require_compiled()
+        if module_id in compiled.fixed_modules:
+            raise BackendError(
+                f"module '{module_id}' is placed fixed to the world; it cannot be moved"
+            )
         for (candidate, _), body_id in compiled.body_ids.items():
             if candidate != module_id:
                 continue

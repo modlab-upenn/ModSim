@@ -318,10 +318,14 @@ class DockingManager:
         snap = self._snaps_to_nominal(type_a, type_b)
         contact = proposal.surface_contact
         snap_withheld = False
-        if snap and contact is not None and not _is_alone(world, connector_a.module_id):
-            # A surface snap moves side A. If the strut is already connected
-            # to anything, moving it would drag (or tear) that structure, so
-            # this commit keeps the measured pose instead and says so.
+        moved = connector_a.module_id if contact is not None else connector_b.module_id
+        if snap and (
+            world.module(moved).fixed or (contact is not None and not _is_alone(world, moved))
+        ):
+            # A surface snap moves side A, a point-to-point snap side B. If
+            # that module is fixed to the world, or a strut already connected
+            # to anything (moving it would drag or tear that structure), this
+            # commit keeps the measured pose instead and says so.
             snap = False
             snap_withheld = True
         mate_b = (

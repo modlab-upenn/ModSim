@@ -88,6 +88,7 @@ class ModuleInstance:
         "_linear_velocity_m_s",
         "_pose",
         "_stamp",
+        "fixed",
         "id",
         "joint_states",
         "link_poses",
@@ -103,9 +104,12 @@ class ModuleInstance:
         angular_velocity_rad_s: Vec3 = ZERO_VEC3,
         link_poses: Mapping[str, Transform] | None = None,
         joint_states: Mapping[str, JointState] | None = None,
+        *,
+        fixed: bool = False,
     ) -> None:
         self.id = id
         self.module_type_id = module_type_id
+        self.fixed = fixed  # attached to the world by its placement (ModulePlacement.fixed)
         self.link_poses: Mapping[str, Transform] = {} if link_poses is None else link_poses
         self.joint_states: Mapping[str, JointState] = {} if joint_states is None else joint_states
         self._pose = pose if pose is not None else Transform.identity()

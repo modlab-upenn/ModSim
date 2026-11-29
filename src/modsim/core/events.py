@@ -77,11 +77,13 @@ class DockCommitted(Event):
     nominal_alignment_withheld: bool = False
     """True when nominal alignment was requested but not applied.
 
-    A point-to-surface snap moves the point side. When that side is already
-    connected to other modules, the commit keeps the measured pose instead of
-    moving them, and sets this flag. It is never true together with
-    ``alignment == AlignmentMode.NOMINAL``: ``alignment`` always describes the
-    committed pose, and this flag says nominal was requested but not applied.
+    A point-to-surface snap moves the point side, a point-to-point snap side
+    B. When the side it would move is fixed to the world
+    (``ModulePlacement.fixed``), or is a point side already connected to other
+    modules, the commit keeps the measured pose instead and sets this flag.
+    It is never true together with ``alignment == AlignmentMode.NOMINAL``:
+    ``alignment`` always describes the committed pose, and this flag says
+    nominal was requested but not applied.
     """
     attachment: SurfaceAttachment | None = None
     """Where the point side sat on the surface at commit; ``None`` for point-to-point."""

@@ -215,7 +215,7 @@ position and spin. `orientation_rad` always describes the committed pose: on a
 nominal surface commit the request, `DockCommitted` and the runtime connection
 record roll 0, while a measured commit records the measured roll. The request's `snap_side` is `"a"`, so the strut moves to the
 surface instead of the node moving to the strut. The snap is applied only
-when the strut is alone in its assembly; otherwise the commit keeps the measured pose, and `DockCommitted`
+when the strut is alone in its assembly and not placed `fixed`; otherwise the commit keeps the measured pose, and `DockCommitted`
 records `alignment: measured` with `nominal_alignment_withheld: true`. Every
 `DockCommitted` records the alignment it actually used.
 
@@ -353,12 +353,15 @@ ingest, not in the step that committed the dock.
 | no | no | `measured` | `false` |
 | yes | yes | `nominal` | `false` |
 | yes | no: a point-to-surface strut that is not alone in its assembly | `measured` | `true` |
+| yes | no: the module the snap would move is placed `fixed` | `measured` | `true` |
 
 So `alignment` is always the alignment of the committed `relative_transform`,
 and `nominal_alignment_withheld` is true exactly when nominal alignment was
 requested but the committed pose is the measured one. The flag is never true
-together with `alignment: nominal`. Only point-to-surface pairs can withhold a
-snap (§4.5); for point-to-point pairs the flag is always false. Events
+together with `alignment: nominal`. A point-to-point snap moves module B, so
+it is withheld only when module B is placed `fixed` (`ModulePlacement.fixed`,
+`backends.md`); a point-to-surface snap moves the strut, so it is withheld
+when the strut is fixed or not alone (§4.5). Events
 recorded before these fields existed read as `measured`/`false`, so a replay
 that needs the requested policy must take it from the Robot Pack.
 

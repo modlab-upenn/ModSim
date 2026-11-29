@@ -115,7 +115,7 @@ class WorldState:
 
     @classmethod
     def from_scene(cls, pack: RobotPack, scene: SceneSpec) -> WorldState:
-        """Instantiate every placement in ``scene`` as a free module."""
+        """Instantiate every placement in ``scene``, free unless it is ``fixed``."""
         scene.validate_against(pack)
         world = cls(pack)
         for placement in scene.placements:
@@ -125,6 +125,7 @@ class WorldState:
                 module_type_id=placement.module_type_id,
                 pose=placement.pose,
                 link_poses={module_type.root_link: placement.pose},
+                fixed=placement.fixed,
             )
             module.bind_sample_clock(world._module_clock)
             world._modules[module.id] = module

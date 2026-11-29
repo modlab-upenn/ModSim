@@ -35,6 +35,17 @@ from there. `None` means "use the backend's default". A backend that cannot
 honour a setting (gravity on the kinematic mock, say) refuses the scene with
 `BackendError` instead of ignoring it; `RuntimeSession.create` checks this
 against the backend's capabilities before loading.
+**A placement can be fixed to the world.** `ModulePlacement(fixed=True)` holds
+a module's root link at its placed pose for the whole run: gravity, contact
+and connections do not move it, modules docked to it hang from it, and its
+own joints still move. This is how a scene stands a structure on something,
+for example a FreeSN node held in place under gravity. A nominal snap never
+moves a fixed module; the dock keeps its measured pose and sets
+`DockCommitted.nominal_alignment_withheld` (`docking_semantics.md` §7). A
+backend that simulates bodies attaches the root to the world and refuses to
+move it (`set_module_pose`, `set_module_twist` and `apply_module_wrench` raise
+`BackendError`); MuJoCo leaves out the module's free joint. The kinematic
+mock moves a module only when a caller tells it to, so it needs nothing.
 `SceneSpec.connection_budget` (`ConnectionBudget`) states how many connections
 of each constraint type can be active at once. It is a sizing hint for engines
 that reserve constraint storage in advance; engines that allocate on demand
@@ -318,7 +329,9 @@ mechanical asset:
 - each placement is attached under its own name prefix, so `generic_cube_0`'s
   base link becomes the body `generic_cube_0/base_link`;
 - every module's root link gets a free joint, because a URDF root attaches
-  rigidly to the world and modules must be able to move;
+  rigidly to the world and modules must be able to move. A module placed
+  `fixed` is left out, so its root stays attached to the world at its placed
+  pose and the adapter refuses to move it;
 - every connector becomes a site at its authored local pose, namespaced as
   `<module>/connector/<connector>`;
 - pools of inactive weld and two-point hinge equality constraints are reserved,

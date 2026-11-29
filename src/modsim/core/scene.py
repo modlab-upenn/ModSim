@@ -28,6 +28,17 @@ class ModulePlacement:
     instance_id: ModuleInstanceId
     module_type_id: str
     pose: Transform = field(default_factory=Transform.identity)
+    fixed: bool = False
+    """Hold the module's root link at ``pose`` for the whole run.
+
+    The module is attached to the world rather than free: gravity, contact and
+    connections do not move it, and modules docked to it hang from it. Its
+    own joints still move. A nominal snap never moves a fixed module; the dock
+    keeps its measured pose instead (``nominal_alignment_withheld``). A backend
+    that simulates bodies attaches the root to the world (MuJoCo leaves out
+    its free joint) and refuses to move it; the kinematic mock only moves a
+    module when told to, so it needs nothing.
+    """
 
 
 @dataclass(frozen=True, slots=True)

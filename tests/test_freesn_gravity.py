@@ -6,13 +6,11 @@ pulls on its connection (normal load) and the side strut shears and bends it.
 Both hold, then both drive on their wheels, with no overload, no release, and
 no drift beyond the slide tolerance.
 
-A scene has no way to fix a module to the world, so the test builds the
-MuJoCo model without the node's free joint: its root body is then attached to
-the world, as a URDF root link is, and the solver treats it as immovable. It
-does this by narrowing the scene builder's ``_add_freejoints`` to the struts.
-Pinning the node from outside the solver is not enough: between pins the
-solver treats it as a free body that falls with the struts, and the welds then
-carry almost none of their weight.
+Node 0 is placed ``fixed`` (``ModulePlacement.fixed``): MuJoCo attaches its
+root body to the world, and the solver treats it as immovable. Pinning the
+node from outside the solver is not enough: between pins the solver treats it
+as a free body that falls with the struts, and the welds then carry almost
+none of their weight.
 """
 
 # ruff: noqa: E402 -- optional MuJoCo must be skipped before backend imports
@@ -25,7 +23,6 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
-from typing import Any
 
 import pytest
 
@@ -46,7 +43,6 @@ from modsim.core.transforms import (
 from modsim.robot_packs import RobotPackLoader
 from modsim.robot_packs.schema import ControlMode, SurfaceRealization
 from modsim.runtime.session import RuntimeSession
-from modsim_backend_mujoco import scene as mujoco_scene
 from modsim_backend_mujoco.adapter import MuJoCoBackendAdapter
 
 pytestmark = pytest.mark.mujoco
@@ -101,7 +97,7 @@ class _Scene:
         loaded = RobotPackLoader().load(ROOT / "examples/robot_packs/freesn")
         scene = SceneSpec.of(
             [
-                ModulePlacement(NODE, "freesn_node", Transform.identity()),
+                ModulePlacement(NODE, "freesn_node", Transform.identity(), fixed=True),
                 ModulePlacement(HANGING, "freesn_strut", demos.strut_pose((0.0, 0.0, -1.0))),
                 ModulePlacement(
                     SIDE, "freesn_strut", demos.strut_pose((1.0, 0.0, 0.0), connector="lower")
@@ -176,13 +172,7 @@ class _Scene:
 
 
 @pytest.fixture
-def scene(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Scene]:
-    add_freejoints = mujoco_scene._add_freejoints  # pyright: ignore[reportPrivateUsage]
-
-    def all_but_the_node(spec: Any, module_types: dict[ModuleInstanceId, Any]) -> None:
-        add_freejoints(spec, {k: v for k, v in module_types.items() if k != NODE})
-
-    monkeypatch.setattr(mujoco_scene, "_add_freejoints", all_but_the_node)
+def scene() -> Iterator[_Scene]:
     built = _Scene()
     yield built
     built.session.shutdown()

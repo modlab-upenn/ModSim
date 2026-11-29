@@ -128,6 +128,7 @@ exclude = [
   "tests/test_mujoco_balls.py",
   "tests/test_freesn_demos.py",
   "tests/test_freesn_gravity.py",
+  "tests/test_mujoco_fixed_placement.py",
 ]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"

@@ -404,7 +404,8 @@ on it. `ConnectionRequest.snap_side` (default `"b"`) is set to `"a"` for surface
 pairs, so the strut moves. The MuJoCo adapter refuses side-A snapping until
 Phase 3 implements it, rather than moving the wrong module.
 
-**A surface snap happens only when the strut is alone.** Moving side A is safe
+**A surface snap happens only when the strut is alone** (and, since review,
+not placed `fixed`: a snap never moves a fixed module). Moving side A is safe
 only when side A's assembly is the strut by itself. If the strut already
 belongs to a larger assembly (for example it is docked to another node), the
 snap would drag that structure or, when the dock closes a loop such as a
