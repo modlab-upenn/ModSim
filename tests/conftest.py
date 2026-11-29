@@ -11,6 +11,24 @@ import pytest
 from modsim.robot_packs import LoadedRobotPack, RobotPack, RobotPackLoader
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Mark every test in a module that mentions MuJoCo with ``mujoco``.
+
+    CI's MuJoCo job runs ``pytest -m mujoco``, so this decides what it runs.
+    Marking by the module's source rather than by hand means a new MuJoCo
+    or FreeSN test is selected without anyone listing it. Over-including is
+    harmless; a test that needs MuJoCo without mentioning it would fail in
+    the core job, which has no MuJoCo.
+    """
+    mentions: dict[Path, bool] = {}
+    for item in items:
+        path = item.path
+        if path not in mentions:
+            mentions[path] = "mujoco" in path.read_text(encoding="utf-8").lower()
+        if mentions[path]:
+            item.add_marker(pytest.mark.mujoco)
+
+
 @pytest.fixture
 def example_pack_dir() -> Path:
     """Return the immutable generic example pack."""

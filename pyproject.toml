@@ -147,7 +147,7 @@ addopts = [
 ]
 testpaths = ["tests"]
 markers = [
-  "mujoco: requires the optional MuJoCo backend dependencies",
+  "mujoco: exercises the MuJoCo backend; tests/conftest.py applies it to every module that mentions MuJoCo",
 ]
 
 [tool.coverage.run]
