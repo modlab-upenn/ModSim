@@ -315,7 +315,7 @@ class SupportsModuleKinematics(Protocol):
     """
 
     def set_module_pose(self, module_id: ModuleInstanceId, pose: Transform) -> None:
-        """Place one module, clearing any velocity it had."""
+        """Place one module, clearing any velocity it had; a fixed module is refused."""
         ...
 
     def set_module_twist(
@@ -325,7 +325,27 @@ class SupportsModuleKinematics(Protocol):
         linear_m_s: Vec3 = ZERO_VEC3,
         angular_rad_s: Vec3 = ZERO_VEC3,
     ) -> None:
-        """Set one module's world-frame linear and angular velocity."""
+        """Set one module's world-frame linear and angular velocity; a fixed module is refused."""
+        ...
+
+
+@runtime_checkable
+class SupportsModuleWrenches(Protocol):
+    """Optional backend ability to push whole modules with a persistent wrench.
+
+    Only a backend with dynamics has one; the kinematic mock does not. Like
+    :class:`SupportsModuleKinematics`, it is for scenarios and tests, and a
+    module placed ``fixed`` is refused.
+    """
+
+    def apply_module_wrench(
+        self,
+        module_id: ModuleInstanceId,
+        *,
+        force_n: Vec3 = ZERO_VEC3,
+        torque_nm: Vec3 = ZERO_VEC3,
+    ) -> None:
+        """Apply a persistent world-frame wrench to one module's root body."""
         ...
 
 

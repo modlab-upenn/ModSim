@@ -61,10 +61,11 @@ class _Weld:
 class MockBackendAdapter:
     """Kinematic backend used for tests, CI, and semantics development."""
 
-    __slots__ = ("_bodies", "_forces", "_next_failure", "_time_s", "_welds")
+    __slots__ = ("_bodies", "_fixed", "_forces", "_next_failure", "_time_s", "_welds")
 
     def __init__(self) -> None:
         self._bodies: dict[ModuleInstanceId, _Body] = {}
+        self._fixed: frozenset[ModuleInstanceId] = frozenset()
         self._welds: dict[ConstraintHandle, _Weld] = {}
         self._forces: dict[ConstraintHandle, Vec3] = {}
         self._time_s = 0.0
@@ -109,6 +110,7 @@ class MockBackendAdapter:
             )
             for placement in scene.placements
         }
+        self._fixed = frozenset(p.instance_id for p in scene.placements if p.fixed)
         self._welds = {}
         self._forces = {}
         self._time_s = 0.0
@@ -119,10 +121,16 @@ class MockBackendAdapter:
         return BackendHandleRegistry(bodies=bodies)
 
     def step(self, dt_s: float) -> None:
-        """Advance every welded group rigidly by its representative's twist."""
+        """Advance every welded group rigidly by its representative's twist.
+
+        A group holding a module placed ``fixed`` is attached to the world
+        and does not move.
+        """
         if dt_s < 0.0:
             raise BackendError("cannot step backwards")
         for members in self._groups():
+            if not self._fixed.isdisjoint(members):
+                continue
             representative = min(members)
             body = self._bodies[representative]
             delta = self._integrate(body, dt_s)
@@ -279,8 +287,8 @@ class MockBackendAdapter:
     # ------------------------------------------------------------------
 
     def set_module_pose(self, module_id: ModuleInstanceId, pose: Transform) -> None:
-        """Teleport one module and clear its motion."""
-        body = self._body(module_id)
+        """Teleport one module and clear its motion; a fixed module is refused."""
+        body = self._movable(module_id)
         body.pose = pose
         body.linear_velocity_m_s = ZERO_VEC3
         body.angular_velocity_rad_s = ZERO_VEC3
@@ -292,8 +300,8 @@ class MockBackendAdapter:
         linear_m_s: Vec3 = ZERO_VEC3,
         angular_rad_s: Vec3 = ZERO_VEC3,
     ) -> None:
-        """Set one module's linear and angular velocity."""
-        body = self._body(module_id)
+        """Set one module's linear and angular velocity; a fixed module is refused."""
+        body = self._movable(module_id)
         body.linear_velocity_m_s = linear_m_s
         body.angular_velocity_rad_s = angular_rad_s
 
@@ -327,6 +335,14 @@ class MockBackendAdapter:
     # ------------------------------------------------------------------
     # internals
     # ------------------------------------------------------------------
+
+    def _movable(self, module_id: ModuleInstanceId) -> _Body:
+        body = self._body(module_id)
+        if module_id in self._fixed:
+            raise BackendError(
+                f"module '{module_id}' is placed fixed to the world; it cannot be moved"
+            )
+        return body
 
     def _body(self, module_id: ModuleInstanceId) -> _Body:
         try:

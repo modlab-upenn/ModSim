@@ -1435,8 +1435,10 @@ it.
     since the static sag grows with its square; `freesn.md` records it as the
     recommended FreeSN setting, at least about twice the timestep.
 11. **A placement can be fixed to the world** (`ModulePlacement.fixed`,
-    `backends.md`). MuJoCo leaves out the module's free joint and refuses to
-    move it; the mock needs nothing. A nominal snap never moves a fixed
+    `backends.md`). Every backend refuses to move it directly (a conformance
+    test checks pose, twist and, where a backend has them, wrenches); MuJoCo
+    leaves out the module's free joint, and the mock holds still any welded
+    group it is in. A nominal snap never moves a fixed
     module: the dock keeps its measured pose and sets
     `nominal_alignment_withheld`, which point-to-point docks can now do too
     (`docking_semantics.md` §7). The gravity test uses it.

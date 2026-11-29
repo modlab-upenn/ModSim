@@ -24,11 +24,14 @@ import pytest
 from modsim.backends.base import (
     BackendAdapter,
     BackendCapabilities,
+    BackendError,
     ConnectionOutcome,
     ConnectionRequest,
     ConnectionRetarget,
     ExplainsRetargetRefusals,
     SupportsConnectionRetarget,
+    SupportsModuleKinematics,
+    SupportsModuleWrenches,
 )
 from modsim.backends.mock import MockBackendAdapter
 from modsim.backends.registry import create_backend, installed_backends
@@ -41,7 +44,7 @@ from modsim.core.ids import (
     ModuleInstanceId,
     connection_id,
 )
-from modsim.core.scene import SceneSpec
+from modsim.core.scene import ModulePlacement, SceneSpec
 from modsim.core.surface import SurfaceAttachment
 from modsim.core.transforms import (
     Transform,
@@ -150,6 +153,47 @@ def test_every_backend_reports_its_own_name(loaded_pack: LoadedRobotPack, backen
     session = make_session(loaded_pack, backend)
 
     assert session.adapter.capabilities().name == backend
+
+
+@pytest.mark.parametrize("backend", backends_under_test())
+def test_every_backend_refuses_to_move_a_fixed_module(
+    loaded_pack: LoadedRobotPack, backend: str
+) -> None:
+    """A module placed ``fixed`` is attached to the world, on every backend.
+
+    Each optional way to move a module directly refuses it (pose, twist, and
+    a wrench where the backend has dynamics), while a free module still moves,
+    and stepping leaves the fixed one exactly where it was placed.
+    """
+    fixed, free = (ModuleInstanceId(f"{MODULE_TYPE}_{index}") for index in (0, 1))
+    placed = Transform.from_translation((0.0, 0.0, 0.5))
+    scene = SceneSpec(
+        placements=(
+            ModulePlacement(fixed, MODULE_TYPE, placed, fixed=True),
+            ModulePlacement(free, MODULE_TYPE, Transform.from_translation((1.0, 0.0, 0.0))),
+        )
+    )
+    options: dict[str, Any] = {} if backend == "mock" else {"gravity": (0.0, 0.0, 0.0)}
+    session = RuntimeSession.create(loaded_pack, scene, backend, **options)
+    adapter = session.adapter
+    assert isinstance(adapter, SupportsModuleKinematics), "both backends place modules"
+    moved = Transform.from_translation((0.0, 0.0, 1.0))
+    with pytest.raises(BackendError, match="fixed"):
+        adapter.set_module_pose(fixed, moved)
+    with pytest.raises(BackendError, match="fixed"):
+        adapter.set_module_twist(fixed, linear_m_s=(1.0, 0.0, 0.0))
+    if isinstance(adapter, SupportsModuleWrenches):
+        with pytest.raises(BackendError, match="fixed"):
+            adapter.apply_module_wrench(fixed, force_n=(1.0, 0.0, 0.0))
+        adapter.apply_module_wrench(free, force_n=(0.1, 0.0, 0.0))
+    adapter.set_module_twist(free, linear_m_s=(0.1, 0.0, 0.0))
+    for _ in range(10):
+        session.step(STEP_S)
+    assert session.world.module(fixed).fixed
+    assert session.world.module(fixed).pose.is_close(
+        placed, position_tolerance_m=1e-12, orientation_tolerance_rad=1e-12
+    )
+    assert session.world.module(free).pose.translation[0] > 1.0
 
 
 # ----------------------------------------------------------------------

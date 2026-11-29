@@ -34,10 +34,10 @@ class ModulePlacement:
     The module is attached to the world rather than free: gravity, contact and
     connections do not move it, and modules docked to it hang from it. Its
     own joints still move. A nominal snap never moves a fixed module; the dock
-    keeps its measured pose instead (``nominal_alignment_withheld``). A backend
-    that simulates bodies attaches the root to the world (MuJoCo leaves out
-    its free joint) and refuses to move it; the kinematic mock only moves a
-    module when told to, so it needs nothing.
+    keeps its measured pose instead (``nominal_alignment_withheld``). Every
+    backend refuses to move it directly (``set_module_pose``,
+    ``set_module_twist``, ``apply_module_wrench``). MuJoCo leaves out its free
+    joint; the kinematic mock holds still any welded group it is in.
     """
 
 

@@ -2,7 +2,7 @@
 
 A fixed module is attached to the world for the whole run. The core records
 it on the module and never asks a backend to move it for a nominal snap; the
-kinematic mock only moves a module when told to, so it needs nothing else.
+kinematic mock refuses to move it, and holds still any welded group it is in.
 """
 
 from __future__ import annotations
@@ -82,3 +82,18 @@ def test_a_nominal_snap_never_moves_a_fixed_module(
         assert event.alignment is AlignmentMode.NOMINAL
         assert not event.nominal_alignment_withheld
         assert gap == pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_mock_holds_still_a_group_welded_to_a_fixed_module(example_pack: RobotPack) -> None:
+    """The mock moves a welded group by one member's twist, unless a member is fixed."""
+    pack = with_connector_policy(example_pack, CONNECTOR_TYPE, auto_latch=True)
+    adapter = MockBackendAdapter()
+    session = RuntimeSession.create(pack, SceneSpec(placements=_placements(CUBE_0)), adapter)
+    session.step(0.01)
+    assert len(session.world.connections) == 1
+    start = session.world.module(CUBE_1).pose
+    adapter.set_module_twist(CUBE_1, linear_m_s=(0.0, 0.0, 1.0))
+    for _ in range(10):
+        session.step(0.01)
+    assert session.world.module(CUBE_1).pose.is_close(start)
+    assert session.world.module(CUBE_0).pose.is_close(Transform.identity())

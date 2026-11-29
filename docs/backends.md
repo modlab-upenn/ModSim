@@ -41,11 +41,15 @@ and connections do not move it, modules docked to it hang from it, and its
 own joints still move. This is how a scene stands a structure on something,
 for example a FreeSN node held in place under gravity. A nominal snap never
 moves a fixed module; the dock keeps its measured pose and sets
-`DockCommitted.nominal_alignment_withheld` (`docking_semantics.md` §7). A
-backend that simulates bodies attaches the root to the world and refuses to
-move it (`set_module_pose`, `set_module_twist` and `apply_module_wrench` raise
-`BackendError`); MuJoCo leaves out the module's free joint. The kinematic
-mock moves a module only when a caller tells it to, so it needs nothing.
+`DockCommitted.nominal_alignment_withheld` (`docking_semantics.md` §7). Every
+backend refuses to move it directly: `set_module_pose` and `set_module_twist`
+(`SupportsModuleKinematics`), and `apply_module_wrench` on a backend with
+dynamics (`SupportsModuleWrenches`), raise `BackendError`. MuJoCo leaves out
+the module's free joint. The kinematic mock, which has no wrenches, holds
+still any welded group that contains a fixed module.
+`test_every_backend_refuses_to_move_a_fixed_module` in
+`tests/test_backend_conformance.py` checks this on every installed backend.
+
 `SceneSpec.connection_budget` (`ConnectionBudget`) states how many connections
 of each constraint type can be active at once. It is a sizing hint for engines
 that reserve constraint storage in advance; engines that allocate on demand
