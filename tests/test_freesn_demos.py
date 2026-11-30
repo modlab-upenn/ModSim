@@ -1,6 +1,6 @@
 """The FreeSN demos on MuJoCo, checked against the documented FreeSN figures.
 
-``examples/scenarios/freesn_demos.py`` runs both scenes (docs/freesn.md). The
+``examples/scenarios/freesn_demos.py`` runs the scenes (docs/freesn.md). The
 figures they are held to:
 
 * wheels: 20 RPM no-load rated speed (both papers' Table I), radius 10 mm,
@@ -8,7 +8,8 @@ figures they are held to:
 * lift: 0.87 mm/s rated speed (T-RO Table I), released above 3 mm (ICRA);
 * shell: 60 mm radius, minimum separation 1.012 rad (14.1);
 * the triangle: edge 2D, D = 93.491 mm from strut centre to node centre;
-* the break limits (14.1), which nothing in either scene comes near.
+* acceptance: 3 mm seat gap, 0.1 rad tilt, 50 mm/s relative velocity;
+* the break limits (14.1), which nothing in any scene comes near.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import pytest
 pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not installed")
 
 from modsim.core.events import ConnectorOverloaded, UndockCommitted
+from modsim.core.transforms import angle_between
 from modsim.robot_packs.schema import AlignmentMode, SurfaceRealization
 
 pytestmark = pytest.mark.mujoco
@@ -43,6 +45,9 @@ MIN_SEPARATION_RAD = 1.012
 STRUT_CENTRE_TO_NODE_M = 0.0934908597
 SMALLEST_FORCE_LIMIT_N = 49.0
 SMALLEST_MOMENT_LIMIT_NM = 1.3
+SEAT_TOLERANCE_M = 0.003
+TILT_TOLERANCE_RAD = 0.1
+ACCEPTANCE_SPEED_M_S = 0.05
 
 ODOMETRY_POSITION_M = 1e-6
 ODOMETRY_SPIN_RAD = 1e-5
@@ -72,6 +77,16 @@ def node_demo(demos: ModuleType) -> Any:
 @pytest.fixture(scope="module")
 def triangle_demo(demos: ModuleType) -> Any:
     return demos.run_triangle_demo()
+
+
+@pytest.fixture(scope="module")
+def close_demo(demos: ModuleType) -> Any:
+    return demos.run_close_demo()
+
+
+@pytest.fixture(scope="module")
+def approach_demo(demos: ModuleType) -> Any:
+    return demos.run_approach_demo()
 
 
 # ----------------------------------------------------------------------
@@ -193,14 +208,122 @@ def test_the_command_line_prints_each_demos_summary(
     demos: ModuleType,
     node_demo: Any,
     triangle_demo: Any,
+    close_demo: Any,
+    approach_demo: Any,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``main`` runs the chosen scene and prints it; the runs are the fixtures' results."""
     monkeypatch.setattr(demos, "run_node_demo", lambda **_: node_demo)
     monkeypatch.setattr(demos, "run_triangle_demo", lambda **_: triangle_demo)
+    monkeypatch.setattr(demos, "run_close_demo", lambda **_: close_demo)
+    monkeypatch.setattr(demos, "run_approach_demo", lambda **_: approach_demo)
     demos.main(["node"])
     demos.main(["triangle"])
+    demos.main(["close", "--pace", "2"])
+    demos.main(["approach"])
     output = capsys.readouterr().out
     assert "released node_0/shell<->strut_0/upper" in output
     assert "node_1 turned" in output
+    on_b = "docked node_b/shell<->strut_0/lower (driven_fixed, measured, nominal withheld)"
+    assert on_b in output
+    assert "released node_b/shell<->strut_0/lower" in output
+    assert "at normal (" in output and "never latched" in output
+
+
+# ----------------------------------------------------------------------
+# close: a strut on node A swings its free end onto node B
+# ----------------------------------------------------------------------
+
+
+def test_the_free_end_latches_on_b_within_the_seat_and_tilt_tolerances(close_demo: Any) -> None:
+    latched = close_demo.docked_on_b
+    assert latched is not None, "the free end never latched on node B"
+    assert {str(latched.connector_a), str(latched.connector_b)} == {
+        "strut_0/lower",
+        "node_b/shell",
+    }
+    assert latched.realization is SurfaceRealization.DRIVEN_FIXED
+    assert close_demo.seat_tolerance_m == SEAT_TOLERANCE_M
+    assert close_demo.tilt_tolerance_rad == TILT_TOLERANCE_RAD
+    assert 0.0 <= close_demo.latch_seat_gap_m < SEAT_TOLERANCE_M
+    assert close_demo.latch_tilt_rad < TILT_TOLERANCE_RAD
+    assert latched.attachment is not None
+    assert latched.attachment.seat_gap_m == pytest.approx(close_demo.latch_seat_gap_m, abs=1e-12)
+
+
+def test_the_latch_on_b_keeps_its_measured_pose_because_the_strut_is_on_a(
+    close_demo: Any,
+) -> None:
+    """A surface snap moves the strut, which is already docked on A, so it is withheld."""
+    assert close_demo.docked_on_a.alignment is AlignmentMode.NOMINAL, "alone on A, it snapped"
+    latched = close_demo.docked_on_b
+    assert latched.alignment is AlignmentMode.MEASURED
+    assert latched.nominal_alignment_withheld
+
+
+def test_the_free_end_swings_well_under_the_acceptance_speed_and_slows_for_the_latch(
+    close_demo: Any,
+) -> None:
+    assert close_demo.peak_free_end_speed_m_s < ACCEPTANCE_SPEED_M_S / 2
+    assert close_demo.latch_speed_m_s < ACCEPTANCE_SPEED_M_S / 5
+    assert close_demo.b_moved_before_latch_m < 1e-6, "nothing touched node B on the way in"
+
+
+def test_the_swing_overloads_nothing_and_lifting_releases_only_the_b_end(close_demo: Any) -> None:
+    assert close_demo.other_overloads == 0
+    assert [str(e.connection_id) for e in close_demo.releases] == [
+        str(close_demo.docked_on_b.connection_id)
+    ]
+    event = close_demo.releases[0]
+    assert event.limit_n == RELEASE_HEIGHT_M
+    assert event.time_s - close_demo.lift_started_s == pytest.approx(
+        RELEASE_HEIGHT_M / LIFT_RATED_M_S, abs=0.01
+    )
+    assert close_demo.redocks_on_b == 0
+    assert close_demo.connections_at_end == (close_demo.docked_on_a.connection_id,)
+
+
+# ----------------------------------------------------------------------
+# approach: a free strut coasts onto, into or past a free node
+# ----------------------------------------------------------------------
+
+
+def test_a_slow_strut_latches_where_it_arrives_snapped_to_nominal(approach_demo: Any) -> None:
+    run = approach_demo.latch
+    assert run.docked is not None
+    assert run.first_contact_s is None, "it latched before touching the shell"
+    assert run.region_steps >= 1 and run.refused_on_velocity == 0
+    assert run.latch_speed_m_s == pytest.approx(0.01, rel=0.01)
+    assert run.docked.attachment is not None
+    assert angle_between(run.docked.attachment.normal_local, run.arrival_normal) < 1e-9
+    assert run.docked.alignment is AlignmentMode.NOMINAL
+    assert not run.docked.nominal_alignment_withheld, "the strut was alone, so it snapped"
+    assert run.final_seat_gap_m == pytest.approx(0.0, abs=1e-6)
+
+
+def test_a_fast_strut_is_refused_on_relative_velocity_until_its_impact_slows_it(
+    approach_demo: Any,
+) -> None:
+    """At 80 mm/s every step in the acceptance region before contact is refused.
+
+    The impact then absorbs its speed and it latches below 50 mm/s, which is
+    what the acceptance policy says should happen.
+    """
+    run = approach_demo.impact
+    assert run.region_steps > 0
+    assert run.refused_on_velocity == run.region_steps
+    assert run.first_contact_s is not None
+    assert run.docked is not None and run.docked_at_s > run.first_contact_s
+    assert run.latch_speed_m_s < ACCEPTANCE_SPEED_M_S
+
+
+def test_a_fast_fly_by_inside_the_tolerances_is_refused_throughout_and_never_latches(
+    approach_demo: Any,
+) -> None:
+    run = approach_demo.fly_by
+    assert run.min_seat_gap_m == pytest.approx(0.002, abs=1e-4), "2 mm off the shell"
+    assert run.region_steps > 100
+    assert run.refused_on_velocity == run.region_steps
+    assert run.first_contact_s is None, "no wheel or caster touched the shell"
+    assert run.docked is None

@@ -343,14 +343,21 @@ the structure and the identity orientation.
 
 ## Demos
 
-`examples/scenarios/freesn_demos.py` runs two scenes on MuJoCo with gravity
-off (the modules float on free joints, and there is no floor):
+`examples/scenarios/freesn_demos.py` runs four scenes on MuJoCo with
+gravity off (the modules float on free joints, and there is no floor). Poses,
+fixed placements and initial twists are set only at initialisation; after
+that every motion comes from physics and wheel and lift commands.
 
 ```bash
 python examples/scenarios/freesn_demos.py node
 python examples/scenarios/freesn_demos.py triangle
-mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
+python examples/scenarios/freesn_demos.py close
+python examples/scenarios/freesn_demos.py approach
+mjpython examples/scenarios/freesn_demos.py close --view   # macOS viewer
 ```
+
+`--pace` sets the viewer's wall seconds per simulated second. The default is
+real time, and ten times slower for the 80 mm/s approaches.
 
 - **`node`**: one node and two struts. Both dock as `driven_fixed`, snapped
   to nominal. Strut 0 drives forward at full wheel effort for 1 s, about
@@ -362,6 +369,37 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
   (edge 2D = 187 mm, 60° between the two struts on each node). The two struts
   on node 0 drive at full effort for 1.5 s, which turns the triangle about
   0.571 rad about node 0, with peak weld force about 0.016 N and no release.
+- **`close`** *(idealised)*: node A, placed `fixed`, and node B 2D = 187 mm
+  away, free. A strut docked on A 0.6 rad off the A–B line drives on its
+  wheels so its free end swings toward B. It runs at half effort, then at
+  15 % within 0.15 rad of the line, so the free end peaks at about 24 mm/s
+  and arrives at about 7 mm/s, well under the 50 mm/s acceptance speed. It
+  auto-latches on B after about 4.4 s, at a seat gap of 0.2 mm and a tilt
+  just under 0.1 rad. The latch keeps its measured pose
+  (`nominal_alignment_withheld`), because snapping would move a strut already
+  docked on A. Lifting the B end's magnets then releases that connection
+  3.45 s later, and the strut stays on A. A is fixed because with A free,
+  driving around it mostly turns A the other way, conserving angular
+  momentum.
+
+  The scene is idealised. The papers list no motion for connecting a strut
+  to a second node. On the modelled geometry the leading caster would block
+  a sweep onto node B, which is why the casters do not collide with node
+  shells (above).
+- **`approach`**: a free node and a free strut, given one initial twist
+  toward it on a line 15° off the node's radius, so it misses the centre.
+  - At 10 mm/s the strut latches where it arrives. The attachment normal is
+    the direction of its apex at the latch, which is not the point it was
+    aimed at. Alone, it snaps to nominal, and the seat gap settles to zero.
+  - At 80 mm/s the relative-velocity criterion refuses every step the apex
+    spends in the seat and tilt tolerances before it touches the shell. The
+    impact then absorbs its speed, and it latches about 5 ms later at about
+    46 mm/s, below the 50 mm/s limit. This is what the acceptance policy
+    says should happen.
+  - In a fly-by at 80 mm/s, the strut passes the node along its own x, 2 mm
+    off the shell: inside the seat tolerance, with its wheels clear. It is
+    refused on all 155 steps inside the tolerances, touches nothing, and
+    never latches.
 
 ## Tests
 
@@ -369,8 +407,9 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
   derived from the URDF, the drive conventions and the wheel naming, the
   corrected lift and wheel axes, the MJCF, and capacity, separation and the
   grid on the mock.
-- `tests/test_freesn_demos.py`: runs both demos and holds them to the figures
-  above, including T-RO Eq. 7.
+- `tests/test_freesn_demos.py`: runs the demos and holds them to the figures
+  above, including T-RO Eq. 7 and, for `close` and `approach`, the acceptance
+  tolerances, the realisation and alignment recorded, and the releases.
 - `tests/test_freesn_contacts.py`: the casters' collision bits, a caster on a
   floor plane, and no contact between a caster and a shell.
 - `tests/test_freesn_gravity.py`: gravity on, a node placed `fixed`
@@ -405,6 +444,7 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
   gears are damped joints, so a large enough load still back-drives them
   slowly. Under `driven_fixed` the wheels carry no
   load.
-- The demos run without gravity and without a floor.
+- The demos run without gravity and without a floor. `close` is idealised
+  (above).
 - The casters do not collide with node shells (above).
 - Acceptance tolerances are not measured on hardware.

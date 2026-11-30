@@ -1395,8 +1395,11 @@ it.
 5. **Demos** (`examples/scenarios/freesn_demos.py`). In `node`, two struts
    dock, slide and spin on their wheels, and undock by lifting their magnets.
    In `triangle`, three nodes and three struts turn about one node on its
-   struts' wheels. `tests/test_freesn_demos.py` checks both against the
-   documented figures, and `tests/test_freesn_example_pack.py` checks the pack.
+   struts' wheels. Since review, `close` swings a strut docked on a fixed
+   node until its free end latches on a second node (idealised), and
+   `approach` coasts a free strut onto, into and past a node.
+   `tests/test_freesn_demos.py` checks them against the documented figures,
+   and `tests/test_freesn_example_pack.py` checks the pack.
 
 **Changed on review, before merge:**
 
