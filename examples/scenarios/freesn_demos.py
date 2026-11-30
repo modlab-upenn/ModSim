@@ -32,6 +32,13 @@ Two scenes use the FreeSN Robot Pack in ``examples/robot_packs/freesn``:
     impact has slowed it. A fly-by at 80 mm/s, 2 mm off the shell, is refused
     on every step and never latches.
 
+``reconfigure``
+    Five nodes, fixed, in a strip of three equilateral triangles, and three
+    struts. One after another, each strut lifts the magnets at one end until
+    it is released, swings that end 60 deg about the node it still holds,
+    lowering the magnets on the way, and latches on the next node. The
+    topology goes from A-B, B-C, B-D to A-D, B-E, C-E. Idealised, like close.
+
 Gravity is off: every module floats on a free joint, and a FreeSN structure
 on the ground needs contact with a floor that these scenes leave out. Poses,
 the fixed node and the approach twists are set only at initialisation; after
@@ -62,7 +69,14 @@ from typing import Any
 from modsim.connectors.acceptance import AcceptanceResult
 from modsim.connectors.surface import evaluate_surface_acceptance
 from modsim.core.entities import JointCommand
-from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
+from modsim.core.events import (
+    AssemblyMerged,
+    AssemblySplit,
+    ConnectorOverloaded,
+    DockCommitted,
+    Event,
+    UndockCommitted,
+)
 from modsim.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
 from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
 from modsim.core.surface import central_angle
@@ -321,6 +335,11 @@ def _pair_acceptance(
         ),
     )
     return result if result.criteria else None
+
+
+def _docks_on(event: Event, surface: ConnectorInstanceId) -> bool:
+    """Whether ``event`` is a dock onto the surface connector ``surface``."""
+    return isinstance(event, DockCommitted) and surface in (event.connector_a, event.connector_b)
 
 
 def _strut_pose_heading(
@@ -1030,6 +1049,284 @@ def run_approach_demo(
 
 
 # ----------------------------------------------------------------------
+# reconfigure: three struts migrate across a fixed strip of five nodes
+# ----------------------------------------------------------------------
+#
+# Five nodes, fixed, form a strip of three equilateral triangles with
+# 187 mm edges in one plane: A, B and C along the bottom, D over A-B and E
+# over B-C. A migration holds a strut's upper end on node P, lifts the
+# magnets at its lower end on node Q until the interim 3 mm rule releases
+# it, keeps them lifted while the free end swings away from Q, drives on P
+# to swing the free end 60 deg about P to node R (slowing near R), lowers
+# the magnets on the way, and auto-latches on R.
+#
+# The triangle P-Q-R must have its third edge Q-R free: a strut there would
+# be cut 9 mm into by the swinging strut's casters (docs/freesn.md). With
+# that rule the sequence below moves each strut once and ends in a
+# different topology:
+#
+#   start   A-B, B-C, B-D
+#   1  the B-C strut holds C, swings B -> E   A-B, B-D, C-E
+#   2  the B-D strut holds B, swings D -> E   A-B, B-E, C-E
+#   3  the A-B strut holds A, swings B -> D   A-D, B-E, C-E
+
+STRIP_NODES = {name: ModuleInstanceId(f"node_{name.lower()}") for name in "ABCDE"}
+_STRIP_HEIGHT_M = TRIANGLE_EDGE_M * math.sqrt(3.0) / 2.0
+STRIP_CENTRES: dict[str, Vec3] = {
+    "A": (0.0, 0.0, 0.0),
+    "B": (TRIANGLE_EDGE_M, 0.0, 0.0),
+    "C": (2 * TRIANGLE_EDGE_M, 0.0, 0.0),
+    "D": (TRIANGLE_EDGE_M / 2, _STRIP_HEIGHT_M, 0.0),
+    "E": (1.5 * TRIANGLE_EDGE_M, _STRIP_HEIGHT_M, 0.0),
+}
+MIGRANTS = tuple(ModuleInstanceId(f"strut_{index}") for index in range(3))
+RECONFIGURE_START: dict[ModuleInstanceId, tuple[str, str]] = {
+    MIGRANTS[0]: ("A", "B"),
+    MIGRANTS[1]: ("C", "B"),
+    MIGRANTS[2]: ("B", "D"),
+}
+"""Each strut's (upper node, lower node) at the start: the upper end is the one it holds."""
+RECONFIGURE_SEQUENCE: tuple[tuple[ModuleInstanceId, str, str, str], ...] = (
+    (MIGRANTS[1], "C", "B", "E"),
+    (MIGRANTS[2], "B", "D", "E"),
+    (MIGRANTS[0], "A", "B", "D"),
+)
+"""(strut, held node P, released node Q, target node R) for each migration, in order."""
+RECONFIGURE_START_EDGES = tuple(
+    sorted("-".join(sorted(edge)) for edge in RECONFIGURE_START.values())
+)
+MIGRATION_DEG = 60.0
+LIFT_MARGIN_M = 0.0005
+"""Lift this far past the 3 mm release before swinging away, then hold there."""
+LOWER_AFTER_RAD = math.radians(20.0)
+"""Start lowering the magnets once the free end has swung this far from Q."""
+MIGRATION_TIMEOUT_S = 20.0
+
+
+def _topology(session: RuntimeSession) -> tuple[str, ...]:
+    """Each connected strut as the edge it spans, e.g. 'A-B', sorted."""
+    names = {module: name for name, module in STRIP_NODES.items()}
+    ends: dict[ModuleInstanceId, list[str]] = {}
+    for connection in session.world.connections:
+        strut, _ = _point_side(connection)
+        node = next(
+            ModuleInstanceId(end.split("/")[0])
+            for end in str(connection).split("<->")
+            if end.endswith("/shell")
+        )
+        ends.setdefault(strut, []).append(names[node])
+    return tuple(sorted("-".join(sorted(nodes)) for nodes in ends.values() if len(nodes) == 2))
+
+
+@dataclass(slots=True)
+class Migration:
+    """One strut migration. Lengths in metres, angles in radians, times in s."""
+
+    strut: ModuleInstanceId
+    held: str
+    released: str
+    target: str
+    released_at_h_m: float
+    """The magnet height the interim rule released at."""
+    sequence: tuple[str, ...]
+    """The kinds of the topology events, in order: undock, split, dock, merge."""
+    events: tuple[Event, ...]
+    docked: DockCommitted | None
+    latch_seat_gap_m: float
+    latch_tilt_rad: float
+    latch_speed_m_s: float
+    magnet_height_at_latch_m: float | None
+    peak_free_end_speed_m_s: float
+    relatched_on_released: int
+    """Docks onto the node it left, during this migration: kept at 0 by the lifted magnets."""
+    topology_after: tuple[str, ...]
+    duration_s: float
+
+
+@dataclass(slots=True)
+class ReconfigureDemoResult:
+    start_topology: tuple[str, ...]
+    migrations: tuple[Migration, ...]
+    other_overloads: int
+    """Overloads other than the magnet-height releases that undock each strut."""
+    events: list[Event] = field(default_factory=list[Event])
+
+
+MigrationReport = Callable[[int, Migration], None]
+"""Called with each migration's number (from 1) and result as soon as it finishes."""
+
+
+def _lift(session: RuntimeSession, strut: ModuleInstanceId, effort_n: float) -> None:
+    joint = _joint(strut, "dof_lift_lower")
+    if effort_n == 0.0:
+        session.clear_joint_commands((joint,))
+    else:
+        session.set_joint_commands((JointCommand(joint, ControlMode.EFFORT, effort_n),))
+
+
+def _migrate(
+    session: RuntimeSession,
+    runner: _Runner,
+    strut: ModuleInstanceId,
+    held: str,
+    released: str,
+    target: str,
+) -> Migration:
+    started = session.world.time_s
+    mark = len(runner.events)
+    free_end = ConnectorInstanceId(f"{strut}/lower")
+    old_shell = ConnectorInstanceId(f"{STRIP_NODES[released]}/shell")
+    new_shell = ConnectorInstanceId(f"{STRIP_NODES[target]}/shell")
+    held_connection = next(
+        c for c in session.world.connections if _point_side(c) == (strut, "upper")
+    )
+
+    # 1. Lift the free end's magnets past the 3 mm release, then hold them there.
+    _lift(session, strut, -LIFT_EFFORT_N)
+    released_at = math.nan
+    while True:
+        events = runner.step()
+        for event in events:
+            if isinstance(event, ConnectorOverloaded) and event.quantity == "magnet_height":
+                released_at = event.measured_force_n
+        height = session.world.magnet_height_m(free_end)
+        assert height is not None
+        if not math.isnan(released_at) and height > released_at + LIFT_MARGIN_M:
+            break
+        if session.world.time_s - started > MIGRATION_TIMEOUT_S:
+            raise RuntimeError(f"{strut} was not released from node {released}")
+    _lift(session, strut, 0.0)
+
+    # 2. Swing on the held node toward the target, lowering the magnets on the way.
+    centre, start_dir = STRIP_CENTRES[held], STRIP_CENTRES[released]
+    end_dir = STRIP_CENTRES[target]
+    a_from = math.atan2(start_dir[1] - centre[1], start_dir[0] - centre[0])
+    a_to = math.atan2(end_dir[1] - centre[1], end_dir[0] - centre[0])
+    sense = math.copysign(1.0, _wrap(a_to - a_from))
+    session.drive_surface_slide_from_wheels(held_connection)
+    attachment = session.world.surface_attachment(held_connection)
+    assert attachment is not None
+    normal0 = attachment.normal_local
+    x_axis = attachment.frame_local.apply_direction((1.0, 0.0, 0.0))
+    # Forward moves the attachment along its +x; the swing needs it along sense * (z x n).
+    drive_sign = math.copysign(1.0, vec_dot(vec_scale(vec_cross(UP, normal0), sense), x_axis))
+    wheels = _wheels(session, strut, "upper")
+    effort = 0.0
+    lowering = lowered = False
+    docked: DockCommitted | None = None
+    acceptance: AcceptanceResult | None = None
+    peak_speed = 0.0
+    total = math.radians(MIGRATION_DEG)
+    while docked is None:
+        normal = _attachment_normal(session, held_connection)
+        swung = sense * _wrap(math.atan2(normal[1], normal[0]) - math.atan2(normal0[1], normal0[0]))
+        remaining = total - swung
+        wanted = CLOSE_FAST_EFFORT if remaining > CLOSE_SLOW_RAD else CLOSE_SLOW_EFFORT
+        if wanted != effort:
+            effort = wanted
+            session.set_joint_commands(
+                tuple(
+                    JointCommand(j, ControlMode.EFFORT, drive_sign * effort * WHEEL_EFFORT_NM)
+                    for j in wheels
+                )
+            )
+        height = session.world.magnet_height_m(free_end)
+        assert height is not None
+        if not lowering and swung > LOWER_AFTER_RAD:
+            lowering = True
+            _lift(session, strut, LIFT_EFFORT_N)
+        if lowering and not lowered and height <= 0.0:
+            lowered = True
+            _lift(session, strut, 0.0)
+        events = runner.step()
+        acceptance = _pair_acceptance(session, free_end, new_shell)
+        peak_speed = max(peak_speed, vec_norm(session.world.connector(free_end).world_velocity_m_s))
+        docked = next((e for e in events if _docks_on(e, new_shell)), None)
+        if session.world.time_s - started > MIGRATION_TIMEOUT_S:
+            raise RuntimeError(f"{strut} did not latch on node {target}")
+    session.clear_joint_commands(wheels)
+    _lift(session, strut, 0.0)
+    assert acceptance is not None
+    window = tuple(runner.events[mark:])
+    kinds = (UndockCommitted, AssemblySplit, DockCommitted, AssemblyMerged)
+    return Migration(
+        strut=strut,
+        held=held,
+        released=released,
+        target=target,
+        released_at_h_m=released_at,
+        sequence=tuple(type(e).__name__ for e in window if isinstance(e, kinds)),
+        events=window,
+        docked=docked,
+        latch_seat_gap_m=acceptance.criterion("position").measured,
+        latch_tilt_rad=acceptance.criterion("axis_alignment").measured,
+        latch_speed_m_s=acceptance.criterion("relative_velocity").measured,
+        magnet_height_at_latch_m=session.world.magnet_height_m(free_end),
+        peak_free_end_speed_m_s=peak_speed,
+        relatched_on_released=sum(_docks_on(e, old_shell) for e in window),
+        topology_after=_topology(session),
+        duration_s=session.world.time_s - started,
+    )
+
+
+def run_reconfigure_demo(
+    *,
+    settle_s: float = 0.3,
+    view: bool = False,
+    pace: float = 1.0,
+    on_migration: MigrationReport | None = None,
+) -> ReconfigureDemoResult:
+    """Migrate three struts, one after another, across a fixed strip of five nodes.
+
+    The nodes are placed ``fixed``: a staging simplification, standing in for
+    the rest of a structure that would hold them. Only the struts move, by
+    their wheels and lifts.
+    """
+    loaded = RobotPackLoader().load(PACK)
+    placements = [
+        ModulePlacement(module, NODE_TYPE, Transform(translation=STRIP_CENTRES[name]), fixed=True)
+        for name, module in STRIP_NODES.items()
+    ]
+    placements += [
+        ModulePlacement(
+            strut, STRUT_TYPE, strut_between(STRIP_CENTRES[upper], STRIP_CENTRES[lower])
+        )
+        for strut, (upper, lower) in RECONFIGURE_START.items()
+    ]
+    session = _session(loaded, placements)
+    migrations: list[Migration] = []
+    try:
+        with _maybe_viewer(session, view) as viewer:
+            runner = _Runner(session, viewer, pace, title="reconfigure: three migrations")
+            runner.step()
+            start = _topology(session)
+            for number, (strut, held, released, target) in enumerate(RECONFIGURE_SEQUENCE, start=1):
+                _overlay(
+                    viewer,
+                    runner.title,
+                    f"move {number}: {strut} holds {held}, swings {released} -> {target}",
+                )
+                migration = _migrate(session, runner, strut, held, released, target)
+                runner.run(settle_s)
+                migrations.append(migration)
+                if on_migration is not None:
+                    on_migration(number, migration)
+            result = ReconfigureDemoResult(
+                start_topology=start,
+                migrations=tuple(migrations),
+                other_overloads=sum(
+                    isinstance(e, ConnectorOverloaded) and e.quantity != "magnet_height"
+                    for e in runner.events
+                ),
+                events=runner.events,
+            )
+            runner.hold()
+    finally:
+        session.shutdown()
+    return result
+
+
+# ----------------------------------------------------------------------
 # command line
 # ----------------------------------------------------------------------
 
@@ -1139,9 +1436,53 @@ def _print_approach_run(title: str, run: ApproachRun) -> None:
     )
 
 
+def _describe_event(event: Event) -> str:
+    """One topology or release event on one line (a dock on two)."""
+    if isinstance(event, DockCommitted):
+        return _describe_dock(event)
+    if isinstance(event, UndockCommitted):
+        return f"{event.time_s:.3f} s undocked {event.connection_id}"
+    if isinstance(event, ConnectorOverloaded):
+        return (
+            f"{event.time_s:.3f} s released {event.connection_id}: {event.quantity} "
+            f"{event.measured_force_n * 1000:.3f} mm over {event.limit_n * 1000:.0f} mm"
+        )
+    if isinstance(event, AssemblySplit):
+        return f"{event.time_s:.3f} s split {event.source_assembly_id} into {len(event.resulting)}"
+    if isinstance(event, AssemblyMerged):
+        return f"{event.time_s:.3f} s merged {len(event.merged_from)} into {event.assembly_id}"
+    return f"{event.time_s:.3f} s {type(event).__name__}"
+
+
+def _print_migration(number: int, migration: Migration) -> None:
+    """Print one migration; ``run_reconfigure_demo`` calls it as each one finishes."""
+    print(
+        f"move {number}: {migration.strut} holds {migration.held}, swings its free end "
+        f"{migration.released} -> {migration.target} ({migration.duration_s:.2f} s)"
+    )
+    shown = (UndockCommitted, AssemblySplit, DockCommitted, AssemblyMerged, ConnectorOverloaded)
+    for event in migration.events:
+        if isinstance(event, shown):
+            print("  " + _describe_event(event).replace("\n", "\n  "))
+    print(
+        f"  latched at seat gap {migration.latch_seat_gap_m * 1000:.3f} mm, tilt "
+        f"{migration.latch_tilt_rad:.4f} rad, free end at "
+        f"{migration.latch_speed_m_s * 1000:.2f} mm/s (peak "
+        f"{migration.peak_free_end_speed_m_s * 1000:.2f} mm/s); docks back on "
+        f"{migration.released}: {migration.relatched_on_released}"
+    )
+    print(f"  topology: {', '.join(migration.topology_after)}", flush=True)
+
+
+def _run_and_print_reconfigure(*, view: bool, pace: float) -> None:
+    print(f"start topology: {', '.join(RECONFIGURE_START_EDGES)}", flush=True)
+    result = run_reconfigure_demo(view=view, pace=pace, on_migration=_print_migration)
+    print(f"overloads other than the magnet-height releases: {result.other_overloads}")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run a FreeSN continuous-docking demo on MuJoCo.")
-    parser.add_argument("demo", choices=("node", "triangle", "close", "approach"))
+    parser.add_argument("demo", choices=("node", "triangle", "close", "approach", "reconfigure"))
     parser.add_argument("--view", action="store_true", help="watch in the MuJoCo viewer")
     parser.add_argument(
         "--pace",
@@ -1166,6 +1507,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "approach": lambda: run_approach_demo(
             view=options.view, pace=pace, on_run=_print_approach_run
         ),
+        "reconfigure": lambda: _run_and_print_reconfigure(view=options.view, pace=pace or 1.0),
     }
     runners[options.demo]()
 

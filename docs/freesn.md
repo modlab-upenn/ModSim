@@ -343,7 +343,7 @@ the structure and the identity orientation.
 
 ## Demos
 
-`examples/scenarios/freesn_demos.py` runs four scenes on MuJoCo with
+`examples/scenarios/freesn_demos.py` runs five scenes on MuJoCo with
 gravity off (the modules float on free joints, and there is no floor). Poses,
 fixed placements and initial twists are set only at initialisation; after
 that every motion comes from physics and wheel and lift commands.
@@ -353,13 +353,15 @@ python examples/scenarios/freesn_demos.py node
 python examples/scenarios/freesn_demos.py triangle
 python examples/scenarios/freesn_demos.py close
 python examples/scenarios/freesn_demos.py approach
+python examples/scenarios/freesn_demos.py reconfigure
 mjpython examples/scenarios/freesn_demos.py close --view   # macOS viewer
 ```
 
 `--pace` sets the viewer's wall seconds per simulated second. The default is
 real time, and ten times slower for the 80 mm/s approaches. The overlay names
 the run. When a run ends, its window holds the final state until you close
-it. `approach` runs three scenes, each in its own window in turn, and prints
+it. `reconfigure` plays its three moves in one window. `approach` runs three
+scenes, each in its own window in turn, and prints
 each run's results before its window holds.
 
 - **`node`**: one node and two struts. Both dock as `driven_fixed`, snapped
@@ -403,6 +405,87 @@ each run's results before its window holds.
     off the shell: inside the seat tolerance, with its wheels clear. It is
     refused on all 155 steps inside the tolerances, touches nothing, and
     never latches.
+- **`reconfigure`** *(idealised)*: three struts migrate, one after another,
+  across a fixed strip of five nodes (below).
+
+### Reconfigure
+
+Five nodes form a strip of three equilateral triangles with 187 mm (2D)
+edges, in one plane. A, B and C lie along the bottom, D sits over A–B and E
+over B–C, giving seven edges: A–B, B–C, A–D, B–D, B–E, C–E and D–E. Three
+struts start on A–B, B–C and B–D.
+
+**A migration.** A strut holds its upper end on node P and releases its
+lower end from node Q:
+
+1. It lifts the lower end's magnets at the rated 0.87 mm/s. After 3.45 s the
+   magnet height passes 3 mm, and the interim rule releases the connection.
+   The lift goes 0.5 mm further and stops there; the lift's friction holds
+   it.
+2. It drives on P to swing the free end 60° about P toward node R: at half
+   wheel effort, then at 15 % within 0.15 rad of R. The free end peaks at
+   about 25 mm/s and arrives at about 7 mm/s, against the 50 mm/s acceptance
+   speed. The swing's direction and the sign of the wheel effort come from
+   the attachment's measured x axis.
+3. The magnets stay lifted until the free end has swung 20° from Q, so the
+   `magnet_lifted` guard keeps it from latching on Q again. They are then
+   lowered at the rated speed, reaching h = 0 before the free end nears R.
+4. The free end auto-latches on R, inside the seat and tilt tolerances. The
+   latch keeps its measured pose (`nominal_alignment_withheld`), because the
+   strut still holds P.
+
+Each migration takes 10.7 s and reports, in order, `UndockCommitted`,
+`AssemblySplit`, `DockCommitted` and `AssemblyMerged`. The release before
+them is reported as `ConnectorOverloaded(quantity="magnet_height")`.
+
+**The sequence.** A swing from edge P–Q to P–R sweeps the free end across
+the triangle P–Q–R, so the target edge P–R must be free, and so must the
+third edge, Q–R. A strut on Q–R would be cut into: in MuJoCo the swinging
+strut's casters reach 9 mm into its body at 20° and 40° into the swing.
+
+On the four-node rhombus first asked for, two triangles sharing A–B, three
+struts on its five edges leave no three-move sequence that changes the
+topology without one strut undoing its own move. The strip has a third
+triangle, so each strut can migrate exactly once:
+
+| Move | Strut | Holds | Swings | Topology after |
+|---|---|---|---|---|
+| start | | | | A–B, B–C, B–D |
+| 1 | `strut_1` | C | B → E | A–B, B–D, C–E |
+| 2 | `strut_2` | B | D → E | A–B, B–E, C–E |
+| 3 | `strut_0` | A | B → D | A–D, B–E, C–E |
+
+Before each move the third edge of its triangle is free: B–E, D–E and B–D,
+in turn. A static sweep of each move in MuJoCo, with the other two struts in
+place, keeps at least 5.45 mm between the swinging strut and them. On the
+held node the swinging attachment never comes nearer than 60° to another
+one, above the 1.012 rad minimum separation.
+
+**What it shows.** In each migration:
+
+| | Value |
+|---|---|
+| Released at | 3.001 mm magnet height |
+| Latched at | seat gap 0.20 mm, tilt 0.0998 rad |
+| Free end at the latch | 7.25 mm/s |
+| Peak free-end speed | 25.4 mm/s |
+| Magnet height at the latch | −0.02 mm |
+| Latches back on the node it left | none |
+
+There are no other overloads. The command line prints every release,
+undock, split, dock (with its attachment point) and merge, and the topology
+after each move. With `--view` the overlay names the move in progress.
+
+**Idealised, for the same reasons as `close`.**
+- The papers list no motion for disconnecting a strut and connecting it to
+  another node.
+- On the modelled geometry, a leading caster would block a sweep onto a
+  node. This is why the casters do not collide with node shells (MuJoCo
+  model, above).
+- The fixed nodes are a staging simplification: they stand in for the rest
+  of a structure that would hold the nodes still while one strut moves.
+  With free nodes, driving round P would mostly turn P the other way,
+  conserving angular momentum, as `close` shows.
 
 ## Tests
 
@@ -412,7 +495,13 @@ each run's results before its window holds.
   grid on the mock.
 - `tests/test_freesn_demos.py`: runs the demos and holds them to the figures
   above, including T-RO Eq. 7 and, for `close` and `approach`, the acceptance
-  tolerances, the realisation and alignment recorded, and the releases.
+  tolerances, the realisation and alignment recorded, and the releases. For
+  `reconfigure`, it checks:
+  - the event order in each migration;
+  - the topology after every move;
+  - that the only overloads are the magnet-height releases;
+  - that no strut latches again on the node it left;
+  - each latch's tolerances, speeds and magnet height.
 - `tests/test_freesn_contacts.py`: the casters' collision bits, a caster on a
   floor plane, and no contact between a caster and a shell.
 - `tests/test_freesn_gravity.py`: gravity on, a node placed `fixed`
@@ -447,7 +536,7 @@ each run's results before its window holds.
   gears are damped joints, so a large enough load still back-drives them
   slowly. Under `driven_fixed` the wheels carry no
   load.
-- The demos run without gravity and without a floor. `close` is idealised
-  (above).
+- The demos run without gravity and without a floor. `close` and
+  `reconfigure` are idealised (above).
 - The casters do not collide with node shells (above).
 - Acceptance tolerances are not measured on hardware.

@@ -1397,7 +1397,9 @@ it.
    In `triangle`, three nodes and three struts turn about one node on its
    struts' wheels. Since review, `close` swings a strut docked on a fixed
    node until its free end latches on a second node (idealised), and
-   `approach` coasts a free strut onto, into and past a node.
+   `approach` coasts a free strut onto, into and past a node, and
+   `reconfigure` migrates three struts in turn across a fixed strip of five
+   nodes (idealised).
    `tests/test_freesn_demos.py` checks them against the documented figures,
    and `tests/test_freesn_example_pack.py` checks the pack.
 

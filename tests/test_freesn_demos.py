@@ -89,6 +89,11 @@ def approach_demo(demos: ModuleType) -> Any:
     return demos.run_approach_demo()
 
 
+@pytest.fixture(scope="module")
+def reconfigure_demo(demos: ModuleType) -> Any:
+    return demos.run_reconfigure_demo()
+
+
 # ----------------------------------------------------------------------
 # one node, two struts
 # ----------------------------------------------------------------------
@@ -210,6 +215,7 @@ def test_the_command_line_prints_each_demos_summary(
     triangle_demo: Any,
     close_demo: Any,
     approach_demo: Any,
+    reconfigure_demo: Any,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -225,10 +231,18 @@ def test_the_command_line_prints_each_demos_summary(
         return approach_demo
 
     monkeypatch.setattr(demos, "run_approach_demo", approach)
+
+    def reconfigure(**options: Any) -> Any:
+        for number, migration in enumerate(reconfigure_demo.migrations, start=1):
+            options["on_migration"](number, migration)
+        return reconfigure_demo
+
+    monkeypatch.setattr(demos, "run_reconfigure_demo", reconfigure)
     demos.main(["node"])
     demos.main(["triangle"])
     demos.main(["close", "--pace", "2"])
     demos.main(["approach"])
+    demos.main(["reconfigure"])
     demos.main(["node", "--view"])  # the viewer itself is replaced; only the hint prints
     output = capsys.readouterr().out
     assert "released node_0/shell<->strut_0/upper" in output
@@ -238,6 +252,9 @@ def test_the_command_line_prints_each_demos_summary(
     assert "released node_b/shell<->strut_0/lower" in output
     assert "at normal (" in output and "never latched" in output
     assert "close it to continue" in output
+    assert "start topology: A-B, B-C, B-D" in output
+    assert "move 3: strut_0 holds A, swings its free end B -> D" in output
+    assert "topology: A-D, B-E, C-E" in output
 
 
 # ----------------------------------------------------------------------
@@ -367,3 +384,79 @@ def test_a_viewed_run_holds_its_final_state_until_the_window_is_closed(
     assert viewer.synced == 2, "it kept refreshing until the window closed"
     assert viewer.texts[-1][2] == "slow approach at 10 mm/s"
     assert viewer.texts[-1][3].startswith("finished: close the window")
+
+
+# ----------------------------------------------------------------------
+# reconfigure: three struts migrate across a fixed strip of five nodes
+# ----------------------------------------------------------------------
+
+EXPECTED_TOPOLOGIES = (
+    ("A-B", "B-D", "C-E"),
+    ("A-B", "B-E", "C-E"),
+    ("A-D", "B-E", "C-E"),
+)
+
+
+def test_the_struts_start_on_three_edges_and_end_on_three_others(reconfigure_demo: Any) -> None:
+    assert reconfigure_demo.start_topology == ("A-B", "B-C", "B-D")
+    final = reconfigure_demo.migrations[-1].topology_after
+    assert set(final).isdisjoint({"B-C", "B-D"})
+    assert final != reconfigure_demo.start_topology
+
+
+def test_each_migration_undocks_splits_docks_and_merges_in_that_order(
+    reconfigure_demo: Any,
+) -> None:
+    for migration in reconfigure_demo.migrations:
+        assert migration.sequence == (
+            "UndockCommitted",
+            "AssemblySplit",
+            "DockCommitted",
+            "AssemblyMerged",
+        ), migration.strut
+
+
+def test_the_topology_after_every_move_is_the_planned_one(reconfigure_demo: Any) -> None:
+    moves = [(str(m.strut), m.held, m.released, m.target) for m in reconfigure_demo.migrations]
+    assert moves == [
+        ("strut_1", "C", "B", "E"),
+        ("strut_2", "B", "D", "E"),
+        ("strut_0", "A", "B", "D"),
+    ]
+    assert tuple(m.topology_after for m in reconfigure_demo.migrations) == EXPECTED_TOPOLOGIES
+
+
+def test_each_strut_is_released_by_its_lifted_magnets_and_nothing_else_overloads(
+    reconfigure_demo: Any,
+) -> None:
+    assert reconfigure_demo.other_overloads == 0
+    for migration in reconfigure_demo.migrations:
+        releases = [
+            e
+            for e in migration.events
+            if isinstance(e, ConnectorOverloaded) and e.quantity == "magnet_height"
+        ]
+        assert len(releases) == 1
+        assert RELEASE_HEIGHT_M < migration.released_at_h_m < RELEASE_HEIGHT_M + 1e-5
+
+
+def test_no_strut_latches_again_on_the_node_it_left(reconfigure_demo: Any) -> None:
+    for migration in reconfigure_demo.migrations:
+        assert migration.relatched_on_released == 0
+
+
+def test_each_free_end_latches_slowly_inside_the_tolerances_with_its_magnets_lowered(
+    reconfigure_demo: Any,
+) -> None:
+    for migration in reconfigure_demo.migrations:
+        docked = migration.docked
+        assert docked is not None
+        assert docked.realization is SurfaceRealization.DRIVEN_FIXED
+        assert docked.alignment is AlignmentMode.MEASURED
+        assert docked.nominal_alignment_withheld, "the strut still holds its other node"
+        assert 0.0 <= migration.latch_seat_gap_m < SEAT_TOLERANCE_M
+        assert migration.latch_tilt_rad < TILT_TOLERANCE_RAD
+        assert migration.latch_speed_m_s < ACCEPTANCE_SPEED_M_S / 5
+        assert migration.peak_free_end_speed_m_s < ACCEPTANCE_SPEED_M_S * 0.6
+        assert migration.magnet_height_at_latch_m is not None
+        assert abs(migration.magnet_height_at_latch_m) < 1e-4, "lowered back to about 0"
