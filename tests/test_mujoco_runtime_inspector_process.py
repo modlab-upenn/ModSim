@@ -290,3 +290,31 @@ def test_control_reader_applies_pause_requests_in_order_before_stop() -> None:
     assert playback.values == [True, False]
     assert stop_requested.is_set()
     assert errors.empty()
+
+
+def test_child_entrypoint_keeps_script_prints_out_of_protocol_stdout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from typing import BinaryIO, TextIO
+
+    protocol_bytes = io.BytesIO()
+    protocol_text = io.TextIOWrapper(protocol_bytes, encoding="utf-8")
+    diagnostic = io.StringIO()
+    control = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+
+    def execute(_input: BinaryIO, output: BinaryIO, _diagnostic: TextIO) -> int:
+        print("A project script printed during initialization")
+        output.write(encode_runtime_message(RuntimeHello()))
+        return 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdin", control)
+        patch.setattr(sys, "stdout", protocol_text)
+        patch.setattr(sys, "stderr", diagnostic)
+        patch.setattr(runtime_process, "run_runtime_inspector_process", execute)
+        with pytest.raises(SystemExit) as result:
+            runtime_process.main()
+    assert result.value.code == 0
+    assert protocol_bytes.getvalue() == encode_runtime_message(RuntimeHello())
+    assert "project script printed" in diagnostic.getvalue()

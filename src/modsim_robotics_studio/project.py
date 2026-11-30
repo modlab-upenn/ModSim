@@ -55,12 +55,34 @@ class StudioProject:
         destination: str | Path,
         *,
         asset_roots: tuple[str | Path, ...] = (),
+        pack_id: str | None = None,
+        name: str | None = None,
+        version: str = "0.1.0",
     ) -> StudioProject:
-        """Create, write, and open a new draft Robot Pack."""
+        """Create, write, and open a new draft Robot Pack.
+
+        Args:
+            urdf_path: Mechanical source to import, without modifying it.
+            destination: New pack directory; existing directories are never overwritten.
+            asset_roots: Optional roots used to resolve the source's mesh references.
+            pack_id: Authored pack/module identifier, or None to derive it from the robot.
+            name: Display name, or None to retain the imported robot name.
+            version: Semantic version of the new pack.
+
+        Returns:
+            Saved editable pack and its imported mechanical assets.
+
+        Raises:
+            ValueError: The source, identity, or destination is invalid.
+            OSError: Source assets or the destination cannot be accessed.
+        """
         result = DraftPackBuilder().build(
             urdf_path,
             destination,
             asset_roots=asset_roots,
+            pack_id=pack_id,
+            name=name,
+            version=version,
         )
         asset_id = next(iter(result.loaded.pack.manifest.assets.urdf))
         return cls(

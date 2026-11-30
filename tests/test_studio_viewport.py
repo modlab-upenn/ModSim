@@ -236,3 +236,20 @@ def test_new_module_scene_is_batched_into_one_draw(builder: MainWindow) -> None:
     assert all(not a.visibility for a in viewport._layer_actors["visuals"])
     assert all(a.visibility for a in viewport._layer_actors["collisions"])
     assert all(a.visibility for a in viewport._layer_actors["frames"])
+
+
+def test_closed_project_releases_scene_and_viewport_can_render_another_project(
+    builder: MainWindow, project: StudioProject
+) -> None:
+    viewport = builder.viewport
+    assert viewport._asset is not None and viewport._module is not None
+    assert viewport._layer_actors and viewport._link_transforms
+    viewport.clear_scene()
+    assert viewport._asset is None and viewport._module is None
+    assert not viewport._mesh_cache and not viewport._link_transforms
+    assert not viewport._layer_actors and not viewport._actor_entities
+    assert not viewport._link_actors and not viewport._link_outlines
+    module = project.pack.hardware_catalog.module_types["smores_ep"]
+    viewport.render_module(project.imported_assets[module.asset_ref], module)
+    assert viewport._module is module
+    assert viewport._layer_actors["visuals"]

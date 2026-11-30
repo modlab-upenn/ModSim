@@ -19,6 +19,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton
 
+from modsim_robotics.runtime.demos import RuntimeDemo
 from modsim_robotics.runtime.inspection import RuntimeEventRow, RuntimeInspectorFrame
 from modsim_robotics.runtime.inspector_runner import RuntimeInspectorConfig
 from modsim_robotics_studio import runtime_window
@@ -870,3 +871,29 @@ def test_runtime_window_switches_between_topology_and_lattice_renderers(
         assert window.graph.displayed_edge_ids == ()
     finally:
         window.close()
+
+
+def test_project_script_window_uses_script_identity_without_starting_it(
+    application: QApplication, example_pack_dir: Path, tmp_path: Path
+) -> None:
+    script = tmp_path / "my_custom_scene.py"
+    marker = tmp_path / "executed"
+    script.write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+        "raise RuntimeError('Opening the window must not execute this script')\n"
+    )
+    config = RuntimeInspectorConfig(
+        pack_path=example_pack_dir,
+        backend="mock",
+        script_path=script,
+        demo=RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT,
+    )
+    window = RuntimeInspectorWindow(config, embedded=True, auto_start=False)
+    try:
+        assert script.stem in window.windowTitle()
+        assert str(script) in window.source_label.text()
+        assert "Project script:" in window.source_label.text()
+        assert not marker.exists()
+    finally:
+        window.close()
+        application.processEvents()

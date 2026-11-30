@@ -83,6 +83,15 @@ class RobotViewport(QWidget):
         self.plotter.reset_camera(render=False)
         self.plotter.render()
 
+    def clear_scene(self) -> None:
+        """Release the closed project's meshes and overlays while retaining the viewport."""
+        self._asset = None
+        self._module = None
+        self._selected_link = None
+        self._mesh_cache.clear()
+        self._link_transforms.clear()
+        self._rebuild()
+
     def render_module(self, asset: ImportedRobotAsset, module: ModuleType) -> None:
         """Load a new mechanical scene, or update an existing module's overlays."""
         if self._asset is asset and self._module is not None and self._module.id == module.id:

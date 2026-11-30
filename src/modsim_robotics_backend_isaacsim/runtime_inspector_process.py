@@ -257,7 +257,8 @@ def run_runtime_inspector_process(
                         ground=config.ground,
                         gravity=(0.0, 0.0, -9.81) if config.gravity else (0.0, 0.0, 0.0),
                         contact_profile="smores_ep"
-                        if config.demo
+                        if config.script_path is None
+                        and config.demo
                         in {
                             RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
                             RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,

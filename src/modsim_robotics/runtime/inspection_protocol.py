@@ -183,7 +183,13 @@ def encode_runtime_message(message: RuntimeProtocolMessage) -> bytes:
             ``MAX_RUNTIME_MESSAGE_BYTES``.
     """
     try:
-        payload = message.model_dump_json().encode("utf-8")
+        # Optional v4 fields are absent on older peers. Preserve their exact
+        # built-in payload shape while transporting an explicitly selected path.
+        payload = message.model_dump_json(
+            exclude={"config": {"script_path"}}
+            if isinstance(message, RuntimeInitialize) and message.config.script_path is None
+            else None
+        ).encode("utf-8")
     except (TypeError, ValueError) as error:
         raise RuntimeProtocolError(f"runtime message could not be encoded: {error}") from error
     encoded = b"".join((_PREFIX_BYTES, payload, b"\n"))

@@ -143,7 +143,10 @@ class RuntimeInspectorWindow(QMainWindow):
         self._frame_batch_timer.setInterval(_FRAME_BATCH_DELAY_MS)
         self._frame_batch_timer.timeout.connect(self._flush_pending_frames)
 
-        self.setWindowTitle(f"ModSim Runtime Inspector — {config.pack_path.name}")
+        run_name = config.pack_path.name
+        if config.script_path is not None:
+            run_name = f"{config.script_path.stem} · {run_name}"
+        self.setWindowTitle(f"ModSim Runtime Inspector — {run_name}")
         self.header = StudioHeader(self, "Runtime Inspector")
         self.header.setObjectName("StudioHeader")
         self.addToolBar(self.header)
@@ -165,7 +168,11 @@ class RuntimeInspectorWindow(QMainWindow):
         self.speed_label.setToolTip(
             "Wall-clock playback target; simulated motor speeds and physics are unchanged."
         )
-        self.source_label = QLabel(str(config.pack_path))
+        self.source_label = QLabel(
+            str(config.pack_path)
+            if config.script_path is None
+            else f"Project script: {config.script_path}\nRobot Pack: {config.pack_path}"
+        )
         self.source_label.setObjectName("Muted")
         self.source_label.setWordWrap(True)
         self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

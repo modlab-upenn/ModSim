@@ -123,6 +123,7 @@ from modsim_robotics.user_data import (
     initialize_user_home,
     list_robot_packs,
     resolve_robot_pack,
+    resolve_studio_target,
 )
 
 app = typer.Typer(
@@ -387,32 +388,52 @@ def _resolve_cli_pack(
         raise typer.Exit(code=1) from error
 
 
-@app.command("studio", help="Open a blank Studio workspace, or load a selected RobotPack.")
+@app.command("studio", help="Create or open a Studio project.")
 def studio_command(
-    pack_path: PackPathArg = None,
-    pack_override: PackPathOpt = None,
+    pack_path: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Saved project manifest or directory; omit to show the project landing page.",
+            metavar="PROJECT",
+        ),
+    ] = None,
+    pack_override: Annotated[str | None, typer.Option("--pack", hidden=True)] = None,
     home: HomeOpt = None,
+    project_path: Annotated[
+        Path | None, typer.Option("--project", help="Open a saved project manifest or directory.")
+    ] = None,
 ) -> None:
-    """Launch the Builder with an empty workspace or a selected RobotPack.
+    """Launch the Studio project landing page or open an existing saved project.
 
     Args:
-        pack_path: Installed pack ID, version-qualified ID, or explicit path.
-            None opens the welcome screen unless pack_override is supplied.
-        pack_override: Alternative pack selector supplied with --pack. It cannot
-            be combined with pack_path.
-        home: ModSim home used for display preferences and named pack lookup.
-            Display preferences also apply to blank launches and explicit pack
-            paths; a blank launch does not read or initialize its RobotPack library.
+        pack_path: Existing saved project manifest or directory. None opens the
+            project landing page unless project_path is supplied.
+        pack_override: Legacy --pack option, rejected with project workflow guidance.
+        home: ModSim home for display preferences and project Robot Pack references.
+            A landing-page launch does not read or initialize its Robot Pack library.
+        project_path: Explicit project target, mutually exclusive with both
+            positional selection and the legacy --pack option.
 
     Raises:
         typer.Exit: After the application exits, or when selection or missing
             Studio dependencies prevent startup.
     """
-    resolved_pack = (
-        _resolve_cli_pack(pack_path, pack_override, home)
-        if pack_path is not None or pack_override is not None
-        else None
-    )
+    if sum(value is not None for value in (pack_path, pack_override, project_path)) > 1:
+        option_error(
+            "Pass one positional path, --pack, or --project, not both or multiple selections."
+        )
+    if pack_override is not None:
+        option_error(
+            "Studio requires a project. Start Studio to create or open a project, "
+            "then import or choose the Robot Pack within that project. "
+            "Use --project PATH to open a saved project."
+        )
+    selector = project_path if project_path is not None else pack_path
+    try:
+        resolved_pack = resolve_studio_target(selector, home=home) if selector is not None else None
+    except UserDataError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
     try:
         from modsim_robotics_studio.app import main as studio_main
     except ImportError as error:

@@ -17,7 +17,7 @@ import queue
 import sys
 import time
 import traceback
-from contextlib import suppress
+from contextlib import redirect_stdout, suppress
 from dataclasses import dataclass, field
 from threading import Event as ThreadEvent
 from threading import Lock, Thread
@@ -406,13 +406,12 @@ def _write_diagnostic(error: Exception, stream: TextIO) -> None:
 
 def main() -> None:
     """Module entry point used by the Qt process controller."""
-    raise SystemExit(
-        run_runtime_inspector_process(
-            sys.stdin.buffer,
-            sys.stdout.buffer,
-            sys.stderr,
-        )
-    )
+    protocol_output = sys.stdout.buffer
+    # User script prints, like backend diagnostics, must not become protocol
+    # records. Capture the original stream before redirecting Python stdout.
+    with redirect_stdout(sys.stderr):
+        result = run_runtime_inspector_process(sys.stdin.buffer, protocol_output, sys.stderr)
+    raise SystemExit(result)
 
 
 if __name__ == "__main__":

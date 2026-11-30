@@ -1,4 +1,4 @@
-"""Studio opens blank or resolves an explicit selection before starting its UI."""
+"""Studio opens its landing page or validates a saved project before its UI starts."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 
 from modsim_robotics.user_data import initialize_user_home
 from modsim_robotics_studio import launcher
+from modsim_robotics_studio.project_file import StudioProjectFile
 
 
 @pytest.fixture(autouse=True)
@@ -44,54 +45,68 @@ def _launch(
 
 
 @pytest.mark.parametrize("selector", ["generic_cube", "generic_cube@0.1.0"])
-def test_standalone_studio_finds_the_selected_pack(
-    monkeypatch: pytest.MonkeyPatch, selector: str
+def test_standalone_studio_rejects_pack_ids_before_starting_the_ui(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], selector: str
 ) -> None:
     setup = initialize_user_home()
+    configuration = (setup.home / "config.toml").read_bytes()
 
     code, received = _launch([selector], monkeypatch)
 
-    assert code == 0
-    assert received == [setup.starter_pack]
+    assert code == 2
+    assert received == []
+    assert "requires a saved project" in capsys.readouterr().err
+    assert (setup.home / "config.toml").read_bytes() == configuration
 
 
 @pytest.mark.parametrize("named", [False, True])
-def test_standalone_explicit_pack_bypasses_missing_home(
-    copied_pack: Path, monkeypatch: pytest.MonkeyPatch, named: bool
+def test_standalone_pack_paths_require_a_project_before_the_ui_starts(
+    tmp_path: Path,
+    copied_pack: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    named: bool,
 ) -> None:
     arguments = ["--pack", str(copied_pack)] if named else [str(copied_pack)]
 
     code, received = _launch(arguments, monkeypatch)
 
-    assert code == 0
-    assert received == [copied_pack.resolve()]
+    assert code == 2
+    assert received == []
+    assert "project" in capsys.readouterr().err
+    assert not (tmp_path / "modsim-home").exists()
 
 
-def test_standalone_home_override_selects_a_pack_from_that_library(
+def test_standalone_pack_id_rejection_does_not_read_the_selected_library(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    setup = initialize_user_home(tmp_path / "another-home")
+    selected_home = tmp_path / "another-home"
+    selected_home.mkdir()
+    (selected_home / "config.toml").write_text("This is deliberately not valid TOML")
     homes: list[Path | None] = []
 
-    code, received = _launch(["generic_cube", "--home", str(setup.home)], monkeypatch, homes=homes)
+    code, received = _launch(
+        ["generic_cube", "--home", str(selected_home)], monkeypatch, homes=homes
+    )
 
-    assert code == 0
-    assert received == [setup.starter_pack]
-    assert homes == [setup.home]
+    assert code == 2
+    assert received == []
+    assert homes == []
 
 
 @pytest.mark.parametrize("named", [False, True])
-def test_standalone_explicit_pack_keeps_home_for_display_preferences(
-    tmp_path: Path, copied_pack: Path, monkeypatch: pytest.MonkeyPatch, named: bool
+def test_standalone_project_keeps_home_for_display_preferences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: bool
 ) -> None:
     selected_home = tmp_path / "display-preferences"
-    arguments = ["--pack", str(copied_pack)] if named else [str(copied_pack)]
+    project = StudioProjectFile.create(tmp_path / "experiment", "Experiment")
+    arguments = ["--project", str(project.path)] if named else [str(project.root)]
     homes: list[Path | None] = []
 
     code, received = _launch([*arguments, "--home", str(selected_home)], monkeypatch, homes=homes)
 
     assert code == 0
-    assert received == [copied_pack.resolve()]
+    assert received == [project.path]
     assert homes == [selected_home]
     assert not selected_home.exists()
     assert not (tmp_path / "modsim-home").exists()
@@ -107,14 +122,17 @@ def test_standalone_conflicting_paths_are_rejected(
     assert "not both" in capsys.readouterr().err
 
 
-def test_standalone_missing_setup_is_actionable_and_does_not_create_data(
+def test_standalone_pack_rejection_explains_the_project_flow_without_creating_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, received = _launch(["generic_cube"], monkeypatch)
 
     assert code == 2
     assert received == []
-    assert "modsim-robotics setup" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "requires a saved project" in message
+    assert "import or choose a Robot Pack" in message
+    assert "--project PATH" in message
     assert not (tmp_path / "modsim-home").exists()
 
 
@@ -129,11 +147,10 @@ def test_standalone_information_does_not_require_or_create_home(
     assert not (tmp_path / "modsim-home").exists()
 
 
-@pytest.mark.parametrize("selector", [None, "generic_cube", "explicit"])
+@pytest.mark.parametrize("selector", [None, "directory", "manifest"])
 @pytest.mark.parametrize("override_home", [False, True])
-def test_studio_app_passes_the_optional_pack_to_window(
+def test_studio_app_passes_the_optional_project_to_window(
     tmp_path: Path,
-    copied_pack: Path,
     monkeypatch: pytest.MonkeyPatch,
     selector: str | None,
     override_home: bool,
@@ -148,16 +165,13 @@ def test_studio_app_passes_the_optional_pack_to_window(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MODSIM_STUDIO_LOG", raising=False)
     selected_home = tmp_path / "preferences-home" if override_home else None
-    expected_path = (
-        initialize_user_home(selected_home).starter_pack
-        if selector == "generic_cube"
-        else copied_pack
-        if selector == "explicit"
-        else None
+    project = StudioProjectFile.create(tmp_path / "experiment", "Experiment")
+    expected_path = None if selector is None else project.path
+    initial_path = (
+        None if selector is None else project.root if selector == "directory" else project.path
     )
-    initial_path = copied_pack if selector == "explicit" else selector
     expected_log_path = (
-        expected_path.parent / ".modsim" / "logs" / expected_path.name / "studio.log"
+        project.root.parent / ".modsim" / "logs" / project.root.name / "studio.log"
         if expected_path is not None
         else tmp_path / ".modsim" / "logs" / "studio.log"
     )
@@ -172,7 +186,7 @@ def test_studio_app_passes_the_optional_pack_to_window(
         ) -> Path:
             raise AssertionError("Blank Studio must not resolve a pack")
 
-        monkeypatch.setattr(studio_app, "resolve_robot_pack", unexpected_resolution)
+        monkeypatch.setattr(studio_app, "resolve_studio_target", unexpected_resolution)
 
     class Application:
         def __init__(self, _arguments: list[str]) -> None:
@@ -265,10 +279,9 @@ def test_studio_app_passes_the_optional_pack_to_window(
         "splash finished",
     ]
     assert expected_log_path.is_file()
-    if selector != "generic_cube":
-        assert not (tmp_path / "modsim-home").exists()
-        if selected_home is not None:
-            assert not selected_home.exists()
+    assert not (tmp_path / "modsim-home").exists()
+    if selected_home is not None:
+        assert not selected_home.exists()
 
 
 def test_create_window_forwards_home_to_the_builder(
@@ -310,7 +323,7 @@ def test_create_window_forwards_home_to_the_builder(
     assert not selected_home.exists()
 
 
-def test_studio_app_reports_missing_setup_before_creating_a_window(
+def test_studio_app_rejects_robot_pack_targets_before_creating_a_window(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pytest.importorskip("PySide6")
@@ -318,7 +331,7 @@ def test_studio_app_reports_missing_setup_before_creating_a_window(
     from modsim_robotics_studio import app as studio_app
 
     assert studio_app.main("generic_cube") == 2
-    assert "modsim-robotics setup" in capsys.readouterr().err
+    assert "requires a saved project" in capsys.readouterr().err
     assert not (tmp_path / "modsim-home").exists()
 
 
@@ -341,7 +354,7 @@ def test_standalone_without_selection_opens_blank_without_reading_the_library(
     ) -> Path:
         raise AssertionError("Blank Studio must not resolve a pack or read its library")
 
-    monkeypatch.setattr(launcher, "resolve_robot_pack", unexpected_resolution)
+    monkeypatch.setattr(launcher, "resolve_studio_target", unexpected_resolution)
     arguments = ["--home", str(selected_home)] if override_home else []
     homes: list[Path | None] = []
     code, received = _launch(arguments, monkeypatch, homes=homes)
@@ -368,26 +381,24 @@ def test_blank_standalone_explains_missing_dependencies(
     assert not (tmp_path / "modsim-home").exists()
 
 
-def test_standalone_pack_option_accepts_an_installed_name(
-    monkeypatch: pytest.MonkeyPatch,
+def test_standalone_pack_option_explains_the_project_workflow(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    setup = initialize_user_home()
-
     code, received = _launch(["--pack", "generic_cube"], monkeypatch)
 
-    assert code == 0
-    assert received == [setup.starter_pack]
+    assert code == 2
+    assert received == []
+    assert "then import or choose the Robot Pack" in capsys.readouterr().err
 
 
-def test_standalone_distinguishes_a_pack_id_from_a_local_folder(
-    copied_pack: Path, monkeypatch: pytest.MonkeyPatch
+def test_standalone_accepts_a_local_project_name_without_library_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    setup = initialize_user_home()
-    monkeypatch.chdir(copied_pack.parent)
+    project = StudioProjectFile.create(tmp_path / "generic_cube", "A project named like a pack")
+    monkeypatch.chdir(tmp_path)
 
     code, selected_by_name = _launch(["generic_cube"], monkeypatch)
     path_code, selected_by_path = _launch(["./generic_cube"], monkeypatch)
 
     assert code == path_code == 0
-    assert selected_by_name == [setup.starter_pack]
-    assert selected_by_path == [copied_pack.absolute()]
+    assert selected_by_name == selected_by_path == [project.path]

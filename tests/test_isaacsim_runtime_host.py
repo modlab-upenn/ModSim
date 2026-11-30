@@ -415,3 +415,32 @@ def test_pause_acknowledges_a_frozen_frame_while_kit_keeps_updating(
         assert runner.session.world.time_s == pytest.approx(0.03)
     finally:
         runner.shutdown()
+
+
+def test_custom_script_does_not_inherit_the_fallback_smores_contact_profile(
+    runtime: _Runtime, example_pack_dir: Path, tmp_path: Path
+) -> None:
+    script = tmp_path / "custom.py"
+    script.write_text(
+        "from types import SimpleNamespace\n"
+        "from modsim_robotics.core.scene import SceneSpec\n"
+        "from modsim_robotics.runtime.reconfiguration import "
+        "ReconfigurationPhase, ReconfigurationStatus\n"
+        "def build_scene(pack, config):\n"
+        "    return SceneSpec.grid('generic_cube', 1, spacing_m=0.2)\n"
+        "def build_scenario(session, config):\n"
+        "    status = ReconfigurationStatus(ReconfigurationPhase.APPROACHING, 0.0, "
+        "'custom', 'Custom', None, 0, 'Running')\n"
+        "    return SimpleNamespace(session=session, status=status, "
+        "step=lambda: session.step(config.dt_s))\n"
+    )
+    output = _Output(runtime)
+    config = replace(
+        _config(example_pack_dir),
+        demo=RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
+        script_path=script,
+    )
+    assert _run(runtime, config, output) == 0
+    assert runtime.contact_profiles == [None]
+    assert runtime.events.count("physics_step") == 3
+    assert runtime.events.index("adapter_cleanup") < runtime.events.index("application_close")

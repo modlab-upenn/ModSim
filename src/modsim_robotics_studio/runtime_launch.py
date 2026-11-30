@@ -280,17 +280,28 @@ def validate_runtime_launch(
         )
 
     module_type: str | None = None
-    try:
-        module_type = resolve_runtime_module_type(loaded.pack, config.module_type)
-    except RuntimeInspectorSetupError as error:
-        issues.append(_issue("runtime.module_type", str(error), "Select a module type in Runtime."))
-    if module_type is not None and config.demo in set(RuntimeDemo):
+    if config.script_path is not None:
+        # Only a representative recipe world is needed for preflight. The
+        # script's actual, possibly heterogeneous scene is built after Start.
+        module_type = next(iter(loaded.pack.hardware_catalog.module_types), None)
+    else:
+        try:
+            module_type = resolve_runtime_module_type(loaded.pack, config.module_type)
+        except RuntimeInspectorSetupError as error:
+            issues.append(
+                _issue("runtime.module_type", str(error), "Select a module type in Runtime.")
+            )
+    if config.script_path is None and module_type is not None and config.demo in set(RuntimeDemo):
         _check_demo_pack(loaded.pack, module_type, config, issues)
 
     requested_view = config.view_id
-    if requested_view is None and (
-        config.demo in _PHYSICAL_MBLOCKS
-        or config.demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
+    if (
+        config.script_path is None
+        and requested_view is None
+        and (
+            config.demo in _PHYSICAL_MBLOCKS
+            or config.demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
+        )
     ):
         requested_view = "mblocks_physics_lattice"
     try:

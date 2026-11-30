@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSettings, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -32,7 +32,9 @@ from modsim_robotics.core.transforms import quat_from_rpy
 from modsim_robotics.robot_packs import JointSpec, JointType
 from modsim_robotics.unit_settings import load_unit_preferences
 from modsim_robotics.units import QuantityKind, UnitPreferences
-from modsim_robotics_studio import display_units_dialog, main_window
+from modsim_robotics_studio import _window_sizing, display_units_dialog, main_window
+from modsim_robotics_studio.appearance import theme_manager
+from modsim_robotics_studio.project_file import StudioProjectFile
 from modsim_robotics_studio.quantity_widgets import (
     OptionalQuantityEdit,
     QuantityListEdit,
@@ -67,6 +69,20 @@ def application() -> QApplication:
     return current if isinstance(current, QApplication) else QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def local_settings(
+    application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
+
+    def selected_settings(*_args: object, **_kwargs: object) -> QSettings:
+        return settings
+
+    monkeypatch.setattr(_window_sizing, "QSettings", selected_settings)
+    monkeypatch.setattr(main_window, "QSettings", selected_settings)
+    monkeypatch.setattr(theme_manager(), "_settings", settings)
+
+
 @pytest.fixture
 def builder(
     application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, copied_pack: Path
@@ -78,11 +94,14 @@ def builder(
 
     monkeypatch.setattr(main_window, "units_manager", manager_for_home)
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
-    window = main_window.MainWindow(initial_path=copied_pack)
+    project_file = StudioProjectFile.create(tmp_path / "project", "Units study", copied_pack)
+    window = main_window.MainWindow(initial_path=project_file.path, home=tmp_path / "home")
     window.show()
     application.processEvents()
     yield window
     window.project = None
+    window.project_file = None
+    window.runtime_workspace.configure_project(None)
     window.close()
     window.deleteLater()
     manager.deleteLater()

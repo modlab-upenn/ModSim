@@ -17,8 +17,12 @@ from modsim_robotics.robot_packs import RobotPackLoader, RobotPackLoadError
 from modsim_robotics.user_data import (
     UserDataError,
     initialize_user_home,
+    install_robot_pack,
+    library_pack_destination,
     list_robot_packs,
+    prepare_robot_pack_library,
     resolve_robot_pack,
+    resolve_robot_pack_library,
     resolve_user_home,
 )
 
@@ -664,3 +668,134 @@ def test_listing_an_empty_or_missing_library_never_creates_it(tmp_path: Path) ->
     library.mkdir()
     assert list_robot_packs(home=tmp_path) == ()
     assert list(library.iterdir()) == []
+
+
+def test_library_resolution_and_destination_do_not_initialize_storage(tmp_path: Path) -> None:
+    home = tmp_path / "unprepared"
+    assert resolve_robot_pack_library(home) == home / "robot_packs"
+    assert library_pack_destination("custom_cube", "0.2.0", home) == (
+        home / "robot_packs/local/custom_cube/0.2.0"
+    )
+    assert not home.exists()
+
+
+def test_library_preparation_creates_only_minimal_storage_and_no_starter(tmp_path: Path) -> None:
+    home = tmp_path / "minimal"
+    library = prepare_robot_pack_library(home)
+    assert library == home / "robot_packs"
+    assert set(path.name for path in home.iterdir()) == {"config.toml", "robot_packs"}
+    assert list(library.iterdir()) == []
+    config = (home / "config.toml").read_bytes()
+    assert prepare_robot_pack_library(home) == library
+    assert (home / "config.toml").read_bytes() == config
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_pack_install_honors_library_preferences_and_preserves_external_source(
+    tmp_path: Path,
+    example_pack_dir: Path,
+    absolute: bool,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    library = tmp_path / "external_library" if absolute else home / "chosen_library"
+    setting = str(library) if absolute else "chosen_library"
+    config = home / "config.toml"
+    preferences = (
+        f"# keep preferences\nschema_version = 1\n[paths]\nrobot_packs = {json.dumps(setting)}\n"
+    )
+    config.write_text(preferences)
+    before = {path: path.read_bytes() for path in example_pack_dir.rglob("*") if path.is_file()}
+    installed = install_robot_pack(example_pack_dir, home)
+    assert installed.path == library / "local/generic_cube/0.1.0"
+    assert installed.id == "generic_cube" and installed.version == "0.1.0"
+    assert (
+        RobotPackLoader().load(installed.path).pack == RobotPackLoader().load(example_pack_dir).pack
+    )
+    assert resolve_robot_pack("generic_cube@0.1.0", home=home) == installed.path
+    assert config.read_text() == preferences
+    assert before == {
+        path: path.read_bytes() for path in example_pack_dir.rglob("*") if path.is_file()
+    }
+    assert not (home / "workspaces").exists()
+
+
+def test_pack_already_in_the_library_is_reused_without_an_extra_copy(
+    tmp_path: Path,
+    example_pack_dir: Path,
+) -> None:
+    library = prepare_robot_pack_library(tmp_path / "home")
+    existing = Path(shutil.copytree(example_pack_dir, library / "vendor/cube"))
+    installed = install_robot_pack(existing, tmp_path / "home")
+    assert installed.path == existing
+    assert not (library / "local").exists()
+
+
+def test_import_collision_never_overwrites_an_installed_version(
+    tmp_path: Path,
+    example_pack_dir: Path,
+) -> None:
+    home = tmp_path / "home"
+    first = install_robot_pack(example_pack_dir, home)
+    before = {path: path.read_bytes() for path in first.path.rglob("*") if path.is_file()}
+    with pytest.raises(UserDataError, match=r"Choose the installed pack or change.*ID/version"):
+        install_robot_pack(example_pack_dir, home)
+    assert before == {path: path.read_bytes() for path in first.path.rglob("*") if path.is_file()}
+    changed = Path(shutil.copytree(example_pack_dir, tmp_path / "new_version"))
+    manifest = changed / "robot_pack.yaml"
+    manifest.write_text(manifest.read_text().replace("version: 0.1.0", "version: 0.2.0"))
+    second = install_robot_pack(changed, home)
+    assert second.path == home / "robot_packs/local/generic_cube/0.2.0"
+    assert first.path.is_dir()
+
+
+def test_urdf_draft_can_be_installed_before_simulation_semantics_are_authored(
+    tmp_path: Path,
+) -> None:
+    from modsim_robotics.importers import DraftPackBuilder
+
+    urdf = tmp_path / "draft.urdf"
+    urdf.write_text('<robot name="draft_robot"><link name="base_link"/></robot>')
+    draft = DraftPackBuilder().build(urdf, tmp_path / "draft_pack")
+    assert not draft.loaded.pack.hardware_catalog.connector_types
+    installed = install_robot_pack(draft.loaded, tmp_path / "home")
+    assert installed.path == tmp_path / "home/robot_packs/local/draft_robot/0.1.0"
+
+
+@pytest.mark.parametrize("contents", ["not valid TOML", "schema_version = 2\n"])
+def test_library_operations_reject_existing_bad_config_without_replacing_it(
+    tmp_path: Path,
+    example_pack_dir: Path,
+    contents: str,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / "config.toml"
+    config.write_text(contents)
+    for operation in (
+        lambda: resolve_robot_pack_library(home),
+        lambda: prepare_robot_pack_library(home),
+        lambda: install_robot_pack(example_pack_dir, home),
+    ):
+        with pytest.raises(UserDataError):
+            operation()
+    assert config.read_text() == contents
+    assert set(home.iterdir()) == {config}
+
+
+@pytest.mark.parametrize(
+    "pack_id, version",
+    [
+        ("../escape", "0.1.0"),
+        ("valid_id", "../outside"),
+        ("Bad ID", "0.1.0"),
+    ],
+)
+def test_library_destination_rejects_invalid_identity_without_writes(
+    tmp_path: Path,
+    pack_id: str,
+    version: str,
+) -> None:
+    with pytest.raises(UserDataError):
+        library_pack_destination(pack_id, version, tmp_path / "home")
+    assert not (tmp_path / "home").exists()

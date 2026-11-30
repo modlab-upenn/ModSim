@@ -10,7 +10,7 @@ from types import TracebackType
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from modsim_robotics import __version__
-from modsim_robotics.user_data import UserDataError, resolve_robot_pack
+from modsim_robotics.user_data import UserDataError, resolve_studio_target
 from modsim_robotics_studio._branding import application_icon, configure_application_identity
 from modsim_robotics_studio._desktop import configure_native_process_identity
 from modsim_robotics_studio._loading import StartupSplash
@@ -40,28 +40,27 @@ def _create_window(
 
 
 def main(initial_path: str | Path | None = None, *, home: str | Path | None = None) -> int:
-    """Start Studio with a blank workspace or an explicitly selected pack.
+    """Start Studio on its project landing page or with an existing saved project.
 
     Creates the session log, shows the timed cover intro, prepares the
-    Builder, and reveals it after at least three seconds of splash display.
+    project workspace, and reveals it after at least three seconds of splash display.
     The Qt event loop remains responsive during the branding waits.
 
     Args:
-        initial_path: Installed pack ID, version-qualified ID, or explicit pack
-            directory/manifest path. None opens the welcome screen without
-            resolving a pack or reading the installed library.
-        home: ModSim home for display preferences and named pack lookup. It
-            selects display preferences for blank launches and explicit pack
-            paths too, without initializing the home or its RobotPack library.
+        initial_path: Existing saved project directory or manifest. None opens
+            the landing page without resolving a Robot Pack or reading its library.
+            Robot Pack IDs and paths must be imported or chosen within a project.
+        home: ModSim home for display preferences and project Robot Pack references,
+            without initializing the home or its Robot Pack library.
 
     Returns:
         The Qt event-loop exit status, 0 for cancelled startup, or 2 if the
-        supplied pack selector cannot be resolved or a deferred Studio
+        supplied target is not an existing saved project or a deferred Studio
         dependency cannot be imported.
     """
     if initial_path is not None:
         try:
-            initial_path = resolve_robot_pack(initial_path, home=home)
+            initial_path = resolve_studio_target(initial_path, home=home)
         except UserDataError as error:
             print(str(error), file=sys.stderr)
             return 2
@@ -101,7 +100,7 @@ def main(initial_path: str | Path | None = None, *, home: str | Path | None = No
         splash.set_stage("Starting ModSim")
         if not splash.play_intro():
             return 0
-        splash.set_stage("Opening RobotPack…" if initial_path is not None else "")
+        splash.set_stage("Opening project…" if initial_path is not None else "")
         window = _create_window(
             initial_path=initial_path,
             session_logger=logger,

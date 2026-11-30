@@ -17,12 +17,20 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import cast
 
+from pydantic import TypeAdapter
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from modsim_robotics.robot_packs import RobotPackLoader, RobotPackLoadError, RobotPackValidator
+from modsim_robotics.robot_packs import (
+    LoadedRobotPack,
+    RobotPackLoader,
+    RobotPackLoadError,
+    RobotPackValidator,
+    RobotPackWriteError,
+    RobotPackWriter,
+)
 from modsim_robotics.robot_packs.issues import RobotPackValidationError
-from modsim_robotics.robot_packs.schema import RobotPackManifest
+from modsim_robotics.robot_packs.schema import Identifier, RobotPackManifest, SemanticVersion
 from modsim_robotics.robot_packs.validator import ValidationProfile
 
 MODSIM_PATH_ENV_VAR = "MODSIM_PATH"
@@ -81,6 +89,146 @@ def resolve_user_home(home: str | Path | None = None) -> Path:
     return Path(home).expanduser().resolve(strict=False)
 
 
+def resolve_robot_pack_library(home: str | Path | None = None) -> Path:
+    """Locate the configured Robot Pack library without creating storage.
+
+    Args:
+        home: Explicit ModSim home. None uses MODSIM_PATH, MODSIM_HOME, then
+            ~/.modsim. An absent config selects that home's robot_packs folder.
+
+    Returns:
+        Absolute library directory, honoring relative or absolute paths.robot_packs.
+
+    Raises:
+        UserDataError: Existing configuration is malformed or uses an unsafe path.
+    """
+    root = resolve_user_home(home)
+    config = _managed_path(root, "config.toml")
+    return (
+        _robot_pack_library(root)
+        if config.exists()
+        else _managed_path(root, "robot_packs").absolute()
+    )
+
+
+def prepare_robot_pack_library(home: str | Path | None = None) -> Path:
+    """Prepare storage for an explicit import without installing starter content.
+
+    Args:
+        home: ModSim home or None for the normal environment/home resolution.
+
+    Returns:
+        Created or existing configured library directory. Existing configuration
+        bytes and packs are preserved; no catalog, cache, or starter is added.
+
+    Raises:
+        UserDataError: Configuration or storage paths are invalid or unwritable.
+    """
+    try:
+        root = resolve_user_home(home)
+        # Validate existing preferences before creating any directories.
+        resolve_robot_pack_library(root)
+        root.mkdir(parents=True, exist_ok=True)
+        config = _managed_path(root, "config.toml")
+        try:
+            with config.open("x", encoding="utf-8") as stream:
+                stream.write(
+                    "# ModSim user data layout\nschema_version = 1\n\n"
+                    "[paths]\nrobot_packs = 'robot_packs'\n"
+                )
+        except FileExistsError:
+            if not config.is_file():
+                raise UserDataError(f"Expected a configuration file at '{config}'.") from None
+        library = _robot_pack_library(root)
+        library.mkdir(parents=True, exist_ok=True)
+        return library
+    except (OSError, RuntimeError, ValueError) as error:
+        if isinstance(error, UserDataError):
+            raise
+        raise UserDataError(f"Cannot prepare Robot Pack library: {error}") from error
+
+
+def library_pack_destination(pack_id: str, version: str, home: str | Path | None = None) -> Path:
+    """Calculate the safe managed destination for one imported pack identity.
+
+    Args:
+        pack_id: Robot Pack identifier using the schema's lower-snake-case syntax.
+        version: Semantic Robot Pack version, such as 0.1.0.
+        home: ModSim home or None for configured environment/home resolution.
+
+    Returns:
+        Configured library/local/ID/VERSION path without creating it. Callers
+        publishing a new pack must refuse an occupied destination.
+
+    Raises:
+        UserDataError: Identity, configuration, or a managed storage path is invalid.
+    """
+    try:
+        id_adapter: TypeAdapter[str] = TypeAdapter(Identifier)
+        version_adapter: TypeAdapter[str] = TypeAdapter(SemanticVersion)
+        identifier = id_adapter.validate_python(pack_id, strict=True)
+        selected_version = version_adapter.validate_python(version, strict=True)
+        library = resolve_robot_pack_library(home)
+        return _managed_path(library, Path("local") / identifier / selected_version)
+    except (OSError, RuntimeError, ValueError) as error:
+        if isinstance(error, UserDataError):
+            raise
+        raise UserDataError(f"Cannot select Robot Pack library destination: {error}") from error
+
+
+def install_robot_pack(
+    source: str | Path | LoadedRobotPack, home: str | Path | None = None
+) -> InstalledRobotPack:
+    """Install an authoring-valid pack by copying its semantic data and assets.
+
+    Args:
+        source: Existing pack directory/manifest or loaded semantic snapshot.
+            A source already inside the configured library is reused in place.
+        home: ModSim home or None for configured environment/home resolution.
+
+    Returns:
+        Installed identity and directory. External sources publish under
+        local/ID/VERSION using the Robot Pack writer's staged atomic export.
+
+    Raises:
+        UserDataError: Source validation or copying fails, storage is unsafe, or
+            the target exists. Collisions never overwrite an installed version;
+            choose the installed pack or change the imported ID/version.
+    """
+    try:
+        loaded = source if isinstance(source, LoadedRobotPack) else RobotPackLoader().load(source)
+        RobotPackValidator().validate(
+            loaded, profile=ValidationProfile.AUTHORING
+        ).raise_for_errors()
+        library = resolve_robot_pack_library(home)
+        source_root = loaded.root.resolve()
+        library_root = library.resolve()
+        if source_root.is_relative_to(library_root):
+            _managed_path(library_root, source_root.relative_to(library_root))
+            prepare_robot_pack_library(home)
+            return InstalledRobotPack(loaded.pack.id, loaded.pack.version, source_root)
+        destination = library_pack_destination(loaded.pack.id, loaded.pack.version, home)
+        if destination.exists():
+            raise UserDataError(
+                f"Robot Pack {loaded.pack.id}@{loaded.pack.version} is already installed at "
+                f"'{destination}'. Choose the installed pack or change the imported ID/version."
+            )
+        prepare_robot_pack_library(home)
+        installed = RobotPackWriter().write(loaded, destination)
+        return InstalledRobotPack(installed.pack.id, installed.pack.version, installed.root)
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        RobotPackLoadError,
+        RobotPackValidationError,
+        RobotPackWriteError,
+    ) as error:
+        if isinstance(error, UserDataError):
+            raise
+        raise UserDataError(f"Cannot install Robot Pack: {error}") from error
+
+
 def resolve_robot_pack(
     pack_path: str | Path | None = None,
     *,
@@ -123,6 +271,40 @@ def resolve_robot_pack(
         hint = "Use an explicit path." if separator else "Use ID@VERSION or an explicit path."
         raise UserDataError(f"Robot Pack '{pack_path}' is ambiguous. {hint}\n{choices}")
     return matches[0].path
+
+
+def resolve_studio_target(
+    selector: str | Path,
+    *,
+    home: str | Path | None = None,
+) -> Path:
+    """Resolve an existing saved Studio project without opening the GUI.
+
+    Args:
+        selector: Project manifest or directory containing ``project.modsim.yaml``.
+            Robot Pack IDs and paths are rejected; import or choose a Robot Pack
+            after creating or opening a project. Project files are not parsed,
+            and scripts are never executed here.
+        home: Retained for caller compatibility. Project resolution does not read
+            or create a ModSim home or Robot Pack library.
+
+    Returns:
+        Absolute existing project manifest, preserving path identity for the
+        project loader to validate.
+
+    Raises:
+        UserDataError: The selection is not an existing saved project.
+    """
+    path = Path(selector).expanduser().absolute()
+    manifest = path / "project.modsim.yaml" if path.is_dir() else path
+    if manifest.name == "project.modsim.yaml" and manifest.is_file():
+        return manifest
+    raise UserDataError(
+        f"ModSim Studio requires a saved project; '{selector}' is not an existing "
+        "project.modsim.yaml file or project directory. Start Studio to create or "
+        "open a project, then import or choose a Robot Pack within that project. "
+        "Use 'modsim-robotics studio --project PATH' to open a saved project."
+    )
 
 
 def list_robot_packs(*, home: str | Path | None = None) -> tuple[InstalledRobotPack, ...]:
@@ -225,18 +407,7 @@ def initialize_user_home(home: str | Path | None = None) -> SetupResult:
         root.mkdir(parents=True, exist_ok=True)
         for relative in ("catalog", "cache/downloads", "workspaces"):
             _managed_path(root, relative).mkdir(parents=True, exist_ok=True)
-        config = _managed_path(root, "config.toml")
-        try:
-            with config.open("x", encoding="utf-8") as stream:
-                stream.write(
-                    "# ModSim user data layout\nschema_version = 1\n\n"
-                    "[paths]\nrobot_packs = 'robot_packs'\n"
-                )
-        except FileExistsError:
-            if not config.is_file():
-                raise UserDataError(f"Expected a configuration file at '{config}'.") from None
-        library = _robot_pack_library(root)
-        library.mkdir(parents=True, exist_ok=True)
+        library = prepare_robot_pack_library(root)
         relative_pack = _STARTER_PACK_LIBRARY_PATH
         destination = _managed_path(library, relative_pack)
         if destination.exists():

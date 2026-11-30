@@ -35,6 +35,7 @@ from modsim_robotics.runtime import RuntimeInspectorConfig
 from modsim_robotics_studio import _window_sizing, main_window, runtime_window
 from modsim_robotics_studio.appearance import theme_manager
 from modsim_robotics_studio.project import StudioProject
+from modsim_robotics_studio.project_file import PROJECT_FILE_NAME, StudioProjectFile
 
 _EXAMPLE = Path(__file__).resolve().parents[1] / "examples/robot_packs/generic_cube"
 
@@ -106,6 +107,20 @@ def application() -> QApplication:
     return existing if isinstance(existing, QApplication) else QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def local_settings(
+    application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
+
+    def selected_settings(*_args: object, **_kwargs: object) -> QSettings:
+        return settings
+
+    monkeypatch.setattr(_window_sizing, "QSettings", selected_settings)
+    monkeypatch.setattr(main_window, "QSettings", selected_settings)
+    monkeypatch.setattr(theme_manager(), "_settings", settings)
+
+
 @pytest.fixture
 def pack_path(tmp_path: Path) -> Path:
     return Path(shutil.copytree(_EXAMPLE, tmp_path / "generic_cube"))
@@ -113,7 +128,7 @@ def pack_path(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def builder(
-    application: QApplication, monkeypatch: pytest.MonkeyPatch
+    application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Iterator[main_window.MainWindow]:
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
 
@@ -121,7 +136,7 @@ def builder(
         return QMessageBox.StandardButton.Discard
 
     monkeypatch.setattr(QMessageBox, "question", discard_changes)
-    window = main_window.MainWindow()
+    window = main_window.MainWindow(home=tmp_path / "modsim-home")
     window.show()
     application.processEvents()
     try:
@@ -129,13 +144,22 @@ def builder(
     finally:
         window.runtime_workspace.stop_and_wait()
         window.project = None
+        window.project_file = None
+        window.runtime_workspace.configure_project(None)
         window.close()
         window.deleteLater()
         application.processEvents()
 
 
 def _open(builder: main_window.MainWindow, path: Path) -> None:
-    builder._set_project(StudioProject.open(path))
+    directory = path.parent / "runtime-project"
+    manifest = directory / PROJECT_FILE_NAME
+    if not manifest.is_file():
+        StudioProjectFile.create(directory, "Runtime study", path).save_run(
+            "default", RuntimeInspectorConfig(path, backend="mock")
+        ).save()
+    builder.open_project(manifest)
+    assert builder.project_file is not None and builder.project is not None
     builder.workspaces.setCurrentIndex(1)
     workspace = builder.runtime_workspace
     workspace.backend.setCurrentIndex(workspace.backend.findData("mock"))
@@ -148,11 +172,13 @@ def _wait_until(condition: Callable[[], bool], timeout_ms: int = 5_000) -> None:
     assert condition(), "Runtime did not reach the expected state before the timeout"
 
 
-def test_blank_workspace_disables_launch_until_a_pack_is_open(
+def test_blank_workspace_keeps_runtime_unreachable_until_a_project_is_open(
     builder: main_window.MainWindow,
 ) -> None:
     builder.workspaces.setCurrentIndex(1)
+    assert builder.workspaces.currentWidget() is builder.landing_page
     workspace = builder.runtime_workspace
+    assert not workspace.isVisible()
     assert not workspace.settings.isEnabled()
     assert not workspace.validate_button.isEnabled()
     assert not workspace.start_button.isEnabled()
@@ -177,15 +203,24 @@ def test_workspace_navigation_stays_visible_above_narrow_authoring_center(
 
     monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
-    window = main_window.MainWindow()
+    window = main_window.MainWindow(home=tmp_path / "modsim-home")
     try:
         if loaded:
-            window._set_project(StudioProject.open(pack_path))
+            _open(window, pack_path)
+            window.workspaces.setCurrentIndex(0)
         window.show()
         window.resize(700, 684)
         window.resizeDocks(list(window._authoring_docks[:2]), [270, 300], Qt.Orientation.Horizontal)
         QTest.qWait(30)
         toolbar = window.workspace_toolbar
+        if not loaded:
+            assert window.workspaces.currentWidget() is window.landing_page
+            assert toolbar.isHidden()
+            for index in (0, 1, 2):
+                window.workspaces.setCurrentIndex(index)
+                assert window.workspaces.currentWidget() is window.landing_page
+            assert not window.runtime_workspace.isVisible()
+            return
         robot_pack = toolbar.widgetForAction(window.robot_pack_workspace_action)
         runtime = toolbar.widgetForAction(window.runtime_workspace_action)
         assert robot_pack is not None and runtime is not None
@@ -229,8 +264,9 @@ def test_workspace_navigation_stays_visible_above_narrow_authoring_center(
         assert window.runtime_workspace_action.isChecked()
         assert not window.robot_pack_workspace_action.isChecked()
         assert toolbar.isVisible()
-        assert all(dock.isHidden() for dock in window._authoring_docks)
-        assert window.runtime_workspace.settings.isEnabled() is loaded
+        assert window.project_dock.isVisible()
+        assert all(dock.isHidden() for dock in window._authoring_docks[1:])
+        assert window.runtime_workspace.settings.isEnabled()
         QTest.mouseClick(robot_pack, Qt.MouseButton.LeftButton)
         application.processEvents()
         assert window.workspaces.currentIndex() == 0
@@ -239,6 +275,8 @@ def test_workspace_navigation_stays_visible_above_narrow_authoring_center(
         assert window.runtime_workspace_action.isChecked()
     finally:
         window.project = None
+        window.project_file = None
+        window.runtime_workspace.configure_project(None)
         window.close()
         window.deleteLater()
         application.processEvents()
@@ -346,7 +384,7 @@ def test_setup_and_embedded_runtime_fit_small_windows_with_large_fonts(
     manager._apply()
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
     monkeypatch.setattr(runtime_window, "RuntimeInspectorThreadController", _ControllerStub)
-    window = main_window.MainWindow()
+    window = main_window.MainWindow(home=pack_path.parent / "modsim-home")
     try:
         _open(window, pack_path)
         window.resize(800, 600)
@@ -354,7 +392,8 @@ def test_setup_and_embedded_runtime_fit_small_windows_with_large_fonts(
         application.processEvents()
         workspace = window.runtime_workspace
         assert window.width() <= 800 and window.height() <= 600
-        assert all(dock.isHidden() for dock in window._authoring_docks)
+        assert window.project_dock.isVisible()
+        assert all(dock.isHidden() for dock in window._authoring_docks[1:])
         assert window.document_toolbar.isHidden()
         workspace.advanced.toggle.setChecked(True)
         application.processEvents()
@@ -362,9 +401,15 @@ def test_setup_and_embedded_runtime_fit_small_windows_with_large_fonts(
         scroll = next(
             item
             for item in workspace.setup_page.findChildren(QScrollArea)
-            if item.widget() is workspace.settings
+            if (body := item.widget()) is not None and body.isAncestorOf(workspace.settings)
         )
         assert scroll.verticalScrollBar().maximum() > 0
+        body = scroll.widget()
+        assert body is not None
+        assert body.isAncestorOf(workspace.project_controls)
+        assert body.isAncestorOf(workspace.pack_label)
+        assert body.isAncestorOf(workspace.readiness)
+        assert scroll.horizontalScrollBar().maximum() == 0
         for control in (workspace.validate_button, workspace.start_button):
             assert control.isVisible()
             assert control.width() >= control.minimumSizeHint().width()
@@ -390,6 +435,8 @@ def test_setup_and_embedded_runtime_fit_small_windows_with_large_fonts(
     finally:
         window.runtime_workspace.stop_and_wait()
         window.project = None
+        window.project_file = None
+        window.runtime_workspace.configure_project(None)
         window.close()
         window.deleteLater()
         application.processEvents()
@@ -414,8 +461,10 @@ def test_workspace_switch_preserves_dirty_edits_and_individual_dock_visibility(
     before = tuple(not dock.isHidden() for dock in docks)
     builder.workspaces.setCurrentIndex(1)
     application.processEvents()
-    assert all(dock.isHidden() for dock in docks)
-    assert all(not dock.toggleViewAction().isEnabled() for dock in docks)
+    assert builder.project_dock.isVisible()
+    assert all(dock.isHidden() for dock in docks[1:])
+    assert builder.project_dock.toggleViewAction().isEnabled()
+    assert all(not dock.toggleViewAction().isEnabled() for dock in docks[1:])
     assert builder.document_toolbar.isHidden()
     assert builder.project is changed
     assert builder.project.dirty
@@ -441,9 +490,11 @@ def test_runtime_selected_before_first_show_survives_saved_dock_restoration(
 
     monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
-    seed = main_window.MainWindow()
+    seed = main_window.MainWindow(home=tmp_path / "modsim-home")
     window: main_window.MainWindow | None = None
     try:
+        _open(seed, pack_path)
+        seed.workspaces.setCurrentIndex(0)
         seed.show()
         application.processEvents()
         for dock in seed._authoring_docks:
@@ -452,13 +503,14 @@ def test_runtime_selected_before_first_show_survives_saved_dock_restoration(
         seed.close()
         assert settings.contains("windows/studio/dock_state")
 
-        window = main_window.MainWindow()
+        window = main_window.MainWindow(home=tmp_path / "modsim-home")
         _open(window, pack_path)
-        assert all(dock.isHidden() for dock in window._authoring_docks)
+        assert all(dock.isHidden() for dock in window._authoring_docks[1:])
         window.show()
         QTest.qWait(30)
         assert window.workspaces.currentIndex() == 1
-        assert all(dock.isHidden() for dock in window._authoring_docks)
+        assert window.project_dock.isVisible()
+        assert all(dock.isHidden() for dock in window._authoring_docks[1:])
         assert window.document_toolbar.isHidden()
         window.workspaces.setCurrentIndex(0)
         application.processEvents()
@@ -469,6 +521,8 @@ def test_runtime_selected_before_first_show_survives_saved_dock_restoration(
         seed.deleteLater()
         if window is not None:
             window.project = None
+            window.project_file = None
+            window.runtime_workspace.configure_project(None)
             window.close()
             window.deleteLater()
         application.processEvents()
@@ -481,8 +535,7 @@ def test_missing_view_is_actionable_and_save_cancel_preserves_unsaved_recipe(
     for recipe in project.pack.manifest.model_views:
         project = project.remove_model_view(recipe.id)
     project = project.save()
-    builder._set_project(project)
-    builder.workspaces.setCurrentIndex(1)
+    _open(builder, pack_path)
     workspace = builder.runtime_workspace
     workspace.backend.setCurrentIndex(workspace.backend.findData("mock"))
     report = workspace.validate_runtime()

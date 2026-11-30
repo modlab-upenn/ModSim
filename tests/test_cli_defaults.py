@@ -1,4 +1,4 @@
-"""Pack commands require selection; Studio can also open an empty workspace."""
+"""Pack commands keep explicit selection while Studio opens saved projects or its landing page."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from modsim_robotics import cli
 from modsim_robotics.runtime import RuntimeInspectorConfig
 from modsim_robotics.units import UnitPreferences
 from modsim_robotics.user_data import initialize_user_home, resolve_robot_pack
+from modsim_robotics_studio.project_file import StudioProjectFile
 
 runner = CliRunner()
 PACK_REQUIRED_COMMANDS = (
@@ -28,7 +29,7 @@ PACK_REQUIRED_COMMANDS = (
     ("runtime", "--backend", "mock", "--no-viewer"),
     ("run", "--gui", "--backend", "mock", "--no-viewer"),
 )
-READ_COMMANDS = (*PACK_REQUIRED_COMMANDS, ("studio",))
+READ_COMMANDS = PACK_REQUIRED_COMMANDS
 
 
 @pytest.fixture(autouse=True)
@@ -161,7 +162,7 @@ def test_studio_without_a_selector_opens_blank_without_reading_the_library(
     ) -> Path:
         raise AssertionError("Blank Studio must not resolve a pack or read its library")
 
-    monkeypatch.setattr(cli, "resolve_robot_pack", unexpected_resolution)
+    monkeypatch.setattr(cli, "resolve_studio_target", unexpected_resolution)
     arguments = ["studio"]
     if override_home:
         arguments.extend(["--home", str(selected_home)])
@@ -233,7 +234,7 @@ def test_explicit_paths_bypass_missing_config_and_resolve_once(
     assert not application_home.exists()
 
 
-@pytest.mark.parametrize("command", READ_COMMANDS)
+@pytest.mark.parametrize("command", (*READ_COMMANDS, ("studio",)))
 def test_reader_rejects_both_selector_forms(
     application_home: Path, command: tuple[str, ...]
 ) -> None:
@@ -249,7 +250,6 @@ def test_home_override_selects_the_library_for_a_named_pack(
     tmp_path: Path,
     application_home: Path,
     gui_launches: list[Path],
-    studio_homes: list[Path | None],
     command: tuple[str, ...],
 ) -> None:
     selected = initialize_user_home(tmp_path / "selected-home")
@@ -259,29 +259,25 @@ def test_home_override_selects_the_library_for_a_named_pack(
     assert result.exit_code == 0, result.output
     if gui_launches:
         assert gui_launches == [selected.starter_pack]
-    if command == ("studio",):
-        assert studio_homes == [selected.home]
     assert not application_home.exists()
 
 
-@pytest.mark.parametrize("style", ["positional", "option"])
-def test_studio_explicit_path_keeps_home_for_display_preferences(
+@pytest.mark.parametrize("style", ["positional", "project_option"])
+def test_studio_project_path_keeps_home_for_display_preferences(
     application_home: Path,
     tmp_path: Path,
-    example_pack_dir: Path,
     gui_launches: list[Path | None],
     studio_homes: list[Path | None],
     style: str,
 ) -> None:
     selected_home = tmp_path / "display-preferences"
-    selector = (
-        [str(example_pack_dir)] if style == "positional" else ["--pack", str(example_pack_dir)]
-    )
+    project = StudioProjectFile.create(tmp_path / "experiment", "Experiment")
+    selector = [str(project.root)] if style == "positional" else ["--project", str(project.path)]
 
     result = runner.invoke(cli.app, ["studio", *selector, "--home", str(selected_home)])
 
     assert result.exit_code == 0, result.output
-    assert gui_launches == [example_pack_dir]
+    assert gui_launches == [project.path]
     assert studio_homes == [selected_home]
     assert not selected_home.exists()
     assert not application_home.exists()

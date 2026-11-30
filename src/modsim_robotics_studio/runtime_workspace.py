@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -36,6 +39,7 @@ from modsim_robotics.runtime.demos import RuntimeDemo
 from modsim_robotics.units import QuantityKind, UnitError
 from modsim_robotics_studio.chrome import DetailsSection, property_group
 from modsim_robotics_studio.project import StudioProject
+from modsim_robotics_studio.project_script_editor import ProjectScriptEditor
 from modsim_robotics_studio.quantity_widgets import OptionalQuantityEdit
 from modsim_robotics_studio.runtime_launch import (
     add_default_topology_view,
@@ -45,9 +49,11 @@ from modsim_robotics_studio.runtime_launch import (
     validate_runtime_launch,
 )
 from modsim_robotics_studio.runtime_quantity import QuantitySpinBox
+from modsim_robotics_studio.studio_settings import load_studio_settings
 from modsim_robotics_studio.unit_preferences import UnitManager, units_manager
 
 if TYPE_CHECKING:
+    from modsim_robotics_studio.project_file import StudioProjectFile
     from modsim_robotics_studio.runtime_window import RuntimeInspectorWindow
 
 _LOGGER = logging.getLogger("modsim_robotics.studio.runtime_workspace")
@@ -97,6 +103,10 @@ class RuntimeWorkspace(QWidget):
     """
 
     project_changed = Signal(object)
+    project_file_changed = Signal(object)
+    pack_requested = Signal(str)
+    runtime_settings_changed = Signal()
+    run_selected = Signal(object)
     execution_active_changed = Signal(bool)
 
     def __init__(
@@ -109,11 +119,17 @@ class RuntimeWorkspace(QWidget):
     ) -> None:
         super().__init__(parent)
         self._units = units or units_manager()
+        self._studio_settings = load_studio_settings(self._units.home)
+        self._isaacsim_python_error: str | None = None
         self._project_provider = project_provider
         self._save_project = save_project
         self._pack_root: Path | None = None
         self._refreshing = False
         self._active = False
+        self._project_file: StudioProjectFile | None = None
+        self._selected_run_id: str | None = None
+        self._run_dirty = False
+        self._restoring_run = False
         self.inspector: RuntimeInspectorWindow | None = None
         self.setObjectName("RuntimeWorkspace")
         layout = QVBoxLayout(self)
@@ -124,24 +140,53 @@ class RuntimeWorkspace(QWidget):
         self.setup_page = QWidget()
         self.setup_page.setObjectName("Panel")
         setup_layout = QVBoxLayout(self.setup_page)
+        setup_body = QWidget()
+        setup_body.setMinimumWidth(0)
+        setup_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        body_layout = QVBoxLayout(setup_body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
         title = QLabel("Configure your simulation")
         title.setObjectName("SectionTitle")
-        setup_layout.addWidget(title)
+        body_layout.addWidget(title)
         self.pack_label = QLabel("Open or create a Robot Pack in the Robot Pack workspace first.")
         self.pack_label.setWordWrap(True)
-        setup_layout.addWidget(self.pack_label)
+        body_layout.addWidget(self.pack_label)
         guidance = QLabel(
             "Choose a demonstration, backend, and generated model view. "
             "Runtime validation checks this launch separately from authoring validation."
         )
         guidance.setWordWrap(True)
         guidance.setObjectName("Muted")
-        setup_layout.addWidget(guidance)
+        body_layout.addWidget(guidance)
         self.units_notice = QLabel()
         self.units_notice.setWordWrap(True)
         self.units_notice.setObjectName("Muted")
         self.units_notice.hide()
-        setup_layout.addWidget(self.units_notice)
+        body_layout.addWidget(self.units_notice)
+
+        self.project_controls = QWidget()
+        run_layout = QVBoxLayout(self.project_controls)
+        run_layout.setContentsMargins(0, 0, 0, 0)
+        run_controls = QHBoxLayout()
+        run_controls.setContentsMargins(0, 0, 0, 0)
+        run_controls.addWidget(QLabel("Saved run"))
+        self.saved_run = _choice("Saved run configuration")
+        self.saved_run.currentIndexChanged.connect(self._saved_run_changed)
+        run_controls.addWidget(self.saved_run, 1)
+        self.new_run_button = QPushButton("New")
+        self.new_run_button.clicked.connect(self._new_run)
+        self.save_run_button = QPushButton("Save")
+        self.save_run_button.clicked.connect(self.save_current_run)
+        self.delete_run_button = QPushButton("Delete")
+        self.delete_run_button.clicked.connect(self._delete_run)
+        run_actions = QHBoxLayout()
+        run_actions.addStretch(1)
+        for button in (self.new_run_button, self.save_run_button, self.delete_run_button):
+            run_actions.addWidget(button)
+        run_layout.addLayout(run_controls)
+        run_layout.addLayout(run_actions)
+        self.project_controls.hide()
+        body_layout.addWidget(self.project_controls)
 
         self.settings = QWidget()
         settings_layout = QVBoxLayout(self.settings)
@@ -154,21 +199,33 @@ class RuntimeWorkspace(QWidget):
         self.backend.setCurrentIndex(self.backend.findData("mujoco"))
         form.addRow("Backend", self.backend)
         self.isaacsim_python_row = QWidget()
-        interpreter_layout = QHBoxLayout(self.isaacsim_python_row)
+        interpreter_layout = QVBoxLayout(self.isaacsim_python_row)
         interpreter_layout.setContentsMargins(0, 0, 0, 0)
-        self.isaacsim_python = QLineEdit(os.environ.get("MODSIM_ISAACSIM_PYTHON", ""))
+        interpreter_controls = QHBoxLayout()
+        self.isaacsim_python = QLineEdit()
         self.isaacsim_python.setAccessibleName("Isaac Sim Python")
-        self.isaacsim_python.setPlaceholderText("Dedicated Isaac Sim environment's Python")
+        self.isaacsim_python.setPlaceholderText("Use ModSim default (no project override)")
         self.isaacsim_python.setToolTip(
             "Select the Python executable from the separate Isaac Sim environment. "
-            "This launch setting stays in the current Studio session. "
-            "A blank field uses MODSIM_ISAACSIM_PYTHON."
+            "Saved in this project's manifest and shared by its runs. "
+            "A blank field inherits File > ModSim settings, then MODSIM_ISAACSIM_PYTHON. "
+            "Relative project paths are resolved against the project directory."
         )
-        self.isaacsim_python.textChanged.connect(self._invalidate_readiness)
-        interpreter_layout.addWidget(self.isaacsim_python, 1)
+        self.isaacsim_python.textChanged.connect(self._isaacsim_python_changed)
+        interpreter_controls.addWidget(self.isaacsim_python, 1)
         self.isaacsim_python_browse = QPushButton("Browse")
         self.isaacsim_python_browse.clicked.connect(self._select_isaacsim_python)
-        interpreter_layout.addWidget(self.isaacsim_python_browse)
+        interpreter_controls.addWidget(self.isaacsim_python_browse)
+        self.isaacsim_python_reset = QPushButton("Use default")
+        self.isaacsim_python_reset.clicked.connect(self.isaacsim_python.clear)
+        interpreter_controls.addWidget(self.isaacsim_python_reset)
+        interpreter_layout.addLayout(interpreter_controls)
+        self.isaacsim_python_source = QLabel()
+        self.isaacsim_python_source.setTextFormat(Qt.TextFormat.PlainText)
+        self.isaacsim_python_source.setObjectName("Muted")
+        self.isaacsim_python_source.setWordWrap(True)
+        interpreter_layout.addWidget(self.isaacsim_python_source)
+        self._refresh_isaacsim_python_source()
         form.addRow("Isaac Sim Python", self.isaacsim_python_row)
         self._simulation_form = form
         form.setRowVisible(self.isaacsim_python_row, False)
@@ -177,6 +234,26 @@ class RuntimeWorkspace(QWidget):
             self.demo.addItem(demo.value.replace("_", " ").capitalize(), demo.value)
         self.demo.setCurrentIndex(self.demo.findData(RuntimeDemo.DOCK_UNDOCK.value))
         form.addRow("Demonstration", self.demo)
+        self.execution_mode = _choice("Execution mode")
+        self.execution_mode.addItem("Built-in demonstration", "demo")
+        self.execution_mode.addItem("Project script", "script")
+        self.execution_mode.currentIndexChanged.connect(self._execution_mode_changed)
+        form.addRow("Execution mode", self.execution_mode)
+        form.setRowVisible(self.execution_mode, False)
+        self.script_row = QWidget()
+        script_layout = QHBoxLayout(self.script_row)
+        script_layout.setContentsMargins(0, 0, 0, 0)
+        self.script = _choice("Project simulation script")
+        self.script.currentIndexChanged.connect(self._settings_changed)
+        script_layout.addWidget(self.script, 1)
+        self.new_script_button = QPushButton("New script")
+        self.new_script_button.clicked.connect(lambda: self.edit_project_script())
+        self.edit_script_button = QPushButton("Edit")
+        self.edit_script_button.clicked.connect(self._edit_selected_script)
+        script_layout.addWidget(self.new_script_button)
+        script_layout.addWidget(self.edit_script_button)
+        form.addRow("Script", self.script_row)
+        form.setRowVisible(self.script_row, False)
         self.module_type = _choice("Module type")
         form.addRow("Module type", self.module_type)
         self.model_view = _choice("Model view")
@@ -235,16 +312,12 @@ class RuntimeWorkspace(QWidget):
         defaults.clicked.connect(self._apply_defaults)
         settings_layout.addWidget(defaults)
         settings_layout.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(self.settings)
-        setup_layout.addWidget(scroll, 1)
+        body_layout.addWidget(self.settings)
 
         self.readiness_label = QLabel("Runtime has not been validated")
         self.readiness_label.setWordWrap(True)
         self.readiness_label.setObjectName("ValidationSummary")
-        setup_layout.addWidget(self.readiness_label)
+        body_layout.addWidget(self.readiness_label)
         self.readiness = QPlainTextEdit()
         self.readiness.setReadOnly(True)
         self.readiness.setMaximumHeight(150)
@@ -252,7 +325,12 @@ class RuntimeWorkspace(QWidget):
             "Validation checks simulation metadata, the selected backend, "
             "demonstration, and model-view builder. Backend initialization happens on Start."
         )
-        setup_layout.addWidget(self.readiness)
+        body_layout.addWidget(self.readiness)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(setup_body)
+        setup_layout.addWidget(scroll, 1)
         actions = QHBoxLayout()
         self.validate_button = QPushButton("Validate runtime")
         self.start_button = QPushButton("Start simulation")
@@ -294,7 +372,7 @@ class RuntimeWorkspace(QWidget):
             self.fixed_connector,
             self.moving_connector,
         ):
-            combo.currentIndexChanged.connect(self._invalidate_readiness)
+            combo.currentIndexChanged.connect(self._settings_changed)
         for spin in (
             self.duration,
             self.speed,
@@ -304,11 +382,13 @@ class RuntimeWorkspace(QWidget):
             self.orientation,
             self.approach,
         ):
-            spin.valueChanged.connect(self._invalidate_readiness)
+            spin.valueChanged.connect(self._settings_changed)
+            if isinstance(spin, QuantitySpinBox):
+                spin.lineEdit().textEdited.connect(self._settings_changed)
         for check in (self.viewer, self.gravity, self.ground):
-            check.toggled.connect(self._invalidate_readiness)
+            check.toggled.connect(self._settings_changed)
         for field in (self.gap, self.undock_at, self.retract):
-            field.textChanged.connect(self._invalidate_readiness)
+            field.textChanged.connect(self._settings_changed)
         self._units.changed.connect(self._refresh_units)
         self.refresh_project()
 
@@ -358,6 +438,398 @@ class RuntimeWorkspace(QWidget):
         """Return whether a simulation still owns execution resources."""
         return self._active
 
+    @property
+    def has_unsaved_runtime_changes(self) -> bool:
+        """Report edits that have not been captured in a named run.
+
+        Returns:
+            Whether saving the project must first capture the active form.
+        """
+        return self._run_dirty or self._isaacsim_python_error is not None
+
+    @property
+    def selected_run_id(self) -> str | None:
+        """Return the selected saved run ID, or None for an unnamed configuration."""
+        return self._selected_run_id
+
+    def configure_project(self, project_file: StudioProjectFile | None) -> None:
+        """Attach a saved project while preserving drafts when its snapshot changes.
+
+        Args:
+            project_file: Project manifest snapshot, or None to detach the project.
+        """
+        same_project = (
+            self._project_file is not None
+            and project_file is not None
+            and self._project_file.path == project_file.path
+        )
+        self._project_file = project_file
+        self.project_controls.setVisible(project_file is not None)
+        self._simulation_form.setRowVisible(self.execution_mode, project_file is not None)
+        if not same_project:
+            self._selected_run_id = None
+            self._run_dirty = False
+        elif project_file is not None and self._selected_run_id not in project_file.runs:
+            self._selected_run_id = None
+        refreshing = self._refreshing
+        self._refreshing = True
+        try:
+            self.isaacsim_python.setText(
+                project_file.settings.isaacsim_python or "" if project_file is not None else ""
+            )
+            self._isaacsim_python_error = None
+            self._refresh_isaacsim_python_source()
+            self._refresh_saved_runs()
+            self._refresh_scripts()
+            if project_file is None:
+                self.execution_mode.setCurrentIndex(0)
+            self._execution_mode_changed()
+        finally:
+            self._refreshing = refreshing
+        if project_file is not None and not same_project:
+            selected = project_file.default_run or next(iter(project_file.runs), None)
+            if selected is not None:
+                self.select_saved_run(selected)
+
+    def _refresh_saved_runs(self) -> None:
+        blocked = self.saved_run.blockSignals(True)
+        self.saved_run.clear()
+        self.saved_run.addItem("Unsaved configuration", None)
+        if self._project_file is not None:
+            for identifier in self._project_file.runs:
+                name = self._project_file.load_run(identifier).name
+                self.saved_run.addItem(name, identifier)
+        self.saved_run.setCurrentIndex(max(0, self.saved_run.findData(self._selected_run_id)))
+        self.saved_run.blockSignals(blocked)
+        available = self._project_file is not None and not self._active
+        self.project_controls.setEnabled(available)
+        self.new_run_button.setEnabled(available and self._project_provider() is not None)
+        self.save_run_button.setEnabled(available and self._project_provider() is not None)
+        self.delete_run_button.setEnabled(available and self._selected_run_id is not None)
+
+    def _refresh_scripts(self, selected: str | None = None) -> None:
+        selected = self.script.currentData() if selected is None else selected
+        blocked = self.script.blockSignals(True)
+        self.script.clear()
+        self.script.addItem("Select a project script", None)
+        if self._project_file is not None:
+            for path in self._project_file.script_paths:
+                relative = path.relative_to(self._project_file.root).as_posix()
+                self.script.addItem(relative, relative)
+            if selected is not None and self.script.findData(selected) < 0:
+                self.script.addItem(f"{selected} (unavailable)", selected)
+        self.script.setCurrentIndex(max(0, self.script.findData(selected)))
+        self.script.blockSignals(blocked)
+
+    def _execution_mode_changed(self, *_args: object) -> None:
+        scripting = self._project_file is not None and self.execution_mode.currentData() == "script"
+        self.demo.setEnabled(not scripting)
+        self._simulation_form.setRowVisible(self.script_row, scripting)
+        self.edit_script_button.setEnabled(scripting and self.script.currentData() is not None)
+        self._settings_changed()
+
+    def _settings_changed(self, *_args: object) -> None:
+        if self._refreshing or self._restoring_run:
+            return
+        self._invalidate_readiness()
+        self.edit_script_button.setEnabled(self.script.currentData() is not None)
+        if self._project_file is not None:
+            self._run_dirty = True
+            self.runtime_settings_changed.emit()
+
+    def _saved_run_changed(self, *_args: object) -> None:
+        identifier = self.saved_run.currentData()
+        if identifier is not None and identifier != self._selected_run_id:
+            self.select_saved_run(identifier)
+        elif identifier is None and self._selected_run_id is not None:
+            if self._confirm_run_change():
+                self._selected_run_id = None
+                self._run_dirty = False
+                self.run_selected.emit(None)
+            self._refresh_saved_runs()
+
+    def _confirm_run_change(self) -> bool:
+        if not self._run_dirty:
+            return True
+        choice = QMessageBox.question(
+            self,
+            "Unsaved run configuration",
+            "Keep the current run settings in the project before switching?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if choice == QMessageBox.StandardButton.Cancel:
+            return False
+        if choice == QMessageBox.StandardButton.Save:
+            try:
+                return self.capture_active_run() is not None
+            except (OSError, ValueError) as error:
+                self._project_error(error)
+                return False
+        return True
+
+    def select_saved_run(self, identifier: str) -> bool:
+        """Restore a named run after requesting its pack from the Studio shell.
+
+        Args:
+            identifier: Existing project run ID.
+
+        Returns:
+            Whether the run was restored. Cancellation keeps the previous form.
+        """
+        project_file = self._project_file
+        if project_file is None or self._active:
+            return False
+        if identifier == self._selected_run_id:
+            return True
+        if not self._confirm_run_change():
+            self._refresh_saved_runs()
+            return False
+        # A Save choice above may have replaced the immutable project snapshot.
+        project_file = self._project_file
+        assert project_file is not None
+        try:
+            run = project_file.load_run(identifier)
+            pack_path = project_file.resolve_pack(run.robot_pack)
+            self._restoring_run = True
+            try:
+                project = self._project_provider()
+                if project is None or project.loaded.root.resolve() != pack_path.resolve():
+                    self.pack_requested.emit(run.robot_pack)
+                project = self._project_provider()
+                if project is None or project.loaded.root.resolve() != pack_path.resolve():
+                    self._refresh_saved_runs()
+                    return False
+                self.refresh_project()
+                self._apply_saved_config(run.to_runtime_config(pack_path), run.script)
+            finally:
+                self._restoring_run = False
+        except (OSError, ValueError, KeyError) as error:
+            self._project_error(error)
+            self._refresh_saved_runs()
+            return False
+        self._selected_run_id = identifier
+        self._run_dirty = False
+        self._project_file = (
+            project_file
+            if project_file.default_run == identifier
+            else project_file.with_default_run(identifier)
+        )
+        self._refresh_saved_runs()
+        self.project_file_changed.emit(self._project_file)
+        self.run_selected.emit(identifier)
+        self._invalidate_readiness()
+        return True
+
+    @staticmethod
+    def _set_choice(field: QComboBox, value: str | None) -> None:
+        index = field.findData(value)
+        if index < 0:
+            field.addItem(
+                "Automatic / pack default" if value is None else f"{value} (unavailable)", value
+            )
+            index = field.count() - 1
+        field.setCurrentIndex(index)
+
+    def _apply_saved_config(self, config: RuntimeInspectorConfig, script: str | None) -> None:
+        self._refreshing = True
+        try:
+            self._set_choice(self.backend, config.backend)
+            self._set_choice(self.demo, config.demo.value)
+            self._set_choice(self.module_type, config.module_type)
+            self._refresh_connectors()
+            self._set_choice(self.model_view, config.view_id)
+            self._set_choice(self.fixed_connector, config.fixed_connector)
+            self._set_choice(self.moving_connector, config.moving_connector)
+            for field, value in (
+                (self.duration, config.duration_s),
+                (self.speed, config.real_time_factor),
+                (self.timestep, config.dt_s),
+                (self.publish_hz, config.publish_hz),
+                (self.initial_height, config.height_m),
+                (self.orientation, config.orientation_rad),
+                (self.approach, config.approach_m_s),
+            ):
+                field.setValue(value)
+            self.gravity.setChecked(config.gravity)
+            self.ground.setChecked(config.ground)
+            self.viewer.setChecked(config.viewer_enabled)
+            for field, value in (
+                (self.gap, config.connector_gap_m),
+                (self.undock_at, config.undock_at_s),
+                (self.retract, config.retract_m_s),
+            ):
+                field.set_value_si(value)
+            self._refresh_scripts(script)
+            if script is None:
+                self.script.setCurrentIndex(0)
+            self.execution_mode.setCurrentIndex(1 if script is not None else 0)
+            self._update_backend_controls()
+        finally:
+            self._refreshing = False
+        self._execution_mode_changed()
+
+    def _current_pack_reference(self) -> str:
+        project = self._project_provider()
+        project_file = self._project_file
+        if project is None or project_file is None:
+            raise ValueError("Open a project Robot Pack before saving a run.")
+        if self._selected_run_id is not None and self._selected_run_id in project_file.runs:
+            selected = project_file.load_run(self._selected_run_id).robot_pack
+            if project_file.resolve_pack(selected).resolve() == project.loaded.root.resolve():
+                return selected
+        for identifier in project_file.robot_packs:
+            if project_file.resolve_pack(identifier).resolve() == project.loaded.root.resolve():
+                return identifier
+        raise ValueError("Add the current Robot Pack to this project before saving a run.")
+
+    def _ask_run_name(self) -> tuple[str, str] | None:
+        name, accepted = QInputDialog.getText(self, "New run configuration", "Run name")
+        if not accepted or not name.strip():
+            return None
+        identifier = re.sub(r"[^a-z0-9_]+", "_", name.strip().lower()).strip("_")
+        if not identifier or not identifier[0].isalpha():
+            raise ValueError("A run name must start with a letter.")
+        assert self._project_file is not None
+        if identifier in self._project_file.runs:
+            raise ValueError(f"A run named '{identifier}' already exists.")
+        return identifier, name.strip()
+
+    def capture_active_run(self) -> StudioProjectFile | None:
+        """Stage pending form edits in the project without writing files.
+
+        Returns:
+            The current immutable project snapshot, or None when no project is
+            attached or naming a new run was cancelled.
+
+        Raises:
+            ValueError: The form or selected pack/script cannot be saved.
+            OSError: A referenced project document cannot be read.
+        """
+        if self._isaacsim_python_error is not None:
+            raise ValueError(self._isaacsim_python_error)
+        if self._project_file is None or not self._run_dirty:
+            return self._project_file
+        identifier = self._selected_run_id
+        name = None
+        if identifier is None:
+            selected = self._ask_run_name()
+            if selected is None:
+                return None
+            identifier, name = selected
+        updated = self._project_file.save_run(
+            identifier,
+            self.launch_config(),
+            robot_pack=self._current_pack_reference(),
+            script=self.script.currentData()
+            if self.execution_mode.currentData() == "script"
+            else None,
+            name=name,
+        )
+        self._project_file = updated
+        self._selected_run_id = identifier
+        self._run_dirty = False
+        self._refresh_saved_runs()
+        self.project_file_changed.emit(updated)
+        self.run_selected.emit(identifier)
+        return updated
+
+    def _new_run(self) -> None:
+        if self._project_file is None or self._active or not self._confirm_run_change():
+            return
+        try:
+            selected = self._ask_run_name()
+            if selected is None:
+                return
+            identifier, name = selected
+            updated = self._project_file.save_run(
+                identifier,
+                self.launch_config(),
+                robot_pack=self._current_pack_reference(),
+                name=name,
+            )
+            self._selected_run_id = identifier
+            self._run_dirty = False
+            self._project_file = updated
+            self._refresh_saved_runs()
+            self.project_file_changed.emit(updated)
+            self.run_selected.emit(identifier)
+        except (OSError, ValueError) as error:
+            self._project_error(error)
+
+    def save_current_run(self) -> None:
+        """Explicitly save the selected run and its project manifest atomically."""
+        if self._project_file is None or self._active:
+            return
+        try:
+            if self._selected_run_id is None:
+                self._run_dirty = True
+            updated = self.capture_active_run()
+            if updated is not None:
+                self._project_file = updated.save()
+                self.project_file_changed.emit(self._project_file)
+                self.readiness_label.setText("Run configuration saved")
+        except (OSError, ValueError) as error:
+            self._project_error(error)
+
+    def _delete_run(self) -> None:
+        if self._project_file is None or self._selected_run_id is None or self._active:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Delete run configuration",
+                f"Delete '{self._selected_run_id}'?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        try:
+            self._project_file = self._project_file.delete_run(self._selected_run_id).save()
+            self._selected_run_id = None
+            self._run_dirty = False
+            self._refresh_saved_runs()
+            self.project_file_changed.emit(self._project_file)
+            self.run_selected.emit(None)
+        except (OSError, ValueError) as error:
+            self._project_error(error)
+
+    def _edit_selected_script(self) -> None:
+        selected = self.script.currentData()
+        if selected is not None:
+            self.edit_project_script(Path(selected))
+
+    def edit_project_script(self, path: Path | None = None) -> None:
+        """Open a syntax-checking editor; saving never executes project code.
+
+        Args:
+            path: Existing absolute/project-relative source, or None for a new script.
+        """
+        if self._project_file is None or self._active:
+            return
+        try:
+            editor = ProjectScriptEditor(self._project_file.root, path, self)
+            if editor.exec() == QDialog.DialogCode.Accepted and editor.saved_path is not None:
+                relative = editor.saved_path.relative_to(self._project_file.root).as_posix()
+                self._refresh_scripts(relative)
+                if self._project_provider() is not None:
+                    self.execution_mode.setCurrentIndex(1)
+                    self._settings_changed()
+                else:
+                    self._invalidate_readiness()
+                self.project_file_changed.emit(self._project_file)
+        except (OSError, ValueError) as error:
+            self._project_error(error)
+
+    def _project_error(self, error: Exception) -> None:
+        self.readiness_label.setText("Project configuration needs attention")
+        self._set_readiness_state("error")
+        self.readiness.setPlainText(str(error))
+
     def _size_current_page(self, *_args: object) -> None:
         for index in range(self.pages.count()):
             page = self.pages.widget(index)
@@ -377,10 +849,19 @@ class RuntimeWorkspace(QWidget):
         self.validate_button.setEnabled(project is not None and not self._active)
         self.start_button.setEnabled(project is not None and not self._active)
         if project is None:
+            self._pack_root = None
+            self.pack_label.setText(
+                "Open or create a Robot Pack in the Robot Pack workspace first."
+            )
             return
         self.pack_label.setText(f"{project.pack.manifest.name}  ·  {project.loaded.root}")
         new_pack = project.loaded.root != self._pack_root
         if new_pack:
+            if self._project_file is not None and not self._restoring_run:
+                self._selected_run_id = None
+                self._run_dirty = False
+                self._refresh_saved_runs()
+                self.run_selected.emit(None)
             self._pack_root = project.loaded.root
             self._discard_inspector()
             self.pages.setCurrentWidget(self.setup_page)
@@ -391,7 +872,9 @@ class RuntimeWorkspace(QWidget):
             self.module_type.clear()
             for module_id_value in project.pack.hardware_catalog.module_types:
                 self.module_type.addItem(module_id_value, module_id_value)
-            if not new_pack and self.module_type.findData(module_id) >= 0:
+            if not new_pack and self._project_file is not None:
+                self._set_choice(self.module_type, module_id)
+            elif not new_pack and self.module_type.findData(module_id) >= 0:
                 self.module_type.setCurrentIndex(self.module_type.findData(module_id))
             self.model_view.clear()
             recipes = runtime_recipes(project.pack)
@@ -400,23 +883,37 @@ class RuntimeWorkspace(QWidget):
             for recipe in recipes:
                 self.model_view.addItem(f"{recipe.name or recipe.id} ({recipe.builder})", recipe.id)
             preferred = next((recipe.id for recipe in recipes if recipe.default), None)
-            selected = (
-                view_id if not new_pack and self.model_view.findData(view_id) >= 0 else preferred
-            )
-            if self.model_view.findData(selected) >= 0:
-                self.model_view.setCurrentIndex(self.model_view.findData(selected))
+            if not new_pack and self._project_file is not None:
+                self._set_choice(self.model_view, view_id)
+            else:
+                selected = (
+                    view_id
+                    if not new_pack and self.model_view.findData(view_id) >= 0
+                    else preferred
+                )
+                if self.model_view.findData(selected) >= 0:
+                    self.model_view.setCurrentIndex(self.model_view.findData(selected))
         finally:
             self._refreshing = False
         self._refresh_connectors()
-        if new_pack:
+        if new_pack and not self._restoring_run:
             self._apply_defaults()
         self._invalidate_readiness()
 
     def _refresh_connectors(self) -> None:
         project = self._project_provider()
         module_id = self.module_type.currentData()
+        if (
+            project is not None
+            and self._project_file is not None
+            and module_id is None
+            and len(project.pack.hardware_catalog.module_types) == 1
+        ):
+            module_id = next(iter(project.pack.hardware_catalog.module_types))
         module = (
-            None if project is None else project.pack.hardware_catalog.module_types.get(module_id)
+            None
+            if project is None or module_id is None
+            else project.pack.hardware_catalog.module_types.get(module_id)
         )
         for combo in (self.fixed_connector, self.moving_connector):
             selected = combo.currentData()
@@ -426,12 +923,14 @@ class RuntimeWorkspace(QWidget):
             if module is not None:
                 for connector in module.connectors:
                     combo.addItem(connector.id, connector.id)
-            if combo.findData(selected) >= 0:
+            if self._project_file is not None:
+                self._set_choice(combo, selected)
+            elif combo.findData(selected) >= 0:
                 combo.setCurrentIndex(combo.findData(selected))
             combo.blockSignals(blocked)
 
     def _apply_defaults(self, *_args: object) -> None:
-        if self._refreshing:
+        if self._refreshing or self._restoring_run:
             return
         project = self._project_provider()
         if project is None:
@@ -465,6 +964,9 @@ class RuntimeWorkspace(QWidget):
         self._invalidate_readiness()
 
     def _backend_changed(self, *_args: object) -> None:
+        if self._refreshing or self._restoring_run:
+            self._update_backend_controls()
+            return
         # Comparing engines should preserve the user's scenario and tuning.
         # Only changing the demonstration or explicitly resetting replaces them.
         native_viewer = runtime_has_native_viewer(self.backend.currentData())
@@ -490,17 +992,75 @@ class RuntimeWorkspace(QWidget):
         )
 
         selected = _select_path(
-            self, "Select Isaac Sim Python", self.isaacsim_python.text().strip()
+            self, "Select Isaac Sim Python", self._selected_isaacsim_python() or ""
         )
         if selected:
             self.isaacsim_python.setText(selected)
 
     def _isaacsim_python_override(self) -> str | None:
-        return (
-            self.isaacsim_python.text().strip() or None
-            if self.backend.currentData() == "isaacsim"
-            else None
-        )
+        if self.backend.currentData() != "isaacsim":
+            return None
+        if self._isaacsim_python_error is not None:
+            raise ValueError(self._isaacsim_python_error)
+        return self._selected_isaacsim_python()
+
+    def _selected_isaacsim_python(self) -> str | None:
+        selected = self.isaacsim_python.text().strip()
+        base = self._project_file.root if self._project_file is not None else self._units.home
+        if not selected:
+            selected = self._studio_settings.isaacsim_python or ""
+            base = self._units.home
+        if not selected:
+            # Leave environment selection to the backend resolver, as in CLI launches.
+            return None
+        try:
+            path = Path(selected).expanduser()
+        except RuntimeError as error:
+            raise ValueError(f"Cannot expand Isaac Sim Python path: {selected}") from error
+        return str(path if path.is_absolute() else (base / path).absolute())
+
+    def _refresh_isaacsim_python_source(self) -> None:
+        override = self.isaacsim_python.text().strip()
+        self.isaacsim_python_reset.setEnabled(bool(override))
+        if self._isaacsim_python_error is not None:
+            text = self._isaacsim_python_error
+        elif override or self._studio_settings.isaacsim_python:
+            source = "Project override" if override else "Using ModSim default"
+            try:
+                text = f"{source}: {self._selected_isaacsim_python()}"
+            except ValueError as error:
+                text = f"{source}: {error}"
+        elif environment := os.environ.get("MODSIM_ISAACSIM_PYTHON", "").strip():
+            text = f"Using MODSIM_ISAACSIM_PYTHON: {environment}"
+        else:
+            text = "No interpreter configured. Set a project override or File > ModSim settings."
+        self.isaacsim_python_source.setText(text)
+
+    def _isaacsim_python_changed(self) -> None:
+        if self._refreshing:
+            return
+        self._isaacsim_python_error = None
+        if self._project_file is not None:
+            try:
+                updated = self._project_file.with_isaacsim_python(self.isaacsim_python.text())
+            except ValueError as error:
+                self._isaacsim_python_error = str(error)
+            else:
+                self._project_file = updated
+                self.project_file_changed.emit(updated)
+        self._refresh_isaacsim_python_source()
+        self._invalidate_readiness()
+        self.runtime_settings_changed.emit()
+
+    def refresh_studio_settings(self) -> None:
+        """Reload this ModSim home's saved defaults without changing project overrides.
+
+        Refreshes the effective interpreter notice and invalidates launch readiness.
+        An already running simulation retains its originally selected interpreter.
+        """
+        self._studio_settings = load_studio_settings(self._units.home)
+        self._refresh_isaacsim_python_source()
+        self._invalidate_readiness()
 
     def launch_config(self) -> RuntimeInspectorConfig:
         """Return the form's literal launch request, with SI units throughout.
@@ -511,6 +1071,12 @@ class RuntimeWorkspace(QWidget):
         project = self._project_provider()
         if project is None:
             raise ValueError("Open or create a Robot Pack first")
+        script_path = None
+        if self.execution_mode.currentData() == "script" and self._project_file is not None:
+            selected = self.script.currentData()
+            if selected is None:
+                raise ValueError("Create or select a project simulation script first.")
+            script_path = self._project_file.resolve_script(selected)
         return replace(
             runtime_config_defaults(project.loaded.root),
             demo=RuntimeDemo(self.demo.currentData()),
@@ -532,6 +1098,7 @@ class RuntimeWorkspace(QWidget):
             approach_m_s=self.approach.value_si(),
             undock_at_s=_optional_number(self.undock_at, "Undock time"),
             retract_m_s=_optional_number(self.retract, "Retraction speed"),
+            script_path=script_path,
         )
 
     def add_topology_view(self) -> None:
@@ -656,17 +1223,18 @@ class RuntimeWorkspace(QWidget):
             self.inspector.execution_finished.connect(self._execution_finished)
             self.inspector.execution_failed.connect(self._execution_failed)
             self.inspector_layout.addWidget(self.inspector)
+            execution = config.demo.value if config.script_path is None else config.script_path.stem
             self.run_label.setText(
-                f"{project.pack.manifest.name} · {config.backend} · {config.demo.value} · "
+                f"{project.pack.manifest.name} · {config.backend} · {execution} · "
                 "Saved pack snapshot; authoring edits apply on the next launch."
             )
             self.pages.setCurrentWidget(self.live_page)
             self._set_active(True)
             _LOGGER.info(
-                "Starting embedded runtime pack=%s backend=%s demo=%s view=%s",
+                "Starting embedded runtime pack=%s backend=%s execution=%s view=%s",
                 config.pack_path,
                 config.backend,
-                config.demo.value,
+                execution,
                 config.view_id,
             )
             self.inspector.start()
@@ -690,6 +1258,7 @@ class RuntimeWorkspace(QWidget):
         self.settings.setEnabled(not active)
         self.validate_button.setEnabled(not active)
         self.start_button.setEnabled(not active)
+        self.project_controls.setEnabled(not active)
         self.execution_active_changed.emit(active)
 
     def _execution_finished(self) -> None:
@@ -727,6 +1296,43 @@ class RuntimeWorkspace(QWidget):
         if stopped:
             self._set_active(False)
         return stopped
+
+    def reset_project(self) -> bool:
+        """Release execution and clear the previous project's Inspector and form.
+
+        Returns:
+            True after all execution resources are released and project state
+            is cleared. False leaves the current Inspector in place for retry.
+
+        Raises:
+            RuntimeError: The previous Inspector still owns execution resources.
+        """
+        if not self.stop_and_wait():
+            return False
+        self._discard_inspector()
+        self.configure_project(None)
+        self._pack_root = None
+        self.run_label.clear()
+        self.readiness.clear()
+        self.readiness_label.setText("Open a project and choose a robot to configure a run.")
+        self._set_readiness_state("")
+        self.pages.setCurrentWidget(self.setup_page)
+        self._refreshing = True
+        try:
+            for choice in (
+                self.module_type,
+                self.model_view,
+                self.fixed_connector,
+                self.moving_connector,
+            ):
+                choice.clear()
+        finally:
+            self._refreshing = False
+        self.pack_label.setText("Open a project and choose a Robot Pack first.")
+        self.settings.setEnabled(False)
+        self.validate_button.setEnabled(False)
+        self.start_button.setEnabled(False)
+        return True
 
 
 __all__ = ["RuntimeWorkspace"]

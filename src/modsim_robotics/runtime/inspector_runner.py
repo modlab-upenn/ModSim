@@ -89,6 +89,12 @@ from modsim_robotics.runtime.requirements import (
     describe_backend_problems,
     engine_tuning,
 )
+from modsim_robotics.runtime.script_scenario import (
+    RuntimeScript,
+    RuntimeScriptError,
+    load_runtime_script,
+    validate_script_path,
+)
 from modsim_robotics.runtime.session import RuntimeSession
 
 _LOGGER = logging.getLogger("modsim_robotics.runtime_inspector")
@@ -157,7 +163,9 @@ class RuntimeInspectorConfig:
     ``viewer_enabled`` selects presentation/execution topology for a client;
     the Qt-free runner deliberately ignores it. Connector names are
     module-local Robot Pack IDs. When both are omitted, the first declared
-    connector whose type is self-compatible is selected.
+    connector whose type is self-compatible is selected. An absolute script_path
+    selects a project script instead of demo; it is imported only by create()
+    after an explicit Start request in the owning runtime thread or process.
     """
 
     pack_path: Path
@@ -180,6 +188,7 @@ class RuntimeInspectorConfig:
     publish_hz: float = 20.0
     viewer_enabled: bool = False
     real_time_factor: float = 1.0
+    script_path: Path | None = None
 
 
 @dataclass(slots=True)
@@ -196,6 +205,7 @@ class RuntimeInspectorRunner:
     _factory: ModelViewFactory = field(default_factory=ModelViewFactory)
     _event_cursor: int = 0
     _closed: bool = False
+    _script: RuntimeScript | None = None
 
     @classmethod
     def create(
@@ -209,6 +219,9 @@ class RuntimeInspectorRunner:
 
         Args:
             config: Complete launch request with canonical SI physics settings.
+                A script_path imports and executes that local file here, using
+                build_scene(pack, config) and build_scenario(session, config),
+                rather than selecting a packaged demonstration.
             status_callback: Optional observer for human-readable setup progress.
             backend_adapter: Optional fresh adapter configured by its execution
                 host. Its backend name must match ``config.backend``. The host
@@ -227,6 +240,9 @@ class RuntimeInspectorRunner:
         Raises:
             RuntimeInspectorSetupError: Configuration, pack readiness, model view,
                 or injected backend identity is invalid, or Isaac has no host adapter.
+            RuntimeScriptError: A selected script cannot import or produce its
+                scene/scenario. The error identifies the source path; any loaded
+                backend and run-specific script module are cleaned up.
             modsim_robotics.backends.base.BackendError: Engine construction or
                 scene loading fails. A loaded adapter is cleaned up on failure.
             AssertionError: A packaged demonstration violates an internal setup invariant.
@@ -249,6 +265,8 @@ class RuntimeInspectorRunner:
             raise RuntimeInspectorSetupError("Robot Pack is not simulation-ready. " + details)
 
         pack = loaded.pack
+        if config.script_path is not None:
+            return _create_script_runner(cls, loaded, config, report_status, backend_adapter)
         module_type = resolve_runtime_module_type(pack, config.module_type)
         demo = _resolve_demo(config.demo)
         requested_view = config.view_id
@@ -569,8 +587,23 @@ class RuntimeInspectorRunner:
 
     @property
     def execution_finished(self) -> bool:
-        """Whether the scenario has reported a terminal result to the interactive host."""
-        return self.scenario.status.phase.value in {"complete", "failed"}
+        """Return whether the scenario has reported a terminal result.
+
+        Returns:
+            True for complete or failed scenario status, independent of whether
+            the native viewer remains open for inspection.
+
+        Raises:
+            RuntimeScriptError: A selected script cannot provide its live status.
+        """
+        try:
+            return self.scenario.status.phase.value in {"complete", "failed"}
+        except (Exception, SystemExit) as error:
+            if self.config.script_path is None:
+                raise
+            raise RuntimeScriptError(
+                f"Runtime script '{self.config.script_path}' status failed: {error}"
+            ) from error
 
     @property
     def event_cursor(self) -> int:
@@ -583,13 +616,56 @@ class RuntimeInspectorRunner:
         return self._closed
 
     def step(self) -> tuple[Event, ...]:
-        """Advance one configured physics/scenario step."""
+        """Advance one configured physics/scenario step.
+
+        Returns:
+            Canonical lifecycle events returned by the scenario's step.
+
+        Raises:
+            RuntimeError: The runner has already shut down.
+            RuntimeScriptError: A custom script step fails or returns values
+                outside the tuple-of-events protocol; includes the source path.
+        """
         self._require_open()
-        return self.scenario.step()
+        try:
+            events = cast(Callable[[], object], self.scenario.step)()
+            if self._script is not None and (
+                not isinstance(events, tuple)
+                or not all(isinstance(event, Event) for event in cast(tuple[object, ...], events))
+            ):
+                raise RuntimeScriptError("step() must return a tuple of canonical Event values.")
+            return cast(tuple[Event, ...], events)
+        except (Exception, SystemExit) as error:
+            if self.config.script_path is None:
+                raise
+            raise RuntimeScriptError(
+                f"Runtime script '{self.config.script_path}' step failed: {error}"
+            ) from error
 
     def frame(self) -> RuntimeInspectorFrame:
-        """Build one immutable frame and atomically advance its event cursor."""
+        """Build one immutable frame and atomically advance its event cursor.
+
+        Returns:
+            Measured model view, metrics, lossless event delta, and scenario
+            status from the same exclusively owned runtime session.
+
+        Raises:
+            RuntimeError: The runner has already shut down.
+            RuntimeScriptError: A selected script cannot provide status or
+                planning data suitable for a frame; includes its source path.
+        """
         self._require_open()
+        try:
+            return self._build_frame()
+        except (Exception, SystemExit) as error:
+            if self.config.script_path is None:
+                raise
+            raise RuntimeScriptError(
+                f"Runtime script '{self.config.script_path}' frame failed: {error}"
+            ) from error
+
+    def _build_frame(self) -> RuntimeInspectorFrame:
+        """Project the current session and optional planner through its recipe."""
         snapshot = (
             self.scenario.planning_snapshot
             if isinstance(self.scenario, RuntimePlanningScenario)
@@ -624,11 +700,15 @@ class RuntimeInspectorRunner:
         return frame
 
     def shutdown(self) -> None:
-        """Release the backend exactly once."""
+        """Release the backend once and discard this run's imported script module."""
         if self._closed:
             return
         self._closed = True
-        self.session.shutdown()
+        try:
+            self.session.shutdown()
+        finally:
+            if self._script is not None:
+                self._script.close()
 
     def _require_open(self) -> None:
         if self._closed:
@@ -640,7 +720,9 @@ def validate_runtime_inspector_config(config: RuntimeInspectorConfig) -> None:
 
     Args:
         config: Literal launch request in canonical SI units. Demo-specific
-            restrictions are checked before general numeric constraints.
+            restrictions are checked before general numeric constraints. With a
+            script_path, only its local file path, numeric settings, and world
+            capabilities are checked; the script is never imported here.
 
     Raises:
         RuntimeInspectorSetupError: The backend, paired connector selection,
@@ -648,6 +730,17 @@ def validate_runtime_inspector_config(config: RuntimeInspectorConfig) -> None:
     """
     if not config.backend.strip():
         raise RuntimeInspectorSetupError("backend must not be empty")
+    if config.script_path is not None:
+        try:
+            validate_script_path(config.script_path)
+            capabilities = backend_capabilities(config.backend)
+        except (RuntimeScriptError, BackendError) as error:
+            raise RuntimeInspectorSetupError(str(error)) from error
+        _validate_runtime_numeric_fields(config)
+        problems = capabilities.world_support_problems(runtime_world_settings(config))
+        if problems:
+            raise RuntimeInspectorSetupError("; ".join(problems))
+        return
     if (config.fixed_connector is None) != (config.moving_connector is None):
         raise RuntimeInspectorSetupError(
             "fixed_connector and moving_connector must be supplied together"
@@ -1111,6 +1204,45 @@ def runtime_world_settings(config: RuntimeInspectorConfig) -> WorldSettings:
     )
 
 
+def _create_script_runner(
+    runner_type: type[RuntimeInspectorRunner],
+    loaded: LoadedRobotPack,
+    config: RuntimeInspectorConfig,
+    report_status: StatusCallback,
+    backend_adapter: BackendAdapter | None,
+) -> RuntimeInspectorRunner:
+    """Create a custom run in this execution owner, with failure cleanup."""
+    assert config.script_path is not None
+    recipe = resolve_runtime_recipe(loaded.pack, config.view_id)
+    report_status(f"Loading runtime script {config.script_path}…")
+    script = load_runtime_script(config.script_path)
+    session: RuntimeSession | None = None
+    try:
+        scene = script.build_scene(loaded.pack, config)
+        report_status(f"Starting {config.backend} backend…")
+        session = _create_session(loaded, scene, config, backend_adapter=backend_adapter)
+        scenario = script.build_scenario(session, config)
+        report_status(f"Running runtime script {config.script_path.name}")
+        return runner_type(
+            config=config,
+            session=session,
+            scenario=scenario,
+            recipe=recipe,
+            module_type=scene.placements[0].module_type_id,
+            fixed_connector=None,
+            moving_connector=None,
+            _script=script,
+        )
+    except BaseException:
+        if session is not None:
+            try:
+                session.shutdown()
+            except Exception:
+                _LOGGER.exception("Backend cleanup after failed script setup also failed")
+        script.close()
+        raise
+
+
 def _create_session(
     loaded: LoadedRobotPack,
     scene: SceneSpec,
@@ -1127,9 +1259,17 @@ def _create_session(
             "Isaac Sim requires a backend adapter supplied by its dedicated host; "
             "launch through Studio or the Runtime Inspector process."
         )
-    demo = _resolve_demo(config.demo)
-    scene = scene.with_world(runtime_world_settings(config))
-    budget = DEMO_CONNECTION_BUDGETS.get(demo)
+    demo = None if config.script_path is not None else _resolve_demo(config.demo)
+    settings = runtime_world_settings(config)
+    scene = scene.with_world(
+        replace(
+            scene.world,
+            gravity_m_s2=settings.gravity_m_s2,
+            ground=settings.ground,
+            timestep_s=settings.timestep_s,
+        )
+    )
+    budget = DEMO_CONNECTION_BUDGETS.get(demo) if demo is not None else None
     if budget is not None:
         scene = scene.with_connection_budget(budget)
     try:

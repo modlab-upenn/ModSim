@@ -1,10 +1,13 @@
 """Appearance preferences and Builder interactions without a GPU context."""
 
+# pyright: reportPrivateUsage=false
+
 from __future__ import annotations
 
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -13,11 +16,13 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QTreeWidgetItem, QWidget
 
-from modsim_robotics_studio import main_window
+from modsim_robotics.user_data import library_pack_destination
+from modsim_robotics_studio import _window_sizing, main_window
 from modsim_robotics_studio.appearance import DEFAULT_THEME, THEMES, ThemeManager, theme_manager
 from modsim_robotics_studio.chrome import ThemePicker
+from modsim_robotics_studio.project_file import StudioProjectFile
 from modsim_robotics_studio.quantity_widgets import QuantityVectorEdit
 
 
@@ -25,6 +30,19 @@ from modsim_robotics_studio.quantity_widgets import QuantityVectorEdit
 def application() -> QApplication:
     existing = QApplication.instance()
     return existing if isinstance(existing, QApplication) else QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def local_settings(
+    application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
+
+    def selected_settings(*_args: object, **_kwargs: object) -> QSettings:
+        return settings
+
+    monkeypatch.setattr(_window_sizing, "QSettings", selected_settings)
+    monkeypatch.setattr(main_window, "QSettings", selected_settings)
 
 
 @pytest.fixture
@@ -96,14 +114,22 @@ class _ViewportStub(QWidget):
 
 @pytest.fixture
 def builder(
-    application: QApplication, appearance: ThemeManager, monkeypatch: pytest.MonkeyPatch
+    application: QApplication,
+    appearance: ThemeManager,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    copied_pack: Path,
 ) -> Iterator[main_window.MainWindow]:
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
-    window = main_window.MainWindow(initial_path="examples/robot_packs/generic_cube")
+    home = tmp_path / "modsim-home"
+    project_file = StudioProjectFile.create(tmp_path / "project", "Appearance study", copied_pack)
+    window = main_window.MainWindow(initial_path=project_file.path, home=home)
     window.show()
     application.processEvents()
     yield window
     window.project = None  # Edits deliberately remain in memory; no save dialog in teardown.
+    window.project_file = None
+    window.runtime_workspace.configure_project(None)
     window.close()
     window.deleteLater()
 
@@ -119,7 +145,8 @@ def test_builder_theme_switch_keeps_pending_edits_selection_and_document(
     assert builder._select_tree_entity(selection)
     position = builder.properties.findChildren(QuantityVectorEdit)[0]
     position.fields[0].setText("0.037 m")
-    rendered = builder.viewport.render_count
+    viewport = cast(_ViewportStub, builder.viewport)
+    rendered = viewport.render_count
     for identifier in THEMES:
         builder.header.theme_picker.setCurrentIndex(
             builder.header.theme_picker.findData(identifier)
@@ -128,7 +155,7 @@ def test_builder_theme_switch_keeps_pending_edits_selection_and_document(
         assert builder.project is project
         assert builder._current_selection == selection
         assert position.fields[0].text() == "0.037 m"
-        assert builder.viewport.render_count == rendered
+        assert viewport.render_count == rendered
     apply_button = next(
         button
         for button in builder.properties.findChildren(QPushButton)
@@ -157,13 +184,13 @@ def test_project_search_keeps_matching_ancestors_and_clears_without_changing_doc
     item = builder.project_tree.currentItem()
     assert item is not None
     builder.project_search.setText(connector.id.upper())
-    ancestor = item
+    ancestor: QTreeWidgetItem | None = item
     while ancestor is not None:
         assert not ancestor.isHidden()
-        ancestor = ancestor.parent()
+        ancestor = cast(QTreeWidgetItem | None, ancestor.parent())
     builder.project_search.setText("no entity has this name")
     root = builder.project_tree.topLevelItem(0)
-    assert root is not None and root.isHidden()
+    assert root is not None and root.text(0) == "Appearance study" and root.isHidden()
     builder.project_search.clear()
     assert not root.isHidden() and not item.isHidden()
     assert builder.project is project and not project.dirty
@@ -171,7 +198,7 @@ def test_project_search_keeps_matching_ancestors_and_clears_without_changing_doc
 
 @pytest.mark.parametrize("accept", [False, True])
 def test_open_pack_uses_qt_picker_and_handles_accept_or_cancel(
-    builder: main_window.MainWindow, accept: bool
+    builder: main_window.MainWindow, tmp_path: Path, accept: bool
 ) -> None:
     # Without the application flag, Qt can construct a GTK helper (and abort
     # while loading its icons) before the per-dialog option takes effect.
@@ -205,7 +232,9 @@ def test_open_pack_uses_qt_picker_and_handles_accept_or_cancel(
     if accept:
         assert builder.project is not None
         assert builder.project.pack.id == "mblocks_3d"
-        assert builder.project.loaded.root == target
+        installed = library_pack_destination("mblocks_3d", "0.1.0", tmp_path / "modsim-home")
+        assert builder.project.loaded.root == installed and installed != target
+        assert builder.project_file is not None and builder.project_file.default_run is not None
     else:
         assert builder.project is original
 

@@ -7,27 +7,28 @@ import sys
 from pathlib import Path
 
 from modsim_robotics import __version__
-from modsim_robotics.user_data import UserDataError, resolve_robot_pack
+from modsim_robotics.user_data import UserDataError, resolve_studio_target
 
 
 def cli() -> None:
-    """Launch a blank Builder or open an explicitly selected RobotPack.
+    """Launch the Studio project landing page or open an existing saved project.
 
     Raises:
         SystemExit: With the application exit status, or status 2 for invalid
-            options, an unresolved selector, or missing Studio dependencies.
+            options, a target that is not a project, or missing Studio dependencies.
     """
     parser = argparse.ArgumentParser(
         prog="modsim-robotics-studio",
-        description="Open a blank Studio workspace, or select a RobotPack by ID or path.",
+        description="Create or open a Studio project.",
     )
     parser.add_argument(
-        "pack_path",
+        "project_path",
         nargs="?",
-        metavar="PACK",
-        help="Installed pack ID, ID@VERSION, or explicit path; omit for a blank workspace.",
+        metavar="PROJECT",
+        help="Saved project manifest/directory; omit to show the project landing page.",
     )
-    parser.add_argument("--pack", help="Select a pack ID, ID@VERSION, or explicit path.")
+    parser.add_argument("--pack", help=argparse.SUPPRESS)
+    parser.add_argument("--project", type=Path, help="Open a project manifest or directory.")
     parser.add_argument(
         "--home",
         type=Path,
@@ -35,12 +36,32 @@ def cli() -> None:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     arguments = parser.parse_args()
-    if arguments.pack_path is not None and arguments.pack is not None:
-        parser.error("Pass either a positional RobotPack path or --pack, not both.")
-    selector = arguments.pack if arguments.pack is not None else arguments.pack_path
+    if (
+        sum(
+            value is not None
+            for value in (
+                arguments.project_path,
+                arguments.pack,
+                arguments.project,
+            )
+        )
+        > 1
+    ):
+        parser.error(
+            "Pass one positional path, --pack, or --project, not both or multiple selections."
+        )
+    if arguments.pack is not None:
+        parser.error(
+            "Studio requires a project. Start Studio to create or open a project, "
+            "then import or choose the Robot Pack within that project. "
+            "Use --project PATH to open a saved project."
+        )
+    selector = arguments.project
+    if selector is None:
+        selector = arguments.project_path
     try:
         initial_path = (
-            resolve_robot_pack(selector, home=arguments.home) if selector is not None else None
+            resolve_studio_target(selector, home=arguments.home) if selector is not None else None
         )
     except UserDataError as error:
         parser.error(str(error))

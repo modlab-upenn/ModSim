@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from collections.abc import Callable, Mapping
 from enum import StrEnum
 from pathlib import Path
@@ -16,6 +17,7 @@ from PySide6.QtCore import QDir, QObject, QSettings, QSignalBlocker, QSize, Qt, 
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QFontDatabase, QIcon, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -27,6 +29,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -74,20 +77,35 @@ from modsim_robotics.robot_packs import (
     ValidationProfile,
 )
 from modsim_robotics.units import QuantityKind, UnitError, UnitPreferences
-from modsim_robotics_studio._loading import BusyDialog, LoadingPanel
+from modsim_robotics.user_data import (
+    install_robot_pack,
+    library_pack_destination,
+    list_robot_packs,
+    prepare_robot_pack_library,
+    resolve_robot_pack,
+    resolve_robot_pack_library,
+)
+from modsim_robotics_studio._loading import BusyDialog
 from modsim_robotics_studio._window_sizing import WindowSizingPolicy, manage_window
 from modsim_robotics_studio.appearance import theme_manager
 from modsim_robotics_studio.chrome import DetailsSection, StudioHeader, property_group
 from modsim_robotics_studio.display_units_dialog import show_display_units_dialog
 from modsim_robotics_studio.icons import studio_icon
 from modsim_robotics_studio.project import StudioProject
+from modsim_robotics_studio.project_file import PROJECT_FILE_NAME, StudioProjectFile
+from modsim_robotics_studio.project_landing import ProjectLanding
+from modsim_robotics_studio.project_overview import ProjectOverview
 from modsim_robotics_studio.quantity_widgets import (
     OptionalQuantityEdit,
     QuantityEdit,
     QuantityListEdit,
     QuantityVectorEdit,
 )
+from modsim_robotics_studio.recent_projects import RecentProjectsStore
+from modsim_robotics_studio.runtime_launch import runtime_config_defaults
 from modsim_robotics_studio.runtime_workspace import RuntimeWorkspace
+from modsim_robotics_studio.settings_dialog import StudioSettingsDialog
+from modsim_robotics_studio.studio_settings import load_studio_settings, save_studio_settings
 from modsim_robotics_studio.unit_preferences import units_manager
 from modsim_robotics_studio.user_errors import (
     error_log_details,
@@ -555,6 +573,12 @@ class MainWindow(QMainWindow):
         self.addToolBar(self.header)
         self.addToolBarBreak()
         self.project: StudioProject | None = None
+        self.project_file: StudioProjectFile | None = None
+        self._project_pack_ref: str | None = None
+        self._home = home
+        self._recent_projects = RecentProjectsStore(home=home)
+        self._inspector_widget: QWidget | None = None
+        self._inspector_baseline: tuple[object, ...] = ()
         self._current_selection: tuple[str, str, str] | None = None
         self._logger = session_logger or logging.getLogger("modsim_robotics")
         self._session_log_path = (
@@ -577,34 +601,6 @@ class MainWindow(QMainWindow):
         preview_layout.addWidget(self.layer_toolbar)
         self.viewport = RobotViewport(self)
         self.preview_stack = QStackedWidget()
-        welcome = LoadingPanel("Build your Robot Pack")
-        welcome.setMinimumSize(0, 0)
-        welcome.setObjectName("BrandWelcome")
-        welcome.set_stage("Import a URDF, author your connectors, and prepare a simulation.")
-        welcome.set_busy(False)
-        welcome_buttons = QVBoxLayout()
-        welcome_buttons.setObjectName("CoverActions")
-        welcome_buttons.setSpacing(12)
-        self._welcome_buttons: list[tuple[QPushButton, str, bool]] = []
-        for title, callback in (
-            ("Create from URDF", self._create_from_urdf_dialog),
-            ("Open Robot Pack", self._open_dialog),
-        ):
-            button = QPushButton(title)
-            primary = title == "Create from URDF"
-            button.setProperty("primary", primary)
-            self._welcome_buttons.append((button, "modules" if primary else "folder", primary))
-            button.setMinimumHeight(40)
-            button.clicked.connect(callback)
-            welcome_buttons.addWidget(button)
-        welcome_buttons.addStretch(1)
-        welcome_layout = cast(QVBoxLayout, welcome.copy.layout())
-        welcome_layout.insertLayout(welcome_layout.count() - 1, welcome_buttons)
-        welcome_scroll = QScrollArea()
-        welcome_scroll.setWidgetResizable(True)
-        welcome_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        welcome_scroll.setWidget(welcome)
-        self.preview_stack.addWidget(welcome_scroll)
         self.preview_stack.addWidget(self.viewport)
         preview_layout.addWidget(self.preview_stack, 1)
         hint = QLabel(
@@ -626,6 +622,7 @@ class MainWindow(QMainWindow):
         self.project_tree.setUniformRowHeights(True)
         self.project_tree.setIconSize(QSize(18, 18))
         self.project_tree.currentItemChanged.connect(self._tree_selection_changed)
+        self.project_tree.itemDoubleClicked.connect(self._project_item_activated)
         project_panel = QWidget()
         project_panel.setObjectName("Panel")
         project_layout = QVBoxLayout(project_panel)
@@ -712,6 +709,7 @@ class MainWindow(QMainWindow):
         self._attach_session_log()
 
         self._build_actions()
+        self.project_dock = project_dock
         self._authoring_docks = (project_dock, properties_dock, bottom_dock)
         self._authoring_dock_visibility: dict[QDockWidget, bool] = {}
         self.runtime_workspace = RuntimeWorkspace(
@@ -719,6 +717,9 @@ class MainWindow(QMainWindow):
         )
         self.runtime_workspace.project_changed.connect(self._set_project)
         self.runtime_workspace.execution_active_changed.connect(self._runtime_active_changed)
+        self.runtime_workspace.project_file_changed.connect(self._project_file_changed)
+        self.runtime_workspace.pack_requested.connect(self._select_run_pack)
+        self.runtime_workspace.runtime_settings_changed.connect(self._update_title)
         self.workspaces = QTabWidget()
         self.workspaces.setObjectName("StudioWorkspaces")
         self.workspaces.setDocumentMode(True)
@@ -730,11 +731,25 @@ class MainWindow(QMainWindow):
         self.takeCentralWidget()
         self.workspaces.addTab(preview, "Robot Pack")
         self.workspaces.addTab(self.runtime_workspace, "Runtime")
+        self.project_overview = ProjectOverview(self)
+        self.project_overview.import_urdf_requested.connect(self._create_from_urdf_dialog)
+        self.project_overview.import_pack_requested.connect(self._add_project_pack_dialog)
+        self.project_overview.choose_library_requested.connect(self._add_library_pack_dialog)
+        self.project_overview.edit_pack_requested.connect(self._show_pack_workspace)
+        self.project_overview.model_view_requested.connect(self._add_project_model_view)
+        self.project_overview.runtime_requested.connect(self._show_runtime_workspace)
+        self.workspaces.addTab(self.project_overview, "Project")
+        self.landing_page = ProjectLanding(self)
+        self.landing_page.new_project_requested.connect(self._new_project_dialog)
+        self.landing_page.open_project_requested.connect(self._open_project_dialog)
+        self.landing_page.recent_project_requested.connect(self.open_project)
+        self.landing_page.remove_recent_requested.connect(self._remove_recent_project)
+        self.workspaces.addTab(self.landing_page, "Welcome")
         self.workspaces.tabBar().hide()
         self.setCentralWidget(self.workspaces)
         self._build_workspace_navigation()
         self.workspaces.currentChanged.connect(self._switch_workspace)
-        self._switch_workspace(0)
+        self.workspaces.setCurrentIndex(3)
         self.save_state = QLabel("No pack open")
         self.save_state.setObjectName("SaveState")
         self.statusBar().addPermanentWidget(self.save_state)
@@ -747,12 +762,14 @@ class MainWindow(QMainWindow):
         self._refresh_chrome()
         self.statusBar().showMessage("Ready")
         self._logger.info("Studio window initialized")
+        self._refresh_recent_projects()
+        self._update_title()
         if initial_path is not None:
             self.open_project(initial_path)
         self._window_sizing = manage_window(self, "studio", preferred=QSize(1500, 920))
         self._restore_workspace_navigation()
         if not self._window_sizing.has_saved_layout:
-            preview_width = max(300, self.fontMetrics().horizontalAdvance("Create from URDF") + 96)
+            preview_width = max(300, self.fontMetrics().horizontalAdvance("Import URDF") + 96)
             side_width = max(0, self.width() - preview_width - 18)
             self.resizeDocks(
                 [project_dock, properties_dock],
@@ -780,13 +797,16 @@ class MainWindow(QMainWindow):
         self.robot_pack_workspace_action.setObjectName("RobotPackWorkspaceAction")
         self.runtime_workspace_action = QAction("Runtime", self)
         self.runtime_workspace_action.setObjectName("RuntimeWorkspaceAction")
+        self.project_workspace_action = QAction("Project", self)
+        self.project_workspace_action.setObjectName("ProjectWorkspaceAction")
         self._workspace_actions = (
             self.robot_pack_workspace_action,
             self.runtime_workspace_action,
+            self.project_workspace_action,
         )
-        for index, (action, icon) in enumerate(
-            zip(self._workspace_actions, ("cube", "graph"), strict=True)
-        ):
+        for index in (2, 0, 1):
+            action = self._workspace_actions[index]
+            icon = ("cube", "graph", "folder")[index]
             action.setCheckable(True)
             action.triggered.connect(
                 lambda _checked=False, page=index: self.workspaces.setCurrentIndex(page)
@@ -807,17 +827,37 @@ class MainWindow(QMainWindow):
 
     def _build_actions(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
+        self.new_project_action = QAction("New &Project", self)
+        self.new_project_action.setShortcut("Ctrl+N")
+        self.new_project_action.triggered.connect(self._new_project_dialog)
+        file_menu.addAction(self.new_project_action)
+        self.open_project_action = QAction("Open Pro&ject", self)
+        self.open_project_action.setShortcut("Ctrl+O")
+        self.open_project_action.triggered.connect(self._open_project_dialog)
+        file_menu.addAction(self.open_project_action)
+        self.close_project_action = QAction("Close Project", self)
+        self.close_project_action.setShortcut("Ctrl+W")
+        self.close_project_action.triggered.connect(self.close_project)
+        file_menu.addAction(self.close_project_action)
+        self.add_project_pack_action = QAction("Import Robot Pack", self)
+        self.add_project_pack_action.triggered.connect(self._add_project_pack_dialog)
+        file_menu.addAction(self.add_project_pack_action)
+        self.add_library_pack_action = QAction("Add Installed Pack to Project", self)
+        self.add_library_pack_action.triggered.connect(self._add_library_pack_dialog)
+        file_menu.addAction(self.add_library_pack_action)
+        self.new_script_action = QAction("New Project Script", self)
+        self.new_script_action.triggered.connect(
+            lambda: self.runtime_workspace.edit_project_script()
+        )
+        file_menu.addAction(self.new_script_action)
+        file_menu.addSeparator()
         create_action = QAction("Create from &URDF", self)
-        create_action.setShortcut("Ctrl+N")
         create_action.triggered.connect(self._create_from_urdf_dialog)
         self.create_action = create_action
         file_menu.addAction(create_action)
 
-        open_action = QAction("&Open Robot Pack", self)
-        open_action.setShortcut("Ctrl+O")
-        open_action.triggered.connect(self._open_dialog)
+        open_action = self.add_project_pack_action
         self.open_action = open_action
-        file_menu.addAction(open_action)
 
         self.save_action = QAction("&Save", self)
         self.save_action.setShortcut("Ctrl+S")
@@ -830,6 +870,11 @@ class MainWindow(QMainWindow):
         self.export_action.setEnabled(False)
         self.export_action.triggered.connect(self._export_dialog)
         file_menu.addAction(self.export_action)
+        file_menu.addSeparator()
+        self.settings_action = QAction("ModSim settings", self)
+        self.settings_action.setObjectName("studioSettingsAction")
+        self.settings_action.triggered.connect(self._studio_settings_dialog)
+        file_menu.addAction(self.settings_action)
         file_menu.addSeparator()
         file_menu.addAction("E&xit", self.close)
 
@@ -909,13 +954,10 @@ class MainWindow(QMainWindow):
         color = self._appearance.theme.accent
         for action, icon in self._icon_actions:
             action.setIcon(studio_icon(icon, color))
-        for button, icon, primary in self._welcome_buttons:
-            button.setIcon(
-                studio_icon(icon, self._appearance.theme.on_accent if primary else color)
-            )
         self._decorate_tree()
 
     def _refresh_units(self) -> None:
+        pending_inspector = self._has_inspector_changes()
         preferences = self._units.preferences
         preserved_draft = False
         editors = (
@@ -942,9 +984,23 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 "Unfinished fields retain their previous units until corrected."
             )
+        if not pending_inspector:
+            self._inspector_baseline = self._inspector_snapshot()
 
     def _display_units_dialog(self) -> None:
         show_display_units_dialog(self, self._units)
+
+    def _studio_settings_dialog(self) -> None:
+        dialog = StudioSettingsDialog(load_studio_settings(self._units.home), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            save_studio_settings(dialog.settings(), self._units.home)
+        except (OSError, ValueError) as error:
+            self._show_error("Could not save ModSim settings", error)
+            return
+        self.runtime_workspace.refresh_studio_settings()
+        self.statusBar().showMessage("ModSim settings saved", 5000)
 
     def _quantity(
         self, value_si: float | None, kind: QuantityKind, name: str
@@ -1001,23 +1057,473 @@ class MainWindow(QMainWindow):
                 visit(item)
 
     def open_project(self, path: str | Path) -> None:
-        """Open a Robot Pack and populate all editor panels."""
+        """Open a saved Studio project after protecting pending changes.
+
+        Args:
+            path: Existing project manifest or project directory.
+                Existing edits can be saved, discarded, or retained by cancelling.
+        """
         if self._runtime_is_active():
             return
-        self._logger.info("Opening Robot Pack: %s", Path(path))
-        try:
-            with BusyDialog("Opening RobotPack…", self, str(path)) as loading:
-                project = loading.run(lambda: StudioProject.open(path))
-                loading.set_stage("Preparing the module preview…", project.pack.manifest.name)
-                self._set_project(project)
-        except Exception as error:
-            self._show_error("Could not open Robot Pack", error)
+        target = Path(path).expanduser().absolute()
+        manifest = target / PROJECT_FILE_NAME if target.is_dir() else target
+        if manifest.name != PROJECT_FILE_NAME or (target.is_dir() and not manifest.is_file()):
+            self._show_error(
+                "Project required",
+                ValueError(
+                    "Create or open a ModSim project, then import or select its Robot Pack."
+                ),
+            )
             return
-        self._logger.info(
-            "Opened Robot Pack '%s' from %s",
-            project.pack.id,
-            project.loaded.root,
+        if not self._confirm_project_change():
+            return
+        try:
+            loaded_file = StudioProjectFile.open(manifest, home=self._home)
+            _ = loaded_file.script_paths
+            default_ref = (
+                loaded_file.load_run(loaded_file.default_run).robot_pack
+                if loaded_file.default_run is not None
+                else next(iter(loaded_file.robot_packs), None)
+            )
+            with BusyDialog("Opening project", self, str(manifest)) as loading:
+                document = (
+                    loading.run(lambda: StudioProject.open(loaded_file.resolve_pack(default_ref)))
+                    if default_ref is not None
+                    else None
+                )
+        except Exception as error:
+            self._show_error("Could not open project", error)
+            self._refresh_recent_projects()
+            return
+        if not self.runtime_workspace.reset_project():
+            self.statusBar().showMessage(
+                "The previous runtime is still stopping. Try opening again."
+            )
+            return
+        self.runtime_workspace.configure_project(None)
+        self.project_file = loaded_file
+        self._project_pack_ref = default_ref
+        self.project = document
+        if document is not None:
+            self._set_project(document)
+        else:
+            self._clear_pack_document()
+        self.runtime_workspace.configure_project(loaded_file)
+        if loaded_file.default_run is not None:
+            self.runtime_workspace.select_saved_run(loaded_file.default_run)
+        self._rebuild_tree()
+        self._update_title()
+        self._record_recent_project()
+        if document is None:
+            self._show_project_overview()
+        else:
+            self._show_pack_workspace()
+        self.statusBar().showMessage(f"Opened project {loaded_file.name}", 8000)
+
+    def open_robot_pack(self, path: str | Path) -> None:
+        """Import a Robot Pack into the active project.
+
+        Args:
+            path: Existing pack directory or manifest. A project must be open.
+        """
+        if self._require_project():
+            self._add_project_pack(path)
+
+    def create_project(self, directory: str | Path, name: str) -> bool:
+        """Create an empty saved project and show its robot-selection workflow.
+
+        Args:
+            directory: Project directory in which to create its manifest/folders.
+            name: Human-readable project name.
+
+        Returns:
+            True when created; False after cancellation or a reported error.
+        """
+        if self._runtime_is_active() or not self._confirm_project_change():
+            return False
+        try:
+            project_file = StudioProjectFile.create(directory, name, home=self._home)
+            _ = project_file.script_paths
+            if not self.runtime_workspace.reset_project():
+                raise RuntimeError(
+                    "The previous runtime is still stopping. The current project remains open."
+                )
+            self.runtime_workspace.configure_project(None)
+            self.project_file = project_file
+            self._project_pack_ref = None
+            self._clear_pack_document()
+            self.runtime_workspace.configure_project(project_file)
+            self._rebuild_tree()
+            self._update_title()
+            self._show_project_overview()
+            self._record_recent_project()
+            self.statusBar().showMessage("Project created — choose or import a robot to continue.")
+            return True
+        except Exception as error:
+            self._show_error("Could not create project", error)
+            return False
+
+    def save_project(self) -> bool:
+        """Save pack edits and the project's named run/settings without executing code.
+
+        Returns:
+            True only after all requested saves succeed. A failed project save
+            retains its pending settings for retry; pack saves remain independent.
+        """
+        if self._runtime_is_active():
+            return False
+        if self.project_file is None:
+            return False
+        try:
+            if not self._apply_pending_inspector():
+                return False
+            updated = self.runtime_workspace.capture_active_run()
+            if updated is None:
+                return False
+            if self.project is not None and self.project.dirty:
+                self.project = self.project.save()
+            # Keep the staged snapshot even if the disk transaction fails.
+            self.project_file = updated
+            self.project_file = updated.save()
+            self.runtime_workspace.configure_project(self.project_file)
+        except Exception as error:
+            self._show_error("Could not save project", error)
+            self._update_title()
+            return False
+        self._refresh_document_panels()
+        self._rebuild_tree()
+        self._update_title()
+        self._record_recent_project()
+        self.statusBar().showMessage(f"Saved {self.project_file.path}", 8000)
+        return True
+
+    def _refresh_recent_projects(self) -> None:
+        self.landing_page.set_recent_projects(self._recent_projects.entries())
+
+    def _record_recent_project(self) -> None:
+        if self.project_file is not None:
+            self._recent_projects.record(self.project_file.path, self.project_file.name)
+        self._refresh_recent_projects()
+
+    def _remove_recent_project(self, path: str) -> None:
+        self._recent_projects.remove(Path(path))
+        self._refresh_recent_projects()
+
+    def _show_landing_page(self) -> None:
+        self._refresh_recent_projects()
+        self.workspaces.setCurrentIndex(3)
+
+    def _require_project(self) -> bool:
+        if self.project_file is not None:
+            return True
+        self._show_landing_page()
+        self.statusBar().showMessage("Create or open a project before importing a robot.", 10000)
+        return False
+
+    def _has_project_changes(self) -> bool:
+        return (
+            self._has_inspector_changes()
+            or (self.project is not None and self.project.dirty)
+            or (
+                self.project_file is not None
+                and (self.project_file.dirty or self.runtime_workspace.has_unsaved_runtime_changes)
+            )
         )
+
+    def close_project(self) -> bool:
+        """Close the active project and return to the project landing page.
+
+        Pending changes can be saved, discarded, or retained by cancelling.
+        Active execution must stop successfully before any document is cleared.
+        Project manifests and library assets remain on disk.
+
+        Returns:
+            True after closing, or when already on the landing page. False after
+            cancellation, failed saving, or incomplete runtime shutdown.
+        """
+        if self.project_file is None:
+            self._show_landing_page()
+            return True
+        answer = QMessageBox.StandardButton.Discard
+        if self._has_project_changes():
+            answer = QMessageBox.question(
+                self,
+                "Unsaved project changes",
+                "Save changes before closing this project?",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if answer == QMessageBox.StandardButton.Cancel:
+                return False
+        if not self.runtime_workspace.stop_and_wait():
+            self.statusBar().showMessage("The runtime is still stopping. The project remains open.")
+            return False
+        if answer == QMessageBox.StandardButton.Save and not self.save_project():
+            return False
+        try:
+            reset = self.runtime_workspace.reset_project()
+        except RuntimeError as error:
+            self._show_error("Could not close project", error)
+            return False
+        if not reset:
+            self.statusBar().showMessage("The runtime is still stopping. The project remains open.")
+            return False
+        self.project = None
+        self.project_file = None
+        self._project_pack_ref = None
+        self._current_selection = None
+        self.project_search.clear()
+        self.project_tree.clear()
+        self.yaml_preview.clear()
+        self.validation_table.setRowCount(0)
+        self.validation_table.hide()
+        self.validation_summary.setText("No project open")
+        self.validation_detail.setText("Create or open a project to begin.")
+        self.preview_hint.hide()
+        self.breadcrumb.setText("No project open")
+        self._replace_properties(QLabel("Create or open a project."))
+        if hasattr(self.viewport, "clear_scene"):
+            try:
+                self.viewport.clear_scene()
+            except Exception:
+                self._logger.exception("Could not release the closed project's viewport scene")
+        self._show_landing_page()
+        self._update_title()
+        self.statusBar().showMessage("Project closed. Choose a project to continue.", 8000)
+        return True
+
+    def _new_project_dialog(self) -> None:
+        if self._runtime_is_active():
+            return
+        destination = _select_path(
+            self,
+            "Choose a new project folder",
+            "",
+            "Project folder (*)",
+            file_mode=QFileDialog.FileMode.AnyFile,
+            accept_mode=QFileDialog.AcceptMode.AcceptSave,
+        )
+        if not destination:
+            return
+        name, accepted = QInputDialog.getText(
+            self,
+            "New Project",
+            "Project name",
+            text=Path(destination).name,
+        )
+        if accepted and name.strip():
+            self.create_project(destination, name.strip())
+
+    def _open_project_dialog(self) -> None:
+        if self._runtime_is_active():
+            return
+        path = _select_path(
+            self, "Open Project", name_filter="ModSim project (project.modsim.yaml)"
+        )
+        if path:
+            self.open_project(path)
+
+    def _project_file_changed(self, project_file: StudioProjectFile) -> None:
+        self.project_file = project_file
+        self._rebuild_tree()
+        self._update_title()
+
+    def _confirm_project_change(
+        self, *, leaving_project: bool = True, runtime_settings: bool = True
+    ) -> bool:
+        dirty = (
+            self._has_inspector_changes()
+            or (self.project is not None and self.project.dirty)
+            or (
+                self.project_file is not None
+                and (
+                    (leaving_project and self.project_file.dirty)
+                    or (runtime_settings and self.runtime_workspace.has_unsaved_runtime_changes)
+                )
+            )
+        )
+        if not dirty:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Unsaved project changes",
+            "Save changes before continuing?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if answer == QMessageBox.StandardButton.Save:
+            # A saved-run switch already confirmed its runtime draft. Saving
+            # independent pack edits must not capture a discarded run draft.
+            return self.save_project() if leaving_project or runtime_settings else self._save_pack()
+        return answer == QMessageBox.StandardButton.Discard
+
+    def _select_run_pack(self, reference: str) -> None:
+        self._select_project_pack(reference, confirm_runtime=False)
+
+    def _select_project_pack(self, reference: str, *, confirm_runtime: bool = True) -> None:
+        if self.project_file is None or self._runtime_is_active():
+            return
+        try:
+            path = self.project_file.resolve_pack(reference)
+            if self.project is not None and self.project.loaded.root == path:
+                self._project_pack_ref = reference
+                return
+            if not self._confirm_project_change(
+                leaving_project=False, runtime_settings=confirm_runtime
+            ):
+                return
+            with BusyDialog("Opening project Robot Pack", self, str(path)) as loading:
+                document = loading.run(lambda: StudioProject.open(path))
+            self._project_pack_ref = reference
+            self._set_project(document)
+        except Exception as error:
+            self._show_error("Could not open project Robot Pack", error)
+
+    def _add_project_pack(
+        self, path: str | Path | None = None, *, selector: str | None = None
+    ) -> bool:
+        if self.project_file is None or self._runtime_is_active():
+            return False
+        if not self._confirm_project_change(leaving_project=False):
+            return False
+        try:
+            if (path is None) == (selector is None):
+                raise ValueError("Choose a Robot Pack folder or an installed Robot Pack.")
+            source = path if path is not None else resolve_robot_pack(selector, home=self._home)
+            assert source is not None
+            with BusyDialog("Importing Robot Pack", self, str(source)) as loading:
+                source_document = loading.run(lambda: StudioProject.open(source))
+                installed = loading.run(
+                    lambda: install_robot_pack(source_document.loaded, home=self._home)
+                )
+                document = loading.run(lambda: StudioProject.open(installed.path))
+                self._associate_library_pack(document)
+            return True
+        except Exception as error:
+            self._show_error("Could not add Robot Pack", error)
+            return False
+
+    def _associate_library_pack(self, document: StudioProject) -> None:
+        if self.project_file is None:
+            raise ValueError("Create or open a project before associating a Robot Pack.")
+        updated = self.project_file
+        reference = next(
+            (
+                ref
+                for ref in updated.robot_packs
+                if updated.resolve_pack(ref).resolve() == document.loaded.root.resolve()
+            ),
+            None,
+        )
+        if reference is None:
+            previous = set(updated.robot_packs)
+            updated = updated.add_library_pack(document.loaded.root)
+            reference = next(ref for ref in updated.robot_packs if ref not in previous)
+        run_id = next(
+            (
+                identifier
+                for identifier in updated.runs
+                if updated.load_run(identifier).robot_pack == reference
+            ),
+            None,
+        )
+        if run_id is None:
+            run_id = "default" if not updated.runs else f"{reference[:48]}_default"
+            base, suffix = run_id, 2
+            while run_id in updated.runs:
+                run_id, suffix = f"{base}_{suffix}", suffix + 1
+            updated = updated.save_run(
+                run_id,
+                runtime_config_defaults(document.loaded.root),
+                robot_pack=reference,
+                name="Default run" if not updated.runs else f"{document.pack.manifest.name} run",
+            )
+        updated = updated.with_default_run(run_id)
+        # Commit the association before replacing the open document. A failed
+        # project save leaves its previous robot and form available for retry.
+        updated = updated.save()
+        self.runtime_workspace.configure_project(None)
+        self.project_file = updated
+        self._project_pack_ref = reference
+        self._set_project(document)
+        self.runtime_workspace.configure_project(updated)
+        self._rebuild_tree()
+        self._update_title()
+        self._show_pack_workspace()
+        self.statusBar().showMessage(
+            f"Robot Pack associated with {updated.name} · {document.loaded.root}", 10000
+        )
+
+    def _add_project_pack_dialog(self) -> None:
+        if not self._require_project() or self._runtime_is_active():
+            return
+        path = _select_path(
+            self, "Import Robot Pack into Project", file_mode=QFileDialog.FileMode.Directory
+        )
+        if path:
+            self._add_project_pack(path)
+
+    def _add_library_pack_dialog(self) -> None:
+        if self.project_file is None or self._runtime_is_active():
+            return
+        try:
+            if not resolve_robot_pack_library(home=self._home).exists():
+                self._show_project_overview()
+                self.statusBar().showMessage(
+                    "No Robot Packs are installed yet. Import a URDF or Robot Pack to continue.",
+                    10000,
+                )
+                return
+            packs = list_robot_packs(home=self._home)
+            if not packs:
+                self._show_project_overview()
+                self.statusBar().showMessage(
+                    "The library is empty. Import a URDF or Robot Pack to continue.", 10000
+                )
+                return
+            dialog = _FormDialog(
+                self, "Choose installed Robot Pack", "library-pack", QSize(720, 320)
+            )
+            choice = QComboBox()
+            for pack in packs:
+                choice.addItem(f"{pack.id} · {pack.version} · {pack.path}", str(pack.path))
+            dialog.form.addRow("Installed Robot Pack", choice)
+            location = QLabel(str(resolve_robot_pack_library(home=self._home)))
+            location.setWordWrap(True)
+            dialog.form.addRow("Library", location)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._add_project_pack(Path(choice.currentData()))
+        except Exception as error:
+            self._show_error("Could not read Robot Pack library", error)
+
+    def _clear_pack_document(self) -> None:
+        self.project = None
+        self._current_selection = None
+        self.preview_stack.setCurrentIndex(0)
+        self.preview_hint.hide()
+        self.yaml_preview.clear()
+        self._replace_properties(QLabel("Add a Robot Pack or import a URDF into this project."))
+        self.runtime_workspace.refresh_project()
+        self._rebuild_tree()
+        self._update_title()
+
+    def _project_item_activated(self, item: QTreeWidgetItem, _column: int = 0) -> None:
+        kind = item.data(0, _KIND_ROLE)
+        identifier = item.data(0, _ID_ROLE)
+        if kind == "studio_project":
+            self._show_project_overview()
+        elif kind == "project_pack":
+            self._select_project_pack(identifier)
+            self._show_pack_workspace()
+        elif kind == "project_run":
+            if self.runtime_workspace.select_saved_run(identifier):
+                self.workspaces.setCurrentIndex(1)
+        elif kind == "project_script" and self.project_file is not None:
+            self.runtime_workspace.edit_project_script(self.project_file.resolve_script(identifier))
 
     def _set_project(self, project: StudioProject) -> None:
         self.project = project
@@ -1037,6 +1543,58 @@ class MainWindow(QMainWindow):
             len(project.imported_assets),
         )
 
+    def _refresh_project_overview(self) -> None:
+        if self.project_file is None:
+            return
+        library_path: Path | None = None
+        library_error = ""
+        try:
+            library_path = resolve_robot_pack_library(home=self._home)
+        except (OSError, RuntimeError, ValueError) as error:
+            library_error = str(error)
+        has_view = self.project is not None and any(
+            ModelViewMode.RUNTIME in recipe.modes
+            for recipe in self.project.pack.manifest.model_views
+        )
+        self.project_overview.set_project(
+            name=self.project_file.name,
+            project_path=self.project_file.path,
+            library_path=library_path,
+            library_error=library_error,
+            pack_name=self.project.pack.manifest.name if self.project is not None else None,
+            pack_path=self.project.loaded.root if self.project is not None else None,
+            has_runtime_view=has_view,
+            run_count=len(self.project_file.runs),
+        )
+        self.project_overview.set_busy(self._runtime_is_active())
+
+    def _show_project_overview(self) -> None:
+        if self.project_file is not None:
+            self._refresh_project_overview()
+            self.workspaces.setCurrentIndex(2)
+
+    def _show_pack_workspace(self) -> None:
+        if self.project_file is None:
+            self._show_landing_page()
+        elif self.project is None:
+            self._show_project_overview()
+        else:
+            self.workspaces.setCurrentIndex(0)
+
+    def _show_runtime_workspace(self) -> None:
+        if self.project_file is None:
+            self._show_landing_page()
+        elif self.project is None:
+            self._show_project_overview()
+        else:
+            self.workspaces.setCurrentIndex(1)
+
+    def _add_project_model_view(self) -> None:
+        if self.project is None or self._runtime_is_active():
+            return
+        self.runtime_workspace.add_topology_view()
+        self._show_pack_workspace()
+
     def _runtime_is_active(self) -> bool:
         workspace = getattr(self, "runtime_workspace", None)
         return workspace is not None and workspace.is_running
@@ -1046,13 +1604,34 @@ class MainWindow(QMainWindow):
         self._restore_workspace_navigation()
         if not self._workspace_shown:
             self._workspace_shown = True
+            if self.workspaces.currentIndex() in (1, 2, 3) and self._window_sizing.has_saved_layout:
+                # An empty project can select Overview during construction,
+                # before the sizing policy restores the author's saved docks.
+                self._authoring_dock_visibility = {
+                    dock: not dock.isHidden() for dock in self._authoring_docks
+                }
             # The sizing policy restores saved docks before the first Show.
             # Reapply the selected mode after that restore, including when a
             # client selected Runtime before showing Studio.
             self._switch_workspace(self.workspaces.currentIndex())
 
     def _switch_workspace(self, index: int) -> None:
+        if self.project_file is None and index != 3 and not getattr(self, "_closing", False):
+            self.workspaces.setCurrentIndex(3)
+            return
+        if (
+            self.project_file is not None
+            and self.project is None
+            and index in (0, 1)
+            and not getattr(self, "_closing", False)
+        ):
+            self._show_project_overview()
+            return
+        previous = getattr(self, "_workspace_index", 0)
+        self._workspace_index = index
         runtime = index == 1
+        overview = index == 2
+        landing = index == 3
         for page_index, action in enumerate(self._workspace_actions):
             blocker = QSignalBlocker(action)
             action.setChecked(page_index == index)
@@ -1067,24 +1646,47 @@ class MainWindow(QMainWindow):
                 )
                 page.setSizePolicy(policy, policy)
         self.workspaces.updateGeometry()
-        if runtime:
-            self._authoring_dock_visibility = {
-                dock: not dock.isHidden() for dock in self._authoring_docks
-            }
+        if runtime or overview or landing:
+            if previous == 0:
+                self._authoring_dock_visibility = {
+                    dock: not dock.isHidden() for dock in self._authoring_docks
+                }
             for dock in self._authoring_docks:
-                dock.hide()
-            self.runtime_workspace.refresh_project()
+                dock.setVisible(
+                    not landing and self.project_file is not None and dock is self.project_dock
+                )
+            if runtime:
+                self.runtime_workspace.refresh_project()
+            elif overview:
+                self._refresh_project_overview()
         else:
             for dock, visible in self._authoring_dock_visibility.items():
                 dock.setVisible(visible)
         for dock in self._authoring_docks:
-            dock.toggleViewAction().setEnabled(not runtime)
-        self.document_toolbar.setVisible(not runtime)
+            dock.toggleViewAction().setEnabled(
+                not (runtime or overview or landing)
+                or (self.project_file is not None and dock is self.project_dock)
+            )
+        self.document_toolbar.setVisible(not (runtime or overview or landing))
+        self.workspace_toolbar.setVisible(not landing)
         workspace_label = self.header.findChild(QLabel, "Workspace")
         if workspace_label is not None:
-            workspace_label.setText("Runtime" if runtime else "Robot Pack Builder")
+            workspace_label.setText(
+                "Studio"
+                if landing
+                else "Project"
+                if overview
+                else "Runtime"
+                if runtime
+                else "Robot Pack Builder"
+            )
 
     def _validate_runtime_workspace(self) -> None:
+        if not self._require_project():
+            return
+        if self.project is None and self.project_file is not None:
+            self._show_project_overview()
+            return
         self.workspaces.setCurrentIndex(1)
         self.runtime_workspace.validate_runtime()
 
@@ -1093,8 +1695,11 @@ class MainWindow(QMainWindow):
         # and project replacement wait for the execution owner to shut down.
         self.create_action.setEnabled(not active)
         self.open_action.setEnabled(not active)
-        self.save_action.setEnabled(not active and self.project is not None)
+        self.save_action.setEnabled(
+            not active and (self.project is not None or self.project_file is not None)
+        )
         self.export_action.setEnabled(not active and self.project is not None)
+        self._update_title()
         self.statusBar().showMessage(
             "Simulation running from the saved pack; save and project changes resume after Stop."
             if active
@@ -1102,16 +1707,61 @@ class MainWindow(QMainWindow):
         )
 
     def _save_for_runtime(self) -> bool:
-        self._save()
-        return self.project is not None and not self.project.dirty
+        return self.save_project()
 
     def _rebuild_tree(self) -> None:
         self.project_tree.clear()
+        pack_parent = None
+        if self.project_file is not None:
+            project_root = QTreeWidgetItem([self.project_file.name, "Project"])
+            self._set_item_data(project_root, "studio_project", "", "")
+            self.project_tree.addTopLevelItem(project_root)
+            packs = QTreeWidgetItem(["Robot Packs", "Project"])
+            project_root.addChild(packs)
+            for reference in self.project_file.robot_packs:
+                label = reference + (" (active)" if reference == self._project_pack_ref else "")
+                item = QTreeWidgetItem([label, "Robot Pack reference"])
+                self._set_item_data(item, "project_pack", reference, "")
+                packs.addChild(item)
+                if reference == self._project_pack_ref:
+                    pack_parent = item
+                    item.setExpanded(True)
+            runs = QTreeWidgetItem(["Runs", "Project"])
+            project_root.addChild(runs)
+            for identifier in self.project_file.runs:
+                run = self.project_file.load_run(identifier)
+                item = QTreeWidgetItem([run.name, "Run configuration"])
+                self._set_item_data(item, "project_run", identifier, "")
+                runs.addChild(item)
+            scripts = QTreeWidgetItem(["Scripts", "Project"])
+            project_root.addChild(scripts)
+            try:
+                script_paths = self.project_file.script_paths
+            except ValueError as error:
+                scripts.addChild(QTreeWidgetItem([str(error), "Warning"]))
+                script_paths = ()
+            for path in script_paths:
+                item = QTreeWidgetItem([path.name, "Python script"])
+                self._set_item_data(
+                    item, "project_script", path.relative_to(self.project_file.root).as_posix(), ""
+                )
+                scripts.addChild(item)
+            results = QTreeWidgetItem(["Results", "Generated outputs"])
+            self._set_item_data(results, "project_results", "results", "")
+            project_root.addChild(results)
+            for item in (project_root, packs, runs, scripts):
+                item.setExpanded(True)
         if self.project is None:
+            self._decorate_tree()
+            self._filter_project_tree(self.project_search.text())
             return
-        root = QTreeWidgetItem([self.project.pack.manifest.name, "Robot Pack"])
+        if pack_parent is not None:
+            root = pack_parent
+            root.setText(0, self.project.pack.manifest.name)
+        else:
+            root = QTreeWidgetItem([self.project.pack.manifest.name, "Robot Pack"])
+            self.project_tree.addTopLevelItem(root)
         self._set_item_data(root, "pack", self.project.pack.id, "")
-        self.project_tree.addTopLevelItem(root)
 
         assets_item = QTreeWidgetItem(["Assets", "Catalog"])
         root.addChild(assets_item)
@@ -1177,6 +1827,9 @@ class MainWindow(QMainWindow):
         model_views_item.setExpanded(True)
         connector_types_item.setExpanded(True)
         modules_item.setExpanded(True)
+        if self.project_file is not None:
+            for category in (assets_item, model_views_item, connector_types_item, modules_item):
+                category.setExpanded(False)
         self.project_tree.resizeColumnToContents(0)
         self._decorate_tree()
         self._filter_project_tree(self.project_search.text())
@@ -1217,7 +1870,7 @@ class MainWindow(QMainWindow):
             self._logger.debug("Rendered module '%s'", module_id)
 
     def _create_from_urdf_dialog(self) -> None:
-        if self._runtime_is_active():
+        if not self._require_project() or self._runtime_is_active():
             return
         urdf_path = _select_path(
             self,
@@ -1244,44 +1897,126 @@ class MainWindow(QMainWindow):
             if not asset_root:
                 return
             asset_roots = (asset_root,)
-        destination = _select_path(
-            self,
-            "Choose a new Robot Pack folder",
-            str(Path(urdf_path).with_suffix("")),
-            "Robot Pack folder (*)",
-            file_mode=QFileDialog.FileMode.AnyFile,
-            accept_mode=QFileDialog.AcceptMode.AcceptSave,
-        )
-        if not destination:
+        identity = self._choose_urdf_identity(preview.name)
+        if identity is None:
             return
+        pack_id, version, name = identity
+        self._import_urdf_to_library(
+            urdf_path, pack_id=pack_id, version=version, name=name, asset_roots=asset_roots
+        )
+
+    def _choose_urdf_identity(self, robot_name: str) -> tuple[str, str, str] | None:
+        suggested = re.sub(r"[^a-z0-9]+", "_", robot_name.strip().lower()).strip("_")
+        suggested = suggested or "robot_module"
+        if not suggested[0].isalpha():
+            suggested = f"robot_{suggested}"
+        dialog = _FormDialog(
+            self, "Import URDF into Robot Pack library", "import-urdf", QSize(740, 440)
+        )
+        identifier = QLineEdit(suggested[:64].rstrip("_"))
+        name = QLineEdit(robot_name)
+        version = QLineEdit("0.1.0")
+        destination = QLabel()
+        destination.setWordWrap(True)
+        destination.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        dialog.form.addRow("Pack ID", identifier)
+        dialog.form.addRow("Name", name)
+        dialog.form.addRow("Version", version)
+        dialog.form.addRow("Library destination", destination)
+        explanation = QLabel(
+            "The URDF and meshes are copied into this library pack. "
+            "The active project saves an association to it."
+        )
+        explanation.setWordWrap(True)
+        dialog.form.addRow(explanation)
+        buttons = dialog.findChild(QDialogButtonBox)
+        assert buttons is not None
+        confirm = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        assert confirm is not None
+        confirm.setText("Import URDF")
+
+        def update_destination(*_args: object) -> None:
+            try:
+                target = library_pack_destination(
+                    identifier.text(), version.text(), home=self._home
+                )
+                if target.exists():
+                    raise ValueError(
+                        "This pack ID/version is already installed. Choose another ID/version, "
+                        "or cancel and choose the installed Robot Pack."
+                    )
+                destination.setText(str(target))
+                confirm.setEnabled(bool(name.text().strip()))
+            except (OSError, RuntimeError, ValueError) as error:
+                destination.setText(str(error))
+                confirm.setEnabled(False)
+
+        for field in (identifier, name, version):
+            field.textChanged.connect(update_destination)
+        update_destination()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return identifier.text(), version.text(), name.text().strip()
+
+    def _import_urdf_to_library(
+        self,
+        urdf_path: str | Path,
+        *,
+        pack_id: str,
+        version: str = "0.1.0",
+        name: str | None = None,
+        asset_roots: tuple[str | Path, ...] = (),
+    ) -> bool:
+        if (
+            not self._require_project()
+            or self._runtime_is_active()
+            or not self._confirm_project_change(leaving_project=False)
+        ):
+            return False
         try:
-            with BusyDialog("Creating RobotPack…", self, destination) as loading:
-                project = loading.run(
+            destination = library_pack_destination(pack_id, version, home=self._home)
+            if destination.exists():
+                raise ValueError(
+                    f"Robot Pack {pack_id}@{version} already exists at {destination}. "
+                    "Choose the installed Robot Pack or use another ID/version."
+                )
+            with BusyDialog("Importing URDF", self, str(destination)) as loading:
+                prepare_robot_pack_library(home=self._home)
+                document = loading.run(
                     lambda: StudioProject.create_from_urdf(
-                        urdf_path, destination, asset_roots=asset_roots
+                        urdf_path,
+                        destination,
+                        asset_roots=asset_roots,
+                        pack_id=pack_id,
+                        name=name,
+                        version=version,
                     )
                 )
-                loading.set_stage("Preparing the module preview…", project.pack.manifest.name)
-                self._set_project(project)
+                self._associate_library_pack(document)
+            self._logger.info("Created library Robot Pack: %s", document.loaded.root)
+            for asset in document.imported_assets.values():
+                for warning in asset.warnings:
+                    self._logger.warning("URDF import: %s", warning)
+            return True
         except Exception as error:
-            self._show_error("Could not create Robot Pack", error)
-            return
-        warnings = next(iter(project.imported_assets.values())).warnings
-        self._logger.info("Created draft Robot Pack: %s", project.loaded.root)
-        if warnings:
-            for warning in warnings:
-                self._logger.warning("URDF import: %s", warning)
-        else:
-            self._logger.info("URDF import completed without warnings")
+            self._show_error("Could not import URDF", error)
+            return False
 
     def _open_dialog(self) -> None:
+        if not self._require_project() or self._runtime_is_active():
+            return
         path = _select_path(
             self,
-            "Open Robot Pack",
+            "Import Robot Pack into Project"
+            if self.project_file is not None
+            else "Open Robot Pack",
             file_mode=QFileDialog.FileMode.Directory,
         )
         if path:
-            self.open_project(path)
+            if self.project_file is not None:
+                self._add_project_pack(path)
+            else:
+                self.open_project(path)
 
     def _export_dialog(self) -> None:
         if self.project is None or self._runtime_is_active():
@@ -1302,7 +2037,8 @@ class MainWindow(QMainWindow):
                 project = loading.run(lambda: current.export(destination))
                 reopened = loading.run(lambda: StudioProject.open(project.loaded.root))
                 loading.set_stage("Preparing the exported pack…", reopened.pack.manifest.name)
-                self._set_project(reopened)
+                if self.project_file is None:
+                    self._set_project(reopened)
         except Exception as error:
             self._show_error("Could not export Robot Pack", error)
             return
@@ -1310,19 +2046,26 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Exported {destination}", 8000)
 
     def _save(self) -> None:
-        if self.project is None or self._runtime_is_active():
-            return
+        self.save_project()
+
+    def _save_pack(self) -> bool:
+        if self.project_file is None or self.project is None or self._runtime_is_active():
+            return False
+        if not self._apply_pending_inspector():
+            return False
         current = self.project
         try:
             with BusyDialog("Saving RobotPack…", self, str(current.loaded.root)) as loading:
                 self.project = loading.run(current.save)
         except Exception as error:
             self._show_error("Could not save Robot Pack", error)
-            return
+            return False
         self._refresh_document_panels()
         self._update_title()
         self._logger.info("Saved Robot Pack to %s", self.project.loaded.root)
         self.statusBar().showMessage(f"Saved {self.project.loaded.root}", 8000)
+
+        return True
 
     def _validate(self, profile: ValidationProfile) -> None:
         if self.project is None:
@@ -1391,6 +2134,12 @@ class MainWindow(QMainWindow):
             self._replace_properties(QLabel("This category has no editable fields."))
             return
         self._current_selection = (kind, entity_id, module_id)
+        if kind.startswith("project_") or kind == "studio_project":
+            try:
+                self._show_project_item(kind, entity_id)
+            except (ValueError, OSError) as error:
+                self._replace_properties(QLabel(str(error)))
+            return
         if self.project is not None:
             self.breadcrumb.setText(
                 f"{self.project.pack.id}  /  {kind.replace('_', ' ')}  /  {entity_id}"
@@ -1417,6 +2166,65 @@ class MainWindow(QMainWindow):
             if item.data(0, _KIND_ROLE) == kind:
                 self.project_tree.setCurrentItem(item)
                 return
+
+    def _show_project_item(self, kind: str, identifier: str) -> None:
+        if self.project_file is None:
+            return
+        panel = QWidget()
+        form = QFormLayout(panel)
+        if kind == "studio_project":
+            name = QLineEdit(self.project_file.name)
+            name.setAccessibleName("Project name")
+            form.addRow("Name", name)
+            form.addRow("Manifest", QLabel(str(self.project_file.path)))
+            apply = QPushButton("Apply project name")
+
+            def rename() -> None:
+                if self.project_file is None or self._runtime_is_active():
+                    return
+                try:
+                    self.project_file = self.project_file.with_name(name.text())
+                    self.runtime_workspace.configure_project(self.project_file)
+                    self._rebuild_tree()
+                    self._update_title()
+                except ValueError as error:
+                    self._show_error("Invalid project name", error)
+
+            apply.clicked.connect(rename)
+            apply.setEnabled(not self._runtime_is_active())
+            form.addRow(apply)
+        elif kind == "project_pack":
+            form.addRow("Pack reference", QLabel(identifier))
+            form.addRow("Location", QLabel(str(self.project_file.resolve_pack(identifier))))
+            button = QPushButton("Open Robot Pack")
+            button.clicked.connect(lambda: self._select_project_pack(identifier))
+            button.setEnabled(not self._runtime_is_active())
+            form.addRow(button)
+        elif kind == "project_run":
+            run = self.project_file.load_run(identifier)
+            form.addRow("Name", QLabel(run.name))
+            form.addRow("Robot Pack", QLabel(run.robot_pack))
+            form.addRow("Execution", QLabel(run.script or run.settings.demo.value))
+            form.addRow("Backend", QLabel(run.settings.backend))
+            button = QPushButton("Load run configuration")
+            button.clicked.connect(lambda: self._load_project_run(identifier))
+            button.setEnabled(not self._runtime_is_active())
+            form.addRow(button)
+        elif kind == "project_script":
+            form.addRow("Script", QLabel(identifier))
+            button = QPushButton("Edit script")
+            path = self.project_file.resolve_script(identifier)
+            button.clicked.connect(lambda: self.runtime_workspace.edit_project_script(path))
+            button.setEnabled(not self._runtime_is_active())
+            form.addRow(button)
+        else:
+            form.addRow(QLabel(str(self.project_file.root / "results")))
+            form.addRow(QLabel("Generated outputs are kept separate from robot definitions."))
+        self._replace_properties(panel)
+
+    def _load_project_run(self, identifier: str) -> None:
+        if self.runtime_workspace.select_saved_run(identifier):
+            self.workspaces.setCurrentIndex(1)
 
     def _show_properties(self, kind: str, entity_id: str, module_id: str) -> None:
         if kind == "pack":
@@ -2359,6 +3167,92 @@ class MainWindow(QMainWindow):
         self.properties_layout.addWidget(widget)
         self.properties_layout.addStretch(1)
         self.properties_scroll.verticalScrollBar().setValue(0)
+        self._inspector_widget = widget
+        self._inspector_baseline = self._inspector_snapshot()
+        for field in widget.findChildren(QLineEdit):
+            field.textChanged.connect(self._update_title)
+        for text in widget.findChildren(QPlainTextEdit):
+            text.textChanged.connect(self._update_title)
+        for combo in widget.findChildren(QComboBox):
+            combo.currentIndexChanged.connect(self._update_title)
+        for check in widget.findChildren(QCheckBox):
+            check.toggled.connect(self._update_title)
+        for table in widget.findChildren(QTableWidget):
+            table.itemChanged.connect(self._update_title)
+
+    def _inspector_snapshot(self) -> tuple[object, ...]:
+        widget = self._inspector_widget
+        if widget is None:
+            return ()
+
+        def in_table(field: QWidget) -> bool:
+            parent = field.parentWidget()
+            while parent is not None and parent is not widget:
+                if isinstance(parent, QTableWidget):
+                    return True
+                parent = parent.parentWidget()
+            return False
+
+        values: list[object] = []
+        values.extend(
+            field.text() for field in widget.findChildren(QLineEdit) if not in_table(field)
+        )
+        values.extend(field.toPlainText() for field in widget.findChildren(QPlainTextEdit))
+        values.extend(
+            (field.currentIndex(), field.currentText())
+            for field in widget.findChildren(QComboBox)
+            if not in_table(field)
+        )
+        values.extend(
+            field.isChecked() for field in widget.findChildren(QCheckBox) if not in_table(field)
+        )
+        for table in widget.findChildren(QTableWidget):
+            values.append(
+                tuple(
+                    tuple(
+                        cell.text() if cell is not None else ""
+                        for column in range(table.columnCount())
+                        for cell in (table.item(row, column),)
+                    )
+                    for row in range(table.rowCount())
+                )
+            )
+        return tuple(values)
+
+    def _has_inspector_changes(self) -> bool:
+        return (
+            self.project_file is not None and self._inspector_snapshot() != self._inspector_baseline
+        )
+
+    def _apply_pending_inspector(self) -> bool:
+        focused = QApplication.focusWidget()
+        parent = focused.parentWidget() if focused is not None else None
+        while parent is not None and self.properties.isAncestorOf(parent):
+            if isinstance(parent, QTableWidget) and focused is not None:
+                focused.clearFocus()
+                break
+            parent = parent.parentWidget()
+        if not self._has_inspector_changes():
+            return True
+        widget = self._inspector_widget
+        assert widget is not None
+        apply = next(
+            (
+                button
+                for button in widget.findChildren(QPushButton)
+                if button.text().startswith("Apply")
+            ),
+            None,
+        )
+        if apply is None:
+            self.statusBar().showMessage("Finish or discard the current edit before saving.", 10000)
+            return False
+        before_document, before_file = self.project, self.project_file
+        apply.click()
+        succeeded = self.project is not before_document or self.project_file is not before_file
+        if succeeded:
+            self._inspector_baseline = self._inspector_snapshot()
+        return succeeded
 
     def _add_dock(
         self,
@@ -2403,8 +3297,40 @@ class MainWindow(QMainWindow):
         item.setData(0, _MODULE_ROLE, module_id)
 
     def _update_title(self) -> None:
+        active = self._runtime_is_active()
+        has_file = self.project_file is not None
+        self.project_workspace_action.setEnabled(has_file)
+        self.project_workspace_action.setVisible(has_file)
+        self.open_action.setText("Import Robot &Pack")
+        self.open_action.setIconText("Import pack")
+        self._refresh_project_overview()
+        for action in (self.new_project_action, self.open_project_action):
+            action.setEnabled(not active)
+        self.close_project_action.setEnabled(has_file)
+        self.create_action.setEnabled(has_file and not active)
+        self.open_action.setEnabled(has_file and not active)
+        self.export_action.setEnabled(has_file and self.project is not None and not active)
+        for action in self._workspace_actions:
+            action.setEnabled(has_file)
+        for action in (
+            self.add_project_pack_action,
+            self.add_library_pack_action,
+            self.new_script_action,
+        ):
+            action.setEnabled(has_file and not active)
+        self.save_action.setEnabled(not active and has_file)
+        self.save_action.setText("&Save Project" if has_file else "&Save")
+        self.save_action.setIconText("Save project" if has_file else "Save")
+        if self.project_file is not None:
+            dirty = self._has_project_changes()
+            marker = " *" if dirty else ""
+            self.setWindowTitle(f"{self.project_file.name}{marker} — ModSim Studio")
+            self.save_state.setText("●  Unsaved project changes" if dirty else "✓  Project saved")
+            self.save_state.setToolTip(str(self.project_file.path))
+            return
         if self.project is None:
             self.setWindowTitle("ModSim Studio")
+            self.save_state.setText("No project open")
             return
         marker = " *" if self.project.dirty else ""
         self.setWindowTitle(f"{self.project.pack.manifest.name}{marker} — ModSim Studio")
@@ -2424,10 +3350,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{title}: {status_message}", 10000)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.project is not None and self.project.dirty:
+        if self._has_project_changes():
             answer = QMessageBox.question(
                 self,
-                "Unsaved Robot Pack edits",
+                "Unsaved project changes"
+                if self.project_file is not None
+                else "Unsaved Robot Pack edits",
                 "Save changes before closing?",
                 QMessageBox.StandardButton.Save
                 | QMessageBox.StandardButton.Discard
@@ -2441,8 +3369,7 @@ class MainWindow(QMainWindow):
                         "The runtime is still stopping. Try closing again."
                     )
                     return
-                self._save()
-                if self.project.dirty:
+                if not self.save_project():
                     event.ignore()
                     return
             elif answer != QMessageBox.StandardButton.Discard:
@@ -2454,6 +3381,7 @@ class MainWindow(QMainWindow):
             return
         # Persist the authoring dock layout, rather than the temporarily hidden
         # docks used while the Runtime page is visible.
+        self._closing = True
         self.workspaces.setCurrentIndex(0)
         self._logger.info("Studio window closing")
         try:
