@@ -18,7 +18,7 @@ import importlib.util
 import math
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -217,11 +217,19 @@ def test_the_command_line_prints_each_demos_summary(
     monkeypatch.setattr(demos, "run_node_demo", lambda **_: node_demo)
     monkeypatch.setattr(demos, "run_triangle_demo", lambda **_: triangle_demo)
     monkeypatch.setattr(demos, "run_close_demo", lambda **_: close_demo)
-    monkeypatch.setattr(demos, "run_approach_demo", lambda **_: approach_demo)
+
+    def approach(**options: Any) -> Any:
+        runs = (approach_demo.latch, approach_demo.impact, approach_demo.fly_by)
+        for title, run in zip(demos.APPROACH_TITLES, runs, strict=True):
+            options["on_run"](title, run)
+        return approach_demo
+
+    monkeypatch.setattr(demos, "run_approach_demo", approach)
     demos.main(["node"])
     demos.main(["triangle"])
     demos.main(["close", "--pace", "2"])
     demos.main(["approach"])
+    demos.main(["node", "--view"])  # the viewer itself is replaced; only the hint prints
     output = capsys.readouterr().out
     assert "released node_0/shell<->strut_0/upper" in output
     assert "node_1 turned" in output
@@ -229,6 +237,7 @@ def test_the_command_line_prints_each_demos_summary(
     assert on_b in output
     assert "released node_b/shell<->strut_0/lower" in output
     assert "at normal (" in output and "never latched" in output
+    assert "close it to continue" in output
 
 
 # ----------------------------------------------------------------------
@@ -327,3 +336,34 @@ def test_a_fast_fly_by_inside_the_tolerances_is_refused_throughout_and_never_lat
     assert run.refused_on_velocity == run.region_steps
     assert run.first_contact_s is None, "no wheel or caster touched the shell"
     assert run.docked is None
+
+
+def test_a_viewed_run_holds_its_final_state_until_the_window_is_closed(
+    demos: ModuleType,
+) -> None:
+    """With a viewer, a run ends by holding its last frame and saying so, not by closing."""
+
+    class Viewer:
+        def __init__(self) -> None:
+            self.open_for = 3
+            self.synced = 0
+            self.texts: list[tuple[Any, ...]] = []
+
+        def is_running(self) -> bool:
+            self.open_for -= 1
+            return self.open_for > 0
+
+        def sync(self) -> None:
+            self.synced += 1
+
+        def set_texts(self, texts: tuple[Any, ...]) -> None:
+            self.texts.append(texts)
+
+    viewer = Viewer()
+    session = SimpleNamespace(world=SimpleNamespace(time_s=0.0))
+    runner = demos._Runner(session, viewer, title="slow approach at 10 mm/s")
+    assert viewer.texts[-1][2:] == ("slow approach at 10 mm/s", "running")
+    runner.hold()
+    assert viewer.synced == 2, "it kept refreshing until the window closed"
+    assert viewer.texts[-1][2] == "slow approach at 10 mm/s"
+    assert viewer.texts[-1][3].startswith("finished: close the window")

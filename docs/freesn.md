@@ -357,7 +357,10 @@ mjpython examples/scenarios/freesn_demos.py close --view   # macOS viewer
 ```
 
 `--pace` sets the viewer's wall seconds per simulated second. The default is
-real time, and ten times slower for the 80 mm/s approaches.
+real time, and ten times slower for the 80 mm/s approaches. The overlay names
+the run. When a run ends, its window holds the final state until you close
+it. `approach` runs three scenes, each in its own window in turn, and prints
+each run's results before its window holds.
 
 - **`node`**: one node and two struts. Both dock as `driven_fixed`, snapped
   to nominal. Strut 0 drives forward at full wheel effort for 1 s, about

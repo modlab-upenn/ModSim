@@ -203,13 +203,23 @@ class _Runner:
     """Steps a session, keeps its events and peak weld load, and paces an optional viewer.
 
     ``pace`` is wall seconds per simulated second while a viewer is open: 1
-    is real time, 10 shows a 0.3 s impact over 3 s.
+    is real time, 10 shows a 0.3 s impact over 3 s. ``title`` labels the run
+    in the viewer's overlay.
     """
 
-    def __init__(self, session: RuntimeSession, viewer: Any | None, pace: float = 1.0) -> None:
+    def __init__(
+        self,
+        session: RuntimeSession,
+        viewer: Any | None,
+        pace: float = 1.0,
+        *,
+        title: str = "FreeSN demo",
+    ) -> None:
         self.session = session
         self.viewer = viewer
         self.pace = pace
+        self.title = title
+        _overlay(viewer, title, "running")
         self.events: list[Event] = []
         self.peak_force_n = 0.0
         self.peak_moment_nm = 0.0
@@ -233,6 +243,15 @@ class _Runner:
         for _ in range(round(duration_s / STEP_S)):
             self.step(odometry)
 
+    def hold(self) -> None:
+        """Keep the viewer open on the final state, physics frozen, until it is closed."""
+        if self.viewer is None:
+            return
+        _overlay(self.viewer, self.title, "finished: close the window to continue")
+        while self.viewer.is_running():
+            self.viewer.sync()
+            time.sleep(0.05)
+
     def _sync(self) -> None:
         sim_elapsed = (self.session.world.time_s - self._sim_start) * self.pace
         wall_elapsed = time.perf_counter() - self._wall_start
@@ -240,6 +259,18 @@ class _Runner:
             time.sleep(sim_elapsed - wall_elapsed)
         assert self.viewer is not None
         self.viewer.sync()
+
+
+def _overlay(viewer: Any | None, title: str, status: str) -> None:
+    """Show which run the viewer is playing, and whether it has finished."""
+    set_texts = getattr(viewer, "set_texts", None)
+    if not callable(set_texts):
+        return
+    import mujoco
+
+    set_texts(
+        (mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPRIGHT, title, status)
+    )
 
 
 @contextlib.contextmanager
@@ -393,7 +424,7 @@ def run_node_demo(
     )
     try:
         with _maybe_viewer(session, view) as viewer:
-            runner = _Runner(session, viewer)
+            runner = _Runner(session, viewer, title="node: dock, slide, spin, lift off")
             docked = tuple(e for e in runner.step() if isinstance(e, DockCommitted))
             by_strut = {_point_side(e.connection_id)[0]: e.connection_id for e in docked}
             driver, spinner = by_strut[DRIVER], by_strut[SPINNER]
@@ -455,6 +486,7 @@ def run_node_demo(
             mark = len(runner.events)
             runner.run(lift_s + hold_s)
             after_lift = runner.events[mark:]
+            runner.hold()
     finally:
         session.shutdown()
 
@@ -545,7 +577,7 @@ def run_triangle_demo(
     session = _session(loaded, placements)
     try:
         with _maybe_viewer(session, view) as viewer:
-            runner = _Runner(session, viewer)
+            runner = _Runner(session, viewer, title="triangle: turn about node 0")
             docked = tuple(e for e in runner.step() if isinstance(e, DockCommitted))
             separation: dict[ModuleInstanceId, float] = {}
             for node in NODES:
@@ -589,6 +621,7 @@ def run_triangle_demo(
                 new = _relative_to_node_0(session, node).translation
                 turned[node] = _wrap(math.atan2(new[1], new[0]) - math.atan2(old[1], old[0]))
                 edge_m[node] = vec_norm(new)
+            runner.hold()
     finally:
         session.shutdown()
 
@@ -681,7 +714,7 @@ def run_close_demo(
     b_start = session.world.module(NODE_B).pose.translation
     try:
         with _maybe_viewer(session, view) as viewer:
-            runner = _Runner(session, viewer, pace)
+            runner = _Runner(session, viewer, pace, title="close: swing onto node B")
             docked_on_a = next(e for e in runner.step() if isinstance(e, DockCommitted))
             on_a = docked_on_a.connection_id
             session.drive_surface_slide_from_wheels(on_a)
@@ -739,6 +772,7 @@ def run_close_demo(
             runner.run(lift_s + hold_s)
             after_lift = runner.events[mark:]
             connections_at_end = tuple(sorted(session.world.connections))
+            runner.hold()
     finally:
         session.shutdown()
 
@@ -846,6 +880,17 @@ def _approach_start(speed_m_s: float, *, fly_by: bool) -> tuple[Transform, Vec3]
     return Transform(translation=start, rotation=seated.rotation), vec_scale(along, speed_m_s)
 
 
+APPROACH_TITLES = (
+    "slow approach",
+    "fast approach",
+    "fast fly-by",
+)
+"""The three approach runs, in the order they run."""
+
+ApproachReport = Callable[[str, "ApproachRun"], None]
+"""Called with each approach run's title and result as soon as it finishes."""
+
+
 def _run_approach(
     loaded: LoadedRobotPack,
     speed_m_s: float,
@@ -854,6 +899,8 @@ def _run_approach(
     duration_s: float,
     view: bool,
     pace: float,
+    title: str,
+    on_run: ApproachReport | None,
 ) -> ApproachRun:
     pose, velocity = _approach_start(speed_m_s, fly_by=fly_by)
     session = _session(
@@ -876,7 +923,7 @@ def _run_approach(
     min_gap = math.inf
     try:
         with _maybe_viewer(session, view) as viewer:
-            runner = _Runner(session, viewer, pace)
+            runner = _Runner(session, viewer, pace, title=f"{title} at {speed_m_s * 1000:.0f} mm/s")
             for _ in range(round(duration_s / STEP_S)):
                 events = runner.step()
                 acceptance = _pair_acceptance(session, apex, shell)
@@ -907,22 +954,27 @@ def _run_approach(
             if docked is not None:
                 attachment = session.world.surface_attachment(docked.connection_id)
                 final_gap = None if attachment is None else attachment.seat_gap_m
+            run = ApproachRun(
+                speed_m_s=speed_m_s,
+                fly_by=fly_by,
+                docked=docked,
+                docked_at_s=docked_at,
+                arrival_normal=arrival,
+                first_contact_s=first_contact,
+                region_steps=region,
+                refused_on_velocity=refused,
+                latch_speed_m_s=latch_speed,
+                min_seat_gap_m=min_gap,
+                final_seat_gap_m=final_gap,
+                events=runner.events,
+            )
+            # Report before holding, so the terminal explains what the window shows.
+            if on_run is not None:
+                on_run(title, run)
+            runner.hold()
     finally:
         session.shutdown()
-    return ApproachRun(
-        speed_m_s=speed_m_s,
-        fly_by=fly_by,
-        docked=docked,
-        docked_at_s=docked_at,
-        arrival_normal=arrival,
-        first_contact_s=first_contact,
-        region_steps=region,
-        refused_on_velocity=refused,
-        latch_speed_m_s=latch_speed,
-        min_seat_gap_m=min_gap,
-        final_seat_gap_m=final_gap,
-        events=runner.events,
-    )
+    return run
 
 
 def run_approach_demo(
@@ -931,22 +983,48 @@ def run_approach_demo(
     fast_m_s: float = 0.08,
     view: bool = False,
     pace: float | None = None,
+    on_run: ApproachReport | None = None,
 ) -> ApproachDemoResult:
     """Coast a free strut onto a free node slowly, into it fast, and past it fast.
 
-    The viewer runs the slow approach in real time and the 80 mm/s runs ten
-    times slower, unless ``pace`` sets one pace for all three.
+    Each run is its own scene. With a viewer, each opens its own window and
+    holds its final state until that window is closed; the next run then
+    opens. The slow approach plays in real time and the 80 mm/s runs ten
+    times slower, unless ``pace`` sets one pace for all three. ``on_run``
+    hears about each run as soon as it finishes, before its window holds.
     """
     loaded = RobotPackLoader().load(PACK)
+    slow, fast, fly_by = APPROACH_TITLES
     return ApproachDemoResult(
         latch=_run_approach(
-            loaded, slow_m_s, fly_by=False, duration_s=3.5, view=view, pace=pace or 1.0
+            loaded,
+            slow_m_s,
+            fly_by=False,
+            duration_s=3.5,
+            view=view,
+            pace=pace or 1.0,
+            title=slow,
+            on_run=on_run,
         ),
         impact=_run_approach(
-            loaded, fast_m_s, fly_by=False, duration_s=1.0, view=view, pace=pace or 10.0
+            loaded,
+            fast_m_s,
+            fly_by=False,
+            duration_s=1.0,
+            view=view,
+            pace=pace or 10.0,
+            title=fast,
+            on_run=on_run,
         ),
         fly_by=_run_approach(
-            loaded, fast_m_s, fly_by=True, duration_s=0.75, view=view, pace=pace or 10.0
+            loaded,
+            fast_m_s,
+            fly_by=True,
+            duration_s=0.75,
+            view=view,
+            pace=pace or 10.0,
+            title=fly_by,
+            on_run=on_run,
         ),
     )
 
@@ -1033,35 +1111,32 @@ def _print_close(result: CloseDemoResult) -> None:
     print(f"connections at the end: {', '.join(result.connections_at_end) or 'none'}")
 
 
-def _print_approach(result: ApproachDemoResult) -> None:
-    for title, run in (
-        ("slow approach", result.latch),
-        ("fast approach", result.impact),
-        ("fast fly-by", result.fly_by),
-    ):
-        print(f"{title} at {run.speed_m_s * 1000:.0f} mm/s:")
-        print(
-            f"  {run.region_steps} step{'' if run.region_steps == 1 else 's'} inside the seat "
-            "and tilt tolerances before any contact, "
-            f"{run.refused_on_velocity} refused on relative velocity; "
-            f"closest seat gap {run.min_seat_gap_m * 1000:.3f} mm"
-        )
-        contact = (
-            "never touched the node"
-            if run.first_contact_s is None
-            else f"first touched the node at {run.first_contact_s:.3f} s"
-        )
-        print(f"  {contact}")
-        if run.docked is None:
-            print("  never latched")
-            continue
-        print(f"  {_describe_dock(run.docked)}".replace("\n", "\n  "))
-        assert run.latch_speed_m_s is not None and run.arrival_normal is not None
-        arrived = ", ".join(f"{value:+.4f}" for value in run.arrival_normal)
-        print(
-            f"  arrived at ({arrived}), relative velocity at the latch "
-            f"{run.latch_speed_m_s * 1000:.2f} mm/s"
-        )
+def _print_approach_run(title: str, run: ApproachRun) -> None:
+    """Print one approach run; ``run_approach_demo`` calls it as each run finishes."""
+    print(f"{title} at {run.speed_m_s * 1000:.0f} mm/s:", flush=True)
+    print(
+        f"  {run.region_steps} step{'' if run.region_steps == 1 else 's'} inside the seat "
+        "and tilt tolerances before any contact, "
+        f"{run.refused_on_velocity} refused on relative velocity; "
+        f"closest seat gap {run.min_seat_gap_m * 1000:.3f} mm"
+    )
+    contact = (
+        "never touched the node"
+        if run.first_contact_s is None
+        else f"first touched the node at {run.first_contact_s:.3f} s"
+    )
+    print(f"  {contact}")
+    if run.docked is None:
+        print("  never latched", flush=True)
+        return
+    print(f"  {_describe_dock(run.docked)}".replace("\n", "\n  "))
+    assert run.latch_speed_m_s is not None and run.arrival_normal is not None
+    arrived = ", ".join(f"{value:+.4f}" for value in run.arrival_normal)
+    print(
+        f"  arrived at ({arrived}), relative velocity at the latch "
+        f"{run.latch_speed_m_s * 1000:.2f} mm/s",
+        flush=True,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -1077,11 +1152,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     options = parser.parse_args(argv)
     pace = options.pace
-    runners: dict[str, Callable[[], None]] = {
+    if options.view:
+        print(
+            "Each viewer window holds its final state when its run ends; close it to "
+            "continue (approach opens three in turn).",
+            flush=True,
+        )
+    runners: dict[str, Callable[[], object]] = {
         "node": lambda: _print_node(run_node_demo(view=options.view)),
         "triangle": lambda: _print_triangle(run_triangle_demo(view=options.view)),
         "close": lambda: _print_close(run_close_demo(view=options.view, pace=pace or 1.0)),
-        "approach": lambda: _print_approach(run_approach_demo(view=options.view, pace=pace)),
+        # Each approach run is printed as it finishes, before its window holds.
+        "approach": lambda: run_approach_demo(
+            view=options.view, pace=pace, on_run=_print_approach_run
+        ),
     }
     runners[options.demo]()
 
