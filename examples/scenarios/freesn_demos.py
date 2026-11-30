@@ -32,13 +32,6 @@ Two scenes use the FreeSN Robot Pack in ``examples/robot_packs/freesn``:
     impact has slowed it. A fly-by at 80 mm/s, 2 mm off the shell, is refused
     on every step and never latches.
 
-``cube``
-    Eight nodes and twelve struts on a cube's edges (ICRA 2022, Fig. 5(a)),
-    docked at time zero. In one run the four vertical struts roll at both
-    ends so the top face shears sideways to 15 deg and back; in another the
-    top face twists 10 deg about the vertical and back. Every strut's wheel
-    commands are derived from the desired node motion (see the cube section).
-
 Gravity is off: every module floats on a free joint, and a FreeSN structure
 on the ground needs contact with a floor that these scenes leave out. Poses,
 the fixed node and the approach twists are set only at initialisation; after
@@ -71,7 +64,7 @@ from modsim.connectors.surface import evaluate_surface_acceptance
 from modsim.core.entities import JointCommand
 from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
 from modsim.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
-from modsim.core.scene import ConnectionBudget, ModulePlacement, SceneSpec, WorldSettings
+from modsim.core.scene import ModulePlacement, SceneSpec, WorldSettings
 from modsim.core.surface import central_angle
 from modsim.core.transforms import (
     Transform,
@@ -80,7 +73,6 @@ from modsim.core.transforms import (
     minimal_rotation,
     quat_from_axis_angle,
     quat_multiply,
-    signed_angle_about,
     vec_add,
     vec_cross,
     vec_dot,
@@ -92,7 +84,6 @@ from modsim.core.transforms import (
 from modsim.robot_packs import LoadedRobotPack, RobotPackLoader
 from modsim.robot_packs.schema import ControlMode
 from modsim.runtime.session import RuntimeSession
-from modsim.runtime.surface_slide import differential_slide_command
 
 PACK = Path(__file__).resolve().parents[1] / "robot_packs" / "freesn"
 NODE_TYPE = "freesn_node"
@@ -348,18 +339,10 @@ def _strut_pose_heading(
     return strut_pose(normal, spin_rad=turn, centre=centre)
 
 
-def _session(
-    loaded: LoadedRobotPack,
-    placements: list[ModulePlacement],
-    *,
-    connections: int | None = None,
-) -> RuntimeSession:
-    """A zero-gravity MuJoCo session; ``connections`` sizes the weld pool when it must."""
+def _session(loaded: LoadedRobotPack, placements: list[ModulePlacement]) -> RuntimeSession:
     scene = SceneSpec.of(placements).with_world(
         WorldSettings(gravity_m_s2=(0.0, 0.0, 0.0), timestep_s=STEP_S)
     )
-    if connections is not None:
-        scene = scene.with_connection_budget(ConnectionBudget(fixed=connections))
     return RuntimeSession.create(loaded, scene, "mujoco")
 
 
@@ -1047,368 +1030,6 @@ def run_approach_demo(
 
 
 # ----------------------------------------------------------------------
-# cube: eight nodes and twelve struts that shear and twist (ICRA 2022, Fig. 5(a))
-# ----------------------------------------------------------------------
-#
-# How each strut's slide is derived from the desired node motion
-# (docs/freesn.md, "Cube"):
-#
-# A shape parameter s (the shear angle, or the twist angle) gives every
-# node's position. The nodes only translate: a node is a sphere, so its
-# orientation is invisible, and keeping it fixed is what makes the motion
-# drivable. Each strut lies on its edge's centre line, so its axis and pose
-# follow from its two nodes, and its x axis follows a rule chosen so that a
-# differential drive can produce the motion: along the direction the axis
-# tilts for a vertical strut, and horizontal (z x axis) for a face strut.
-#
-# Relative to its node, a strut end then has an outward normal n(s) and an
-# attachment x axis x(s), both in the node frame (= the world frame, since
-# the nodes do not turn). Per unit of s:
-#
-#   turn  = n' . x            the attachment moves along +x (forward)
-#   side  = n' . (n x x)      must be zero: the wheels cannot slide sideways
-#   spin  = x' . (n x x)      rotation about the outward normal
-#
-# The drive's inverse (T-RO Eq. 7, rho = sqrt(R^2 - (track/2)^2)) gives the
-# wheel rates for a rate ds/dt: left + right = 2 rho turn / r, right - left
-# = track spin / r, each times ds/dt. A wheel's steady rate is effort over
-# damping, so the wheel's effort is damping times that rate, and the slide
-# follows the wheels' measured rates (drive_surface_slide_from_wheels).
-#
-# Shear: s tilts the four vertical edges in the x-z plane. Their x is the
-# world x, turn is +1 at the bottom node and -1 at the top, and spin is 0.
-# The face struts do not move.
-# Twist: s turns the top face's positions about the vertical axis, and the
-# top face drops so the vertical edges keep their length. A vertical strut's
-# x follows its tilt direction, which turns slightly as it tilts, so its ends
-# spin; each top-face strut turns at +-1 about its node with no spin.
-
-CUBE_NODES = tuple(ModuleInstanceId(f"node_{index}") for index in range(8))
-"""0 to 3 the bottom face, counter-clockwise from (+x, +y); 4 to 7 above them."""
-CUBE_STRUTS = tuple(ModuleInstanceId(f"strut_{index}") for index in range(12))
-CUBE_CORNERS = ((1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0))
-CUBE_EDGES: tuple[tuple[int, int], ...] = (
-    *((k, (k + 1) % 4) for k in range(4)),
-    *((4 + k, 4 + (k + 1) % 4) for k in range(4)),
-    *((4 + k, k) for k in range(4)),
-)
-"""Per strut, (the node its upper connector docks on, the node its lower one does)."""
-CUBE_EDGE_M = 2 * STRUT_CENTRE_TO_NODE_M
-CUBE_SHEAR_RAD = math.radians(15.0)
-CUBE_TWIST_RAD = math.radians(10.0)
-CUBE_PEAK_RATE_RAD_S = 0.25
-"""The fastest the shape parameter changes: wheel rates stay under 70 % of rated."""
-WHEEL_RATED_RAD_S = 2 * math.pi * 20 / 60
-WHEEL_DAMPING_NMS = WHEEL_EFFORT_NM / WHEEL_RATED_RAD_S
-CONTACT_RADIUS_M = math.sqrt(SHELL_RADIUS_M**2 - (TRACK_M / 2) ** 2)
-_DIFF_STEP = 1e-5
-
-
-def _is_vertical(strut: int) -> bool:
-    return strut >= 8
-
-
-def _cube_nodes(mode: str, s: float) -> tuple[Vec3, ...]:
-    """Every node's centre for shape parameter ``s``, in the bottom face's frame."""
-    half = CUBE_EDGE_M / 2
-    bottom = [(sx * half, sy * half, 0.0) for sx, sy in CUBE_CORNERS]
-    top: list[Vec3] = []
-    for x, y, _ in bottom:
-        if mode == "shear":
-            top.append((x + CUBE_EDGE_M * math.sin(s), y, CUBE_EDGE_M * math.cos(s)))
-        else:
-            turned = (math.cos(s) * x - math.sin(s) * y, math.sin(s) * x + math.cos(s) * y)
-            chord_sq = (turned[0] - x) ** 2 + (turned[1] - y) ** 2
-            top.append((turned[0], turned[1], math.sqrt(CUBE_EDGE_M**2 - chord_sq)))
-    return (*bottom, *top)
-
-
-def _cube_axis(mode: str, strut: int, s: float) -> Vec3:
-    upper, lower = CUBE_EDGES[strut]
-    nodes = _cube_nodes(mode, s)
-    return vec_normalize(vec_sub(nodes[upper], nodes[lower]))
-
-
-def _cube_strut_x(mode: str, strut: int, s: float) -> Vec3:
-    """The strut's x axis: its tilt direction if vertical, else horizontal (z x axis)."""
-    if _is_vertical(strut):
-        ahead = _cube_axis(mode, strut, s + _DIFF_STEP)
-        behind = _cube_axis(mode, strut, s - _DIFF_STEP)
-        return vec_normalize(vec_sub(ahead, behind))
-    return vec_normalize(vec_cross(UP, _cube_axis(mode, strut, s)))
-
-
-def _cube_strut_pose(mode: str, strut: int, s: float) -> Transform:
-    upper, lower = CUBE_EDGES[strut]
-    nodes = _cube_nodes(mode, s)
-    axis = _cube_axis(mode, strut, s)
-    rotation = minimal_rotation((0.0, 0.0, 1.0), axis)
-    x_now = Transform(rotation=rotation).apply_direction((1.0, 0.0, 0.0))
-    x_want = _cube_strut_x(mode, strut, s)
-    turn = math.atan2(vec_dot(vec_cross(x_now, x_want), axis), vec_dot(x_now, x_want))
-    rotation = quat_multiply(quat_from_axis_angle(axis, turn), rotation)
-    middle = vec_scale(vec_add(nodes[upper], nodes[lower]), 0.5)
-    return Transform(translation=middle, rotation=rotation)
-
-
-def _end_frame(mode: str, strut: int, end: str, s: float) -> tuple[Vec3, Vec3]:
-    """(outward normal n, attachment x) of one strut end, in its node's frame."""
-    axis = _cube_axis(mode, strut, s)
-    # The upper connector faces the strut's +z, into its node: n = -axis there.
-    normal = vec_scale(axis, -1.0) if end == "upper" else axis
-    return normal, _cube_strut_x(mode, strut, s)
-
-
-def cube_end_rates(mode: str, strut: int, end: str, s: float) -> tuple[float, float, float]:
-    """(turn, side, spin) of one strut end per unit of s; side must be zero (see above)."""
-    n0, x0 = _end_frame(mode, strut, end, s)
-    n1, x1 = _end_frame(mode, strut, end, s + _DIFF_STEP)
-    n_1, x_1 = _end_frame(mode, strut, end, s - _DIFF_STEP)
-    dn = vec_scale(vec_sub(n1, n_1), 0.5 / _DIFF_STEP)
-    dx = vec_scale(vec_sub(x1, x_1), 0.5 / _DIFF_STEP)
-    y0 = vec_cross(n0, x0)
-    return vec_dot(dn, x0), vec_dot(dn, y0), vec_dot(dx, y0)
-
-
-def wheel_rates_for(turn_rad_s: float, spin_rad_s: float) -> tuple[float, float]:
-    """(left, right) wheel rates that turn a strut end about its node and spin it."""
-    total = 2 * CONTACT_RADIUS_M * turn_rad_s / WHEEL_RADIUS_M
-    difference = TRACK_M * spin_rad_s / WHEEL_RADIUS_M
-    return (total - difference) / 2, (total + difference) / 2
-
-
-def _cube_profile(amplitude: float, duration_s: float, t: float) -> tuple[float, float]:
-    """(s, ds/dt) of a smooth there-and-back: 0 to the amplitude and back to 0."""
-    if t >= duration_s:
-        return 0.0, 0.0
-    phase = 2 * math.pi * t / duration_s
-    return (
-        amplitude * (1 - math.cos(phase)) / 2,
-        amplitude * math.pi / duration_s * math.sin(phase),
-    )
-
-
-def _cube_angle(mode: str, session: RuntimeSession) -> float:
-    """The cube's shear or twist angle, measured from the node centres alone.
-
-    In the bottom face's own frame, so a drift or turn of the whole cube in
-    zero gravity does not count.
-    """
-    p = [session.world.module(node).pose.translation for node in CUBE_NODES]
-    ex = vec_normalize(vec_add(vec_sub(p[0], p[1]), vec_sub(p[3], p[2])))
-    ey0 = vec_add(vec_sub(p[0], p[3]), vec_sub(p[1], p[2]))
-    ez = vec_normalize(vec_cross(ex, ey0))
-    if mode == "shear":
-        angles = []
-        for k in range(4):
-            edge = vec_sub(p[4 + k], p[k])
-            angles.append(math.atan2(vec_dot(edge, ex), vec_dot(edge, ez)))
-        return sum(angles) / 4
-    return (
-        signed_angle_about(vec_sub(p[0], p[2]), vec_sub(p[4], p[6]), ez)
-        + signed_angle_about(vec_sub(p[1], p[3]), vec_sub(p[5], p[7]), ez)
-    ) / 2
-
-
-def _cube_edge_error(session: RuntimeSession) -> float:
-    """The largest departure of any edge (node centre to node centre) from 2D."""
-    worst = 0.0
-    for upper, lower in CUBE_EDGES:
-        length = vec_norm(
-            vec_sub(
-                session.world.module(CUBE_NODES[upper]).pose.translation,
-                session.world.module(CUBE_NODES[lower]).pose.translation,
-            )
-        )
-        worst = max(worst, abs(length - CUBE_EDGE_M))
-    return worst
-
-
-@dataclass(slots=True)
-class CubeRun:
-    """One cube motion. Angles in radians, lengths in metres, forces in N."""
-
-    mode: str
-    amplitude_rad: float
-    docked: tuple[DockCommitted, ...]
-    driven: int
-    """Strut ends whose slides the motion drives."""
-    peak_angle_rad: float
-    """The largest shear or twist angle measured from the node centres."""
-    final_angle_rad: float
-    peak_odometry_rad: float
-    """The same angle from the reference ends' wheel odometry, the commanded slides."""
-    max_angle_error_rad: float
-    """The largest difference between the two over the run."""
-    max_side_rate: float
-    """The largest sideways rate the derivation asked of any end: zero if drivable."""
-    max_wheel_rate_rad_s: float
-    max_edge_error_m: float
-    peak_force_n: float
-    peak_moment_nm: float
-    clamps: int
-    releases: int
-    connections_at_end: int
-    events: list[Event] = field(default_factory=list[Event])
-
-
-CubeReport = Callable[[CubeRun], None]
-"""Called with each cube run as soon as it finishes, before its window holds."""
-
-
-def _run_cube(
-    loaded: LoadedRobotPack,
-    mode: str,
-    amplitude: float,
-    *,
-    settle_s: float,
-    view: bool,
-    pace: float,
-    on_run: CubeReport | None,
-) -> CubeRun:
-    nodes = _cube_nodes(mode, 0.0)
-    placements = [
-        ModulePlacement(node, NODE_TYPE, Transform(translation=centre))
-        for node, centre in zip(CUBE_NODES, nodes, strict=True)
-    ]
-    placements += [
-        ModulePlacement(strut, STRUT_TYPE, _cube_strut_pose(mode, index, 0.0))
-        for index, strut in enumerate(CUBE_STRUTS)
-    ]
-    # 24 connections, two per strut, more than MuJoCo's default 16 weld slots.
-    session = _session(loaded, placements, connections=2 * len(CUBE_STRUTS))
-    duration = amplitude * math.pi / CUBE_PEAK_RATE_RAD_S
-    try:
-        with _maybe_viewer(session, view) as viewer:
-            runner = _Runner(
-                session, viewer, pace, title=f"cube {mode} to {math.degrees(amplitude):.0f} deg"
-            )
-            docked = tuple(e for e in runner.step() if isinstance(e, DockCommitted))
-            connection = {_point_side(e.connection_id): e.connection_id for e in docked}
-            # Every end the motion moves, with its wheels and its rates per unit of s.
-            ends: list[tuple[int, str, tuple[JointInstanceId, JointInstanceId]]] = []
-            max_side = 0.0
-            for index, strut in enumerate(CUBE_STRUTS):
-                for end in ("upper", "lower"):
-                    turn, side, spin = cube_end_rates(mode, index, end, amplitude / 2)
-                    max_side = max(max_side, abs(side))
-                    if abs(turn) + abs(spin) < 1e-9:
-                        continue
-                    ends.append((index, end, _wheels(session, strut, end)))
-                    session.drive_surface_slide_from_wheels(connection[(strut, end)])
-            _check_wheel_inverse(session)
-            reference = [
-                _Odometry(*wheels)
-                for index, end, wheels in ends
-                if _is_vertical(index) == (mode == "shear")
-            ]
-            reference_sign = [
-                math.copysign(1.0, cube_end_rates(mode, index, end, 0.0)[0])
-                for index, end, _ in ends
-                if _is_vertical(index) == (mode == "shear")
-            ]
-            start = session.world.time_s
-            peak_angle = peak_odometry = max_error = max_edge = max_wheel = 0.0
-            for _ in range(round((duration + settle_s) / STEP_S)):
-                s, rate = _cube_profile(amplitude, duration, session.world.time_s - start)
-                commands: list[JointCommand] = []
-                for index, end, (left, right) in ends:
-                    turn, side, spin = cube_end_rates(mode, index, end, s)
-                    max_side = max(max_side, abs(side))
-                    rates = wheel_rates_for(turn * rate, spin * rate)
-                    max_wheel = max(max_wheel, *(abs(r) for r in rates))
-                    commands += [
-                        JointCommand(joint, ControlMode.EFFORT, WHEEL_DAMPING_NMS * value)
-                        for joint, value in zip((left, right), rates, strict=True)
-                    ]
-                session.set_joint_commands(commands)
-                runner.step(reference)
-                measured = _cube_angle(mode, session)
-                odometry = sum(
-                    sign * entry.turn_rad
-                    for sign, entry in zip(reference_sign, reference, strict=True)
-                ) / len(reference)
-                peak_angle = max(peak_angle, measured)
-                peak_odometry = max(peak_odometry, odometry)
-                max_error = max(max_error, abs(measured - odometry))
-                max_edge = max(max_edge, _cube_edge_error(session))
-            session.clear_joint_commands()
-            run = CubeRun(
-                mode=mode,
-                amplitude_rad=amplitude,
-                docked=docked,
-                driven=len(ends),
-                peak_angle_rad=peak_angle,
-                final_angle_rad=_cube_angle(mode, session),
-                peak_odometry_rad=peak_odometry,
-                max_angle_error_rad=max_error,
-                max_side_rate=max_side,
-                max_wheel_rate_rad_s=max_wheel,
-                max_edge_error_m=max_edge,
-                peak_force_n=runner.peak_force_n,
-                peak_moment_nm=runner.peak_moment_nm,
-                clamps=len(session.surface_slide_report.clamps),
-                releases=sum(
-                    isinstance(e, (UndockCommitted, ConnectorOverloaded)) for e in runner.events
-                ),
-                connections_at_end=len(session.world.connections),
-                events=runner.events,
-            )
-            # Report before holding, so the terminal explains what the window shows.
-            if on_run is not None:
-                on_run(run)
-            runner.hold()
-    finally:
-        session.shutdown()
-    return run
-
-
-def _check_wheel_inverse(session: RuntimeSession) -> None:
-    """Guard the hand inverse of the drive against the drive model itself."""
-    spec = session.world.connector_spec(ConnectorInstanceId(f"{CUBE_STRUTS[0]}/upper"))
-    assert spec.surface_drive is not None
-    left, right = wheel_rates_for(0.1, 0.03)
-    command = differential_slide_command(
-        spec.surface_drive, left, right, sphere_radius_m=SHELL_RADIUS_M
-    )
-    assert math.isclose(command.tangential_velocity_m_s[0], SHELL_RADIUS_M * 0.1, rel_tol=1e-9)
-    assert math.isclose(command.spin_rate_rad_s, 0.03, rel_tol=1e-9)
-
-
-@dataclass(slots=True)
-class CubeDemoResult:
-    shear: CubeRun
-    twist: CubeRun
-
-
-def run_cube_demo(
-    *,
-    shear_rad: float = CUBE_SHEAR_RAD,
-    twist_rad: float = CUBE_TWIST_RAD,
-    settle_s: float = 0.5,
-    view: bool = False,
-    pace: float = 1.0,
-    on_run: CubeReport | None = None,
-) -> CubeDemoResult:
-    """Shear a cube of eight nodes and twelve struts to 15 deg and back, then twist one 10 deg.
-
-    Each motion starts from a fresh cube docked at time zero, because the
-    vertical struts' x axes must point along the shear for one and along the
-    twist for the other. With a viewer, each opens its own window and holds
-    its final state until the window is closed.
-    """
-    loaded = RobotPackLoader().load(PACK)
-    runs = []
-    for mode, amplitude in (("shear", shear_rad), ("twist", twist_rad)):
-        runs.append(
-            _run_cube(
-                loaded, mode, amplitude, settle_s=settle_s, view=view, pace=pace, on_run=on_run
-            )
-        )
-    return CubeDemoResult(shear=runs[0], twist=runs[1])
-
-
-# ----------------------------------------------------------------------
 # command line
 # ----------------------------------------------------------------------
 
@@ -1518,35 +1139,9 @@ def _print_approach_run(title: str, run: ApproachRun) -> None:
     )
 
 
-def _print_cube_run(run: CubeRun) -> None:
-    """Print one cube motion; ``run_cube_demo`` calls it as each motion finishes."""
-    name = "shear" if run.mode == "shear" else "twist"
-    print(f"cube {name} to {math.degrees(run.amplitude_rad):.0f} deg and back:")
-    print(
-        f"  {len(run.docked)} connections docked at time zero; {run.driven} strut ends "
-        f"driven on their wheels (peak wheel rate {run.max_wheel_rate_rad_s:.3f} rad/s)"
-    )
-    print(
-        f"  peak {name} {math.degrees(run.peak_angle_rad):.3f} deg from the node centres, "
-        f"{math.degrees(run.peak_odometry_rad):.3f} deg from the wheel odometry; at most "
-        f"{math.degrees(run.max_angle_error_rad):.3f} deg apart while moving (weld lag); "
-        f"back to {math.degrees(run.final_angle_rad):.3f} deg"
-    )
-    print(
-        f"  edges within {run.max_edge_error_m * 1000:.4f} mm of "
-        f"{CUBE_EDGE_M * 1000:.3f} mm; peak weld force {run.peak_force_n:.4f} N, "
-        f"moment {run.peak_moment_nm:.5f} N m"
-    )
-    print(
-        f"  separation clamps {run.clamps}; overloads and undocks {run.releases}; "
-        f"connections at the end {run.connections_at_end}",
-        flush=True,
-    )
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run a FreeSN continuous-docking demo on MuJoCo.")
-    parser.add_argument("demo", choices=("node", "triangle", "close", "approach", "cube"))
+    parser.add_argument("demo", choices=("node", "triangle", "close", "approach"))
     parser.add_argument("--view", action="store_true", help="watch in the MuJoCo viewer")
     parser.add_argument(
         "--pace",
@@ -1560,7 +1155,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if options.view:
         print(
             "Each viewer window holds its final state when its run ends; close it to "
-            "continue (approach opens three in turn, cube two).",
+            "continue (approach opens three in turn).",
             flush=True,
         )
     runners: dict[str, Callable[[], object]] = {
@@ -1571,7 +1166,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         "approach": lambda: run_approach_demo(
             view=options.view, pace=pace, on_run=_print_approach_run
         ),
-        "cube": lambda: run_cube_demo(view=options.view, pace=pace or 1.0, on_run=_print_cube_run),
     }
     runners[options.demo]()
 
