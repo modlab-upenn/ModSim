@@ -36,6 +36,7 @@ from modsim_robotics.backends.registry import available_backends
 from modsim_robotics.robot_packs import RobotPackLoader, ValidationReport
 from modsim_robotics.runtime import RuntimeInspectorConfig
 from modsim_robotics.runtime.demos import RuntimeDemo
+from modsim_robotics.runtime.freesn import FREESN_DEMOS, require_freesn_pack
 from modsim_robotics.units import QuantityKind, UnitError
 from modsim_robotics_studio.chrome import DetailsSection, property_group
 from modsim_robotics_studio.project import StudioProject
@@ -524,6 +525,7 @@ class RuntimeWorkspace(QWidget):
     def _execution_mode_changed(self, *_args: object) -> None:
         scripting = self._project_file is not None and self.execution_mode.currentData() == "script"
         self.demo.setEnabled(not scripting)
+        self._update_module_control()
         self._simulation_form.setRowVisible(self.script_row, scripting)
         self.edit_script_button.setEnabled(scripting and self.script.currentData() is not None)
         self._settings_changed()
@@ -897,8 +899,29 @@ class RuntimeWorkspace(QWidget):
             self._refreshing = False
         self._refresh_connectors()
         if new_pack and not self._restoring_run:
+            try:
+                require_freesn_pack(project.pack)
+            except ValueError:
+                pass
+            else:
+                blocked = self.demo.blockSignals(True)
+                self.demo.setCurrentIndex(self.demo.findData(RuntimeDemo.FREESN_NODE.value))
+                self.demo.blockSignals(blocked)
             self._apply_defaults()
+        self._update_module_control()
         self._invalidate_readiness()
+
+    def _update_module_control(self) -> None:
+        heterogeneous = (
+            self.execution_mode.currentData() != "script"
+            and self.demo.currentData() in {demo.value for demo in FREESN_DEMOS}
+        )
+        self.module_type.setEnabled(not heterogeneous)
+        self.module_type.setToolTip(
+            "This FreeSN scene defines both node and strut module types automatically."
+            if heterogeneous
+            else "Choose a module type or keep Automatic when the scene defines it."
+        )
 
     def _refresh_connectors(self) -> None:
         project = self._project_provider()
@@ -938,6 +961,11 @@ class RuntimeWorkspace(QWidget):
         config = runtime_config_defaults(
             project.loaded.root, RuntimeDemo(self.demo.currentData()), self.backend.currentData()
         )
+        if config.demo in FREESN_DEMOS:
+            blocked = self.module_type.blockSignals(True)
+            self._set_choice(self.module_type, None)
+            self.module_type.blockSignals(blocked)
+        self._update_module_control()
         self.duration.setValue(config.duration_s)
         self.speed.setValue(config.real_time_factor)
         self.timestep.setValue(config.dt_s)

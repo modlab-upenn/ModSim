@@ -166,7 +166,7 @@ APP_EPILOG = (
     "Choose PACK for inspection, validation, and runtime commands, positionally or with --pack. "
     "Run modsim-robotics studio without PACK to open a blank authoring workspace. "
     "Use --home PATH to select the application home and its configured library. "
-    "The home defaults to MODSIM_PATH, legacy MODSIM_HOME, then ~/.modsim_robotics.\n\n"
+    "The home defaults to MODSIM_PATH, legacy MODSIM_HOME, then ~/.modsim.\n\n"
     "[dim]Check a pack loads and is well-formed[/dim]\n"
     "  modsim-robotics pack validate PACK\n\n"
     "[dim]Check its connectors latch — fast, no physics[/dim]\n"
@@ -247,7 +247,7 @@ HomeOpt = Annotated[
     Path | None,
     typer.Option(
         "--home",
-        help="Application home. Defaults to MODSIM_PATH, legacy MODSIM_HOME, then ~/.modsim_robotics.",
+        help="Application home. Defaults to MODSIM_PATH, legacy MODSIM_HOME, then ~/.modsim.",
     ),
 ]
 ModuleTypeOpt = Annotated[

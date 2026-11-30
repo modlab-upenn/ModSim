@@ -261,6 +261,8 @@ class SphericalAttachmentCell(ModelViewDTO):
     vertex_residual_rad: float = Field(ge=0.0)
     """Angle from the normal to the nearest grid vertex."""
     attachment: SurfaceAttachmentDTO
+    realization: SurfaceRealization | None = None
+    """Committed constraint realization, copied from the canonical connection."""
 
 
 class SphericalSurfaceOccupancy(ModelViewDTO):

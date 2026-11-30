@@ -46,7 +46,12 @@ from modsim_robotics.core.events import (
     UndockCommitted,
     UndockFailed,
 )
-from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, ModuleInstanceId, connection_id
+from modsim_robotics.core.ids import (
+    ConnectionId,
+    ConnectorInstanceId,
+    ModuleInstanceId,
+    connection_id,
+)
 from modsim_robotics.core.state import WorldState
 from modsim_robotics.core.surface import SurfaceContact, attachment_from_contact, surface_center
 from modsim_robotics.core.transforms import Transform, Vec3

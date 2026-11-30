@@ -810,3 +810,89 @@ def test_real_generic_cube_physics_time_contacts_and_live_twists(
     _run_native_adapter_check(
         _NATIVE_PHYSICS_TEST, example_pack_dir, tmp_path, {"verified": True, "scenarios": 4}
     )
+
+
+_NATIVE_FIXED_TEST = r"""
+import json
+import sys
+import traceback
+from pathlib import Path
+
+pack_root, report_path = map(Path, sys.argv[1:])
+sys.argv = [sys.argv[0]]
+
+from modsim_robotics_backend_isaacsim.application import IsaacSimApplication
+application = IsaacSimApplication()
+session = None
+try:
+    application.start()
+    from modsim_robotics.backends.base import BackendError
+    from modsim_robotics.core.entities import JointCommand
+    from modsim_robotics.core.ids import JointInstanceId, ModuleInstanceId
+    from modsim_robotics.core.scene import ModulePlacement, SceneSpec, WorldSettings
+    from modsim_robotics.core.transforms import Transform
+    from modsim_robotics.robot_packs import RobotPackLoader
+    from modsim_robotics.robot_packs.schema import ControlMode
+    from modsim_robotics.runtime.session import RuntimeSession
+    from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
+
+    held, free = ModuleInstanceId('held'), ModuleInstanceId('free')
+    dt = 0.002
+    placed = Transform.from_rpy((0.2, -0.3, 1.0), (0.2, -0.1, 0.4))
+    scene = SceneSpec.of((
+        ModulePlacement(held, 'generic_cube', placed, fixed=True),
+        ModulePlacement(free, 'generic_cube', Transform.from_translation((1.0, 0.0, 1.0))),
+    )).with_world(WorldSettings(gravity_m_s2=(0.0, 0.0, -9.81), timestep_s=dt))
+    adapter = IsaacSimBackendAdapter(application)
+    session = RuntimeSession.create(RobotPackLoader().load(pack_root), scene, adapter)
+    assert adapter.physics_timestep_s == dt
+    assert session.world.module(held).fixed
+    for _ in range(100):
+        session.step(dt, process_connectors=False)
+    assert session.world.module(held).pose.is_close(
+        placed, position_tolerance_m=1e-6, orientation_tolerance_rad=1e-6)
+    assert session.world.module(free).pose.translation[2] < 0.85
+    for operation in (
+        lambda: adapter.set_module_pose(held, Transform.identity()),
+        lambda: adapter.set_module_twist(held, linear_m_s=(1.0, 0.0, 0.0)),
+        lambda: adapter.apply_module_wrench(held, force_n=(1.0, 0.0, 0.0)),
+    ):
+        try:
+            operation()
+        except BackendError as error:
+            assert 'fixed' in str(error)
+        else:
+            raise AssertionError('A fixed root accepted a direct movement request')
+    session.shutdown()
+    session = None
+
+    # Fixing an articulated root must leave its own mechanical DOFs active.
+    smores = RobotPackLoader().load(pack_root.parent / 'smores_ep')
+    scene = SceneSpec.of((ModulePlacement(held, 'smores_ep', placed, fixed=True),)).with_world(
+        WorldSettings(gravity_m_s2=(0.0, 0.0, -9.81), timestep_s=dt))
+    adapter = IsaacSimBackendAdapter(application)
+    session = RuntimeSession.create(smores, scene, adapter)
+    joint = JointInstanceId('held/joint_left_wheel')
+    session.set_joint_commands((JointCommand(joint, ControlMode.EFFORT, 0.02),))
+    for _ in range(100):
+        session.step(dt, process_connectors=False)
+    assert session.world.module(held).pose.is_close(
+        placed, position_tolerance_m=1e-6, orientation_tolerance_rad=1e-6)
+    assert abs(session.world.joint_state(joint).velocity) > 0.01
+    report_path.write_text(json.dumps({'verified': True, 'fixed_roots': 2}), encoding='utf-8')
+except BaseException:
+    traceback.print_exc()
+finally:
+    if session is not None:
+        session.shutdown()
+    application.close()
+"""
+
+
+@pytest.mark.isaacsim
+def test_real_fixed_roots_resist_gravity_and_retain_articulated_effort(
+    example_pack_dir: Path, tmp_path: Path
+) -> None:
+    _run_native_adapter_check(
+        _NATIVE_FIXED_TEST, example_pack_dir, tmp_path, {"verified": True, "fixed_roots": 2}
+    )

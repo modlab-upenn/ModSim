@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from modsim_robotics.runtime.inspection import RuntimeEventRow
-from modsim_robotics.units import UnitPreferences, format_quantity, from_si
+from modsim_robotics.units import QuantityKind, UnitPreferences, format_quantity, from_si
 
 _HEADERS = ("Seq", "Sim time (s)", "Event", "Detail")
 
@@ -65,9 +65,22 @@ class RuntimeEventTableModel(QAbstractTableModel):
 
     def _detail(self, event: RuntimeEventRow) -> str:
         if event.measured_force_n is not None and event.force_limit_n is not None:
-            force = format_quantity(event.measured_force_n, self._units.force_unit)
-            limit = format_quantity(event.force_limit_n, self._units.force_unit)
-            return f"{event.subject}: {force} > {limit}"
+            quantity = event.overload_quantity or "force_magnitude"
+            kind = {
+                "force_magnitude": QuantityKind.FORCE,
+                "normal_force": QuantityKind.FORCE,
+                "shear_force": QuantityKind.FORCE,
+                "bending_moment": QuantityKind.TORQUE,
+                "torsion_moment": QuantityKind.TORQUE,
+                "magnet_height": QuantityKind.LENGTH,
+            }.get(quantity)
+            if kind is None:
+                return event.detail
+            unit = self._units.unit_for(kind)
+            measured = format_quantity(event.measured_force_n, unit)
+            limit = format_quantity(event.force_limit_n, unit)
+            label = "" if quantity == "force_magnitude" else f"{quantity.replace('_', ' ')} "
+            return f"{event.subject}: {label}{measured} > {limit}"
         return event.detail
 
     @property

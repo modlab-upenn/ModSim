@@ -268,7 +268,11 @@ def test_platform_presets_accept_matching_committed_pack(
     pack_id = (
         "smores_ep"
         if demo.value.startswith("smores_")
-        else ("mblocks_3d" if demo.value.startswith("mblocks_") else "generic_cube")
+        else (
+            "mblocks_3d"
+            if demo.value.startswith("mblocks_")
+            else ("freesn" if demo.value.startswith("freesn_") else "generic_cube")
+        )
     )
     path = example_pack_dir.parent / pack_id
     loaded = RobotPackLoader().load(path)

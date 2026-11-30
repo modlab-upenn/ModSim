@@ -387,6 +387,14 @@ class SurfaceDriveSpec(StrictModel):
 
     @model_validator(mode="after")
     def require_distinct_wheels(self) -> Self:
+        """Validate that a differential surface drive names two different joints.
+
+        Returns:
+            This validated immutable drive specification.
+
+        Raises:
+            ValueError: Both wheel fields identify the same joint.
+        """
         if self.left_joint == self.right_joint:
             raise ValueError("surface drive needs two different wheel joints")
         return self
@@ -654,6 +662,15 @@ class ConnectorTypeSpec(StrictModel):
 
     @model_validator(mode="after")
     def require_surface_geometry(self) -> Self:
+        """Require surface geometry exactly for surface connector types.
+
+        Returns:
+            This validated immutable connector type.
+
+        Raises:
+            ValueError: Surface geometry is absent for a surface connector or
+                supplied for a point connector.
+        """
         if self.interface is ConnectorInterface.SURFACE and self.surface is None:
             raise ValueError("surface connectors require surface geometry")
         if self.interface is not ConnectorInterface.SURFACE and self.surface is not None:
@@ -662,7 +679,11 @@ class ConnectorTypeSpec(StrictModel):
 
     @property
     def is_surface(self) -> bool:
-        """Whether this type mates anywhere on an analytic surface."""
+        """Whether this type mates anywhere on an analytic surface.
+
+        Returns:
+            True for a connector type with an analytic attachment surface.
+        """
         return self.interface is ConnectorInterface.SURFACE
 
     @property

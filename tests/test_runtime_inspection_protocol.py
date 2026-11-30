@@ -262,7 +262,6 @@ def test_protocol_pause_state_requires_a_strict_boolean(kind: str) -> None:
     "record, expected",
     [
         (b'MODSIM_RUNTIME/2 {"protocol_version":2,"kind":"hello"}\n', "must begin"),
-        (b'MODSIM_RUNTIME/3 {"protocol_version":3,"kind":"hello"}\n', "must begin"),
         (b'{"protocol_version":4,"kind":"hello"}\n', "must begin"),
         (
             b'MODSIM_RUNTIME/4 {"protocol_version":3,"kind":"hello"}\n',
@@ -281,6 +280,12 @@ def test_protocol_rejects_malformed_or_unsupported_records(
 ) -> None:
     with pytest.raises(RuntimeProtocolError, match=expected):
         decode_runtime_message(record)
+
+
+def test_legacy_v3_hello_upgrades_to_the_current_protocol() -> None:
+    message = decode_runtime_message(b'MODSIM_RUNTIME/3 {"protocol_version":3,"kind":"hello"}\n')
+    assert message == RuntimeHello()
+    assert message.protocol_version == 4
 
 
 def test_protocol_framer_bounds_unterminated_input_and_rejects_eof_fragment() -> None:

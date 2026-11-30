@@ -41,7 +41,11 @@ from modsim_robotics.robot_packs.schema import (
     RobotPack,
 )
 from modsim_robotics.runtime.metrics import DockingMetrics, collect_metrics
-from modsim_robotics.runtime.surface_slide import SlideReport, SurfaceSlideCommand, SurfaceSlideDriver
+from modsim_robotics.runtime.surface_slide import (
+    SlideReport,
+    SurfaceSlideCommand,
+    SurfaceSlideDriver,
+)
 
 _AXIS_LIMITS = (
     ("normal_force", "max_normal_force_n"),
@@ -359,6 +363,11 @@ class RuntimeSession:
         connection, a connection that is not ``driven_fixed`` (``ball`` and
         ``static_fixed`` cannot be driven), a backend that cannot retarget,
         or non-finite values raise :class:`SurfaceSlideError`.
+
+        Args:
+            connection: Existing committed point-to-surface connection ID.
+            command: Persistent tangential velocity in metres per second and
+                spin rate in radians per second, in the attachment frame.
         """
         self.surface_slides.set(self.world, self.adapter, connection, command)
 
@@ -373,16 +382,32 @@ class RuntimeSession:
         declare a ``surface_drive`` whose wheels the backend reports. A later
         ``set_surface_slide`` or ``clear_surface_slide`` ends it. Returns the
         command for the current rates.
+
+        Args:
+            connection: Existing driven-fixed connection whose point connector
+                declares the left/right wheel joints and geometry.
+
+        Returns:
+            Initial slide command computed from the current measured wheel rates.
         """
         return self.surface_slides.set_from_wheels(self.world, self.adapter, connection)
 
     def clear_surface_slide(self, connections: Iterable[ConnectionId] | None = None) -> None:
-        """Stop sliding selected connections, or all of them."""
+        """Stop sliding selected connections, or all of them.
+
+        Args:
+            connections: IDs whose persistent slide intent is cleared. None
+                clears all slide commands without releasing the physical bonds.
+        """
         self.surface_slides.clear(connections)
 
     @property
     def surface_slide_report(self) -> SlideReport:
-        """What the last step's slide update clamped or had refused."""
+        """Report what the last step's slide update clamped or refused.
+
+        Returns:
+            Immutable clamp and refusal records from the latest slide update.
+        """
         return self.surface_slides.last_report
 
     def proposals(self) -> tuple[DockProposal, ...]:

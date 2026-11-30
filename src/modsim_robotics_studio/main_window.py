@@ -76,6 +76,8 @@ from modsim_robotics.robot_packs import (
     PoseSpec,
     ValidationProfile,
 )
+from modsim_robotics.runtime.demos import RuntimeDemo
+from modsim_robotics.runtime.freesn import require_freesn_pack
 from modsim_robotics.units import QuantityKind, UnitError, UnitPreferences
 from modsim_robotics.user_data import (
     install_robot_pack,
@@ -1432,13 +1434,18 @@ class MainWindow(QMainWindow):
             None,
         )
         if run_id is None:
+            try:
+                require_freesn_pack(document.pack)
+                demo = RuntimeDemo.FREESN_NODE
+            except ValueError:
+                demo = RuntimeDemo.DOCK_UNDOCK
             run_id = "default" if not updated.runs else f"{reference[:48]}_default"
             base, suffix = run_id, 2
             while run_id in updated.runs:
                 run_id, suffix = f"{base}_{suffix}", suffix + 1
             updated = updated.save_run(
                 run_id,
-                runtime_config_defaults(document.loaded.root),
+                runtime_config_defaults(document.loaded.root, demo=demo),
                 robot_pack=reference,
                 name="Default run" if not updated.runs else f"{document.pack.manifest.name} run",
             )

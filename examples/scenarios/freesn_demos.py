@@ -77,7 +77,12 @@ from modsim_robotics.core.events import (
     Event,
     UndockCommitted,
 )
-from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
+from modsim_robotics.core.ids import (
+    ConnectionId,
+    ConnectorInstanceId,
+    JointInstanceId,
+    ModuleInstanceId,
+)
 from modsim_robotics.core.scene import ModulePlacement, SceneSpec, WorldSettings
 from modsim_robotics.core.surface import central_angle
 from modsim_robotics.core.transforms import (

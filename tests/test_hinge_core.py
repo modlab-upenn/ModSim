@@ -265,6 +265,7 @@ def test_hinge_constraint_survives_commit_replay_views_and_inspector_protocol(
     )
     decoded = decode_runtime_message(encode_runtime_message(RuntimeFrame(frame=frame)))
     assert isinstance(decoded, RuntimeFrame)
+    assert isinstance(decoded.frame.view, ModuleTopologyGraphView)
     assert decoded.frame.view.edges[0].constraint is PhysicalConstraintType.HINGE
     dock_row = next(row for row in decoded.frame.events if row.kind == "DockCommitted")
     assert "hinge" in dock_row.detail

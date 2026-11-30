@@ -181,8 +181,12 @@ def test_viewer_shutdown_does_not_join_a_foreign_dummy_thread(
         stop_requested.set()
         return ()
 
-    monkeypatch.setattr("modsim_robotics_backend_mujoco.viewer.enumerate_threads", enumerate_threads)
-    monkeypatch.setattr("modsim_robotics_backend_mujoco.viewer.mujoco.viewer.launch_passive", launch)
+    monkeypatch.setattr(
+        "modsim_robotics_backend_mujoco.viewer.enumerate_threads", enumerate_threads
+    )
+    monkeypatch.setattr(
+        "modsim_robotics_backend_mujoco.viewer.mujoco.viewer.launch_passive", launch
+    )
     try:
         run_with_viewer(
             session, duration_s=1.0, step_once=step, stop_requested=stop_requested.is_set
@@ -240,7 +244,9 @@ def test_consecutive_viewers_wait_for_mjpython_to_release_the_last_one(
     monkeypatch.setattr(
         "modsim_robotics_backend_mujoco.viewer.mujoco.viewer._MJPYTHON", launcher, raising=False
     )
-    monkeypatch.setattr("modsim_robotics_backend_mujoco.viewer.mujoco.viewer.launch_passive", launch)
+    monkeypatch.setattr(
+        "modsim_robotics_backend_mujoco.viewer.mujoco.viewer.launch_passive", launch
+    )
     try:
         for _ in range(2):
             session = RuntimeSession.create(

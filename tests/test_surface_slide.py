@@ -16,7 +16,12 @@ from modsim_robotics.backends.base import (
 )
 from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.core.events import DockCommitted, UndockCommitted
-from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, ConstraintHandle, connection_id
+from modsim_robotics.core.ids import (
+    ConnectionId,
+    ConnectorInstanceId,
+    ConstraintHandle,
+    connection_id,
+)
 from modsim_robotics.core.snapshot import BackendStateSnapshot, JointState
 from modsim_robotics.core.surface import central_angle
 from modsim_robotics.core.transforms import (

@@ -169,14 +169,8 @@ _REGISTRY: dict[str, BackendEntry] = {
             supports_constraint_removal=True,
             supports_constraint_forces=True,
             supports_module_pose_write=True,
-            supported_constraint_types=frozenset(
-                {
-                    PhysicalConstraintType.FIXED,
-                    PhysicalConstraintType.COMPLIANT,
-                    PhysicalConstraintType.BALL,
-                    PhysicalConstraintType.CUSTOM,
-                }
-            ),
+            supports_connection_retarget=True,
+            supported_constraint_types=frozenset({PhysicalConstraintType.FIXED}),
         ),
     ),
     "mujoco": BackendEntry(
@@ -223,6 +217,7 @@ _REGISTRY: dict[str, BackendEntry] = {
             supports_runtime_constraints=True,
             supports_constraint_removal=True,
             supports_module_pose_write=True,
+            supports_joint_commands=True,
             supported_joint_control_modes=frozenset({ControlMode.EFFORT}),
             supports_gravity=True,
             supports_ground_plane=True,

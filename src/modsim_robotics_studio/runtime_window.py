@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from modsim_robotics.core.transforms import quat_to_rpy
+from modsim_robotics.model_views import SphericalAttachmentView
 from modsim_robotics.runtime import RuntimeInspectorConfig, RuntimeInspectorFrame
 from modsim_robotics.runtime.reconfiguration import ReconfigurationPhase
 from modsim_robotics.units import QuantityKind, format_quantity, from_si_vector
@@ -47,11 +48,13 @@ from modsim_robotics_studio.runtime_presenter import (
     CubicLatticePresentation,
     RuntimeInspectorPresentation,
     RuntimeInspectorPresenter,
+    SphericalAttachmentPresentation,
 )
 from modsim_robotics_studio.runtime_process import (
     RuntimeInspectorProcessController,
     RuntimeInspectorThreadController,
 )
+from modsim_robotics_studio.runtime_spherical import SphericalAttachmentWidget
 from modsim_robotics_studio.unit_preferences import UnitManager, units_manager
 from modsim_robotics_studio.visual_colors import CategoryColors
 
@@ -219,9 +222,11 @@ class RuntimeInspectorWindow(QMainWindow):
         category_colors = CategoryColors()
         self.graph = TopologyGraphWidget(category_colors=category_colors)
         self.lattice = CubicLatticeWidget(category_colors=category_colors)
+        self.spherical = SphericalAttachmentWidget(category_colors=category_colors)
         self.view_stack = QStackedWidget()
         self.view_stack.addWidget(self.graph)
         self.view_stack.addWidget(self.lattice)
+        self.view_stack.addWidget(self.spherical)
         self.planning = PlanningWorkspace()
         self.lattice_planning = LatticePlanningWorkspace()
         self.planning_stack = QStackedWidget()
@@ -331,6 +336,7 @@ class RuntimeInspectorWindow(QMainWindow):
         self._controller.failed.connect(self._runtime_failed)
         self._controller.finished.connect(self._runtime_finished)
         self.graph.entity_selected.connect(self._select_entity)
+        self.spherical.entity_selected.connect(self._select_entity)
         self.target_graph.entity_selected.connect(self._select_target_entity)
         self._update_run_state()
         self.lattice.entity_selected.connect(self._select_entity)
@@ -354,8 +360,10 @@ class RuntimeInspectorWindow(QMainWindow):
 
     def _refresh_units(self) -> None:
         preferences = self._units.preferences
+        self._presenter.set_units(preferences)
         for widget in (
             self.lattice,
+            self.spherical,
             self.target_lattice,
             self.planning,
             self.lattice_planning,
@@ -372,6 +380,12 @@ class RuntimeInspectorWindow(QMainWindow):
         selection = presentation.selection
         if frame is None or selection is None or selection.kind != "node":
             self.pose_label.setText("Select a module to inspect its measured world pose.")
+            return
+        if isinstance(frame.view, SphericalAttachmentView):
+            self.pose_label.setText(
+                f"{selection.entity_id} · attachment normals use "
+                "the selected surface connector frame."
+            )
             return
         node = next((item for item in frame.view.nodes if item.id == selection.entity_id), None)
         if node is None:
@@ -687,7 +701,11 @@ class RuntimeInspectorWindow(QMainWindow):
         self.labels_button.setText("Labels: On" if presentation.show_labels else "Labels: Off")
         self.labels_button.blockSignals(False)
         self.labels_button.setEnabled(True)
-        if isinstance(presentation, CubicLatticePresentation):
+        if isinstance(presentation, SphericalAttachmentPresentation):
+            self.live_title.setText("Live spherical attachments")
+            self.spherical.set_presentation(presentation)
+            self.view_stack.setCurrentWidget(self.spherical)
+        elif isinstance(presentation, CubicLatticePresentation):
             self.live_title.setText("Live lattice")
             self.lattice.set_presentation(presentation)
             self.view_stack.setCurrentWidget(self.lattice)
@@ -696,6 +714,8 @@ class RuntimeInspectorWindow(QMainWindow):
             self.graph.set_presentation(presentation)
             self.view_stack.setCurrentWidget(self.graph)
         target = self._presenter.target_presentation()
+        if target is None:
+            self.target_panel.hide()
         if target is not None:
             self.target_panel.show()
             self.target_view_stack.setCurrentWidget(self.target_graph)

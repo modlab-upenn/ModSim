@@ -114,6 +114,18 @@ _PHYSICAL_PIVOTING = BackendRequirements(
 
 DEMO_REQUIREMENTS: Mapping[RuntimeDemo, BackendRequirements] = MappingProxyType(
     {
+        **{
+            demo: BackendRequirements(
+                contact_dynamics=True,
+                runtime_constraints=True,
+                constraint_removal=True,
+                constraint_types=frozenset({PhysicalConstraintType.FIXED}),
+                joint_control_modes=frozenset({ControlMode.EFFORT}),
+                surface_slide=True,
+            )
+            for demo in RuntimeDemo
+            if demo.value.startswith("freesn_")
+        },
         RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT: _PHYSICAL_PIVOTING,
         RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE: _PHYSICAL_PIVOTING,
         RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE: _PHYSICAL_PIVOTING,
@@ -130,6 +142,13 @@ DEMO_REQUIREMENTS: Mapping[RuntimeDemo, BackendRequirements] = MappingProxyType(
 
 DEMO_CONNECTION_BUDGETS: Mapping[RuntimeDemo, ConnectionBudget] = MappingProxyType(
     {
+        RuntimeDemo.FREESN_NODE: ConnectionBudget(fixed=2),
+        RuntimeDemo.FREESN_TRIANGLE: ConnectionBudget(fixed=6),
+        RuntimeDemo.FREESN_CLOSE: ConnectionBudget(fixed=2),
+        RuntimeDemo.FREESN_APPROACH_SLOW: ConnectionBudget(fixed=1),
+        RuntimeDemo.FREESN_APPROACH_IMPACT: ConnectionBudget(fixed=1),
+        RuntimeDemo.FREESN_APPROACH_FLYBY: ConnectionBudget(fixed=1),
+        RuntimeDemo.FREESN_RECONFIGURE: ConnectionBudget(fixed=6),
         RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT: ConnectionBudget(fixed=2, hinge=2),
         # Eleven simultaneous face bonds and one transient hinge. Without a
         # budget a pool-based engine would reserve one slot per directed

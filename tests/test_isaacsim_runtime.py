@@ -18,6 +18,7 @@ from types import TracebackType
 import pytest
 
 from modsim_robotics.demo_configs.smores_driver_to_snake import build_plan
+from modsim_robotics.model_views.models import ModuleTopologyGraphView
 from modsim_robotics.runtime.demos import RuntimeDemo
 from modsim_robotics.runtime.inspection import RuntimeInspectorFrame
 from modsim_robotics.runtime.inspection_protocol import (
@@ -258,12 +259,14 @@ def test_native_runtime_completes_full_driver_to_snake_and_obeys_pause_resume(
 
     assert frames[0].backend_name == "isaacsim"
     assert frames[0].metrics.time_s == 0.0
+    assert isinstance(frames[0].view, ModuleTopologyGraphView)
     assert len(frames[0].view.nodes) == 7
     assert len(frames[0].view.edges) == 6
     assert frames[0].metrics.assembly_count == 1
     cursor = 0
     events: list[str] = []
     for frame in frames:
+        assert isinstance(frame.view, ModuleTopologyGraphView)
         assert frame.backend_name == "isaacsim"
         assert frame.event_start_sequence == cursor, (
             "Runtime lost or duplicated canonical event rows"
@@ -306,6 +309,7 @@ def test_native_runtime_completes_full_driver_to_snake_and_obeys_pause_resume(
         assert action.undock is not None and action.dock is not None
         expected_connections.remove(str(action.undock.connection_id))
         expected_connections.add(str(action.dock.connection_id))
+    assert isinstance(final.view, ModuleTopologyGraphView)
     assert {edge.connection_id for edge in final.view.edges} == expected_connections
     assert _fingerprint(smores_pack_dir) == source_before
 
@@ -387,6 +391,7 @@ def test_native_online_runtime_reaches_the_committed_seven_module_goal(
             message = runtime.receive(30.0)
             if isinstance(message, RuntimeFrame):
                 frame = message.frame
+                assert isinstance(frame.view, ModuleTopologyGraphView)
                 assert frame.planning is not None
                 assert len(frame.view.nodes) == 7
                 assert frame.view.source.world_time_s == frame.metrics.time_s
@@ -423,6 +428,7 @@ def test_native_online_runtime_reaches_the_committed_seven_module_goal(
         assert not any(isinstance(message, RuntimeError) for message in runtime.messages)
         frames = _frames(runtime)
     final = frames[-1]
+    assert isinstance(final.view, ModuleTopologyGraphView)
     assert final.scenario is not None and final.scenario.phase.value == "complete"
     assert final.planning is not None
     plan = final.planning.plan

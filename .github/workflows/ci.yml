@@ -51,11 +51,13 @@ jobs:
         run: uv run --no-sync pyright
 
       - name: Test
-        run: uv run --no-sync pytest
+        run: uv run --no-sync pytest -m "not mujoco and not isaacsim"
 
   mujoco:
     name: Headless MuJoCo backend
     runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
 
     steps:
       - uses: actions/checkout@v6
@@ -111,14 +113,18 @@ jobs:
           enable-cache: true
 
       - name: Install locked default desktop environment
-        run: uv sync --locked --extra dev --python "3.12"
+        run: uv sync --locked --extra dev --extra mujoco --python "3.12"
 
       - name: Type check Studio
         run: uv run --no-sync pyright --project pyright-studio.json
 
       - name: Test Studio appearance and Runtime Inspector
         run: >-
-          xvfb-run -a uv run --no-sync pytest
+          xvfb-run -a uv run --no-sync pytest -m "not isaacsim"
+          tests/test_studio*.py
+          tests/test_project_landing.py
+          tests/test_project_overview.py
+          tests/test_recent_projects.py
           tests/test_runtime_process.py
           tests/test_runtime_widgets.py
           tests/test_runtime_planning_widgets.py
@@ -126,20 +132,17 @@ jobs:
           tests/test_runtime_worker.py
           tests/test_runtime_brand_loading.py
           tests/test_window_sizing.py
-          tests/test_studio_appearance.py
-          tests/test_studio_surface_round_trip.py
-          tests/test_studio_viewport.py
-          tests/test_studio_runtime_launch.py
-          tests/test_studio_runtime_workspace.py
 
       - name: Launch Studio smoke test
         run: |
           xvfb-run -a uv run --no-sync python - <<'PY'
           from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import traceback
           from PySide6.QtCore import QTimer
           from PySide6.QtWidgets import QApplication
-          from modsim_robotics_studio.appearance import THEMES, theme_manager
           from modsim_robotics_studio.main_window import MainWindow
+          from modsim_robotics_studio.project_file import StudioProjectFile
           from modsim_robotics_studio.session_logging import (
               configure_session_logging,
               resolve_session_log_path,
@@ -147,33 +150,46 @@ jobs:
           )
 
           app = QApplication([])
+          scratch = TemporaryDirectory(prefix="modsim-studio-ci-")
+          home = Path(scratch.name) / "home"
+          project_file = StudioProjectFile.create(
+              Path(scratch.name) / "project", "Studio smoke", home=home
+          )
           pack_path = Path("examples/robot_packs/generic_cube")
-          log_path = resolve_session_log_path(pack_path)
-          logger = configure_session_logging(pack_path)
+          log_path = resolve_session_log_path(project_file.path)
+          logger = configure_session_logging(project_file.path)
           window = MainWindow(
-              initial_path=pack_path,
+              initial_path=project_file.path,
+              home=home,
               session_logger=logger,
               session_log_path=log_path,
           )
+          window.open_robot_pack(pack_path)
           window.show()
 
           def finish() -> None:
+              exit_code = 0
               try:
                   assert window.project is not None
                   assert window.project.pack.id == "generic_cube"
+                  assert window.project_file is not None
+                  assert window.project_file.path == project_file.path
                   root = window.project_tree.topLevelItem(0)
                   assert root is not None
-                  module_item = root.child(2).child(0)
-                  assert module_item is not None
-                  window.project_tree.setCurrentItem(module_item)
+                  assert window.project_file.robot_packs
                   assert log_path.is_file()
                   text = log_path.read_text()
-                  assert "Opened Robot Pack 'generic_cube'" in text
+                  assert "generic_cube" in text
+              except Exception:
+                  traceback.print_exc()
+                  exit_code = 1
               finally:
                   window.project = None
+                  window.project_file = None
                   window.close()
                   shutdown_session_logging()
-                  app.quit()
+                  scratch.cleanup()
+                  app.exit(exit_code)
 
           QTimer.singleShot(500, finish)
           QTimer.singleShot(15000, lambda: app.exit(1))

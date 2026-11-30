@@ -843,6 +843,8 @@ def test_view_edges_carry_the_realization_and_live_attachment(example_pack: Robo
     decoded = decode_runtime_message(encode_runtime_message(RuntimeFrame(frame=frame)))
     assert RUNTIME_PROTOCOL_VERSION == 4
     assert isinstance(decoded, RuntimeFrame)
+    assert isinstance(decoded.frame.view, ModuleTopologyGraphView)
+    assert isinstance(frame.view, ModuleTopologyGraphView)
     assert decoded.frame.view.edges[0].attachment == frame.view.edges[0].attachment
     assert decoded.frame.metrics.surface_slots_occupied == 1
 

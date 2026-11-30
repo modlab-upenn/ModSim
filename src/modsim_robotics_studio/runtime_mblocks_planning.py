@@ -30,7 +30,7 @@ from modsim_robotics.core.transforms import (
     quat_multiply,
     quat_rotate,
 )
-from modsim_robotics.model_views import CubicLatticeView
+from modsim_robotics.model_views import CubicLatticeView, SphericalAttachmentView
 from modsim_robotics.model_views.models import CubicLatticePoseResidual
 from modsim_robotics.planning.mblocks.geometry import connected, pivots
 from modsim_robotics.planning.mblocks.models import LatticeState
@@ -183,7 +183,7 @@ class LatticePlanningWorkspace(QWidget):
         self._redraw()
 
     def set_frame(self, frame: RuntimeInspectorFrame) -> None:
-        if frame.lattice_planning is None:
+        if frame.lattice_planning is None or isinstance(frame.view, SphericalAttachmentView):
             return
         self._frame = frame
         self._redraw()
@@ -203,7 +203,11 @@ class LatticePlanningWorkspace(QWidget):
 
     def _redraw(self) -> None:
         frame = self._frame
-        if frame is None or frame.lattice_planning is None:
+        if (
+            frame is None
+            or frame.lattice_planning is None
+            or isinstance(frame.view, SphericalAttachmentView)
+        ):
             return
         snapshot = frame.lattice_planning
         theme = theme_manager().theme

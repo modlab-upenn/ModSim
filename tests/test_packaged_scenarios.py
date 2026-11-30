@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def test_demo_builders_run_from_an_isolated_package_copy(tmp_path: Path) -> None:
-    """Run without examples or legacy imports, then alongside an unrelated modsim_robotics."""
+    """Run without examples or legacy imports, then alongside an unrelated modsim."""
     import modsim_robotics
 
     package_root = Path(modsim_robotics.__file__).parent
@@ -19,7 +19,7 @@ def test_demo_builders_run_from_an_isolated_package_copy(tmp_path: Path) -> None
         tmp_path / "modsim_robotics",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
-    (tmp_path / "modsim_robotics.py").write_text(
+    (tmp_path / "modsim.py").write_text(
         'identity = "unrelated top-level module"\n', encoding="utf-8"
     )
     script = """
@@ -29,7 +29,7 @@ from pathlib import Path
 
 isolated_root = Path(sys.argv[1])
 sys.path.insert(0, str(isolated_root))
-legacy_namespaces = ("modsim", "modsim_robotics_studio", "modsim_robotics_backend_mujoco")
+legacy_namespaces = ("modsim", "modsim_studio", "modsim_backend_mujoco")
 
 class RejectLegacyNamespaces(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
@@ -56,10 +56,16 @@ from modsim_robotics.runtime.inspector_runner import (
     _load_mblocks_kinematic_pivot_example,
     _load_mblocks_twelve_module_line_example,
 )
+from modsim_robotics.runtime.freesn import FREESN_DEMOS, build_freesn_scene
 
 assert Path(modsim_robotics.__file__).resolve() == isolated_root / "modsim_robotics/__init__.py"
 
 def exercise_builders():
+    assert len(FREESN_DEMOS) == 7
+    for demo in FREESN_DEMOS:
+        assert {p.module_type_id for p in build_freesn_scene(demo).placements} == {
+            "freesn_node", "freesn_strut",
+        }
     assert len(_load_smores_example_plan().module_ids) == 7
     assert len(_load_mblocks_kinematic_pivot_example()[1]) == 3
     assert len(_load_mblocks_twelve_module_line_example()[1]) == 11
@@ -85,9 +91,9 @@ assert not any(
     for loaded in sys.modules for name in legacy_namespaces
 )
 sys.meta_path.remove(legacy_guard)
-import modsim_robotics
-assert modsim_robotics.identity == "unrelated top-level module"
-assert Path(modsim_robotics.__file__).resolve() == isolated_root / "modsim_robotics.py"
+import modsim
+assert modsim.identity == "unrelated top-level module"
+assert Path(modsim.__file__).resolve() == isolated_root / "modsim.py"
 sys.meta_path.insert(0, legacy_guard)
 exercise_builders()
 assert "mujoco" not in sys.modules

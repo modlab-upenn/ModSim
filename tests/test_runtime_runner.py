@@ -17,6 +17,7 @@ from modsim_robotics.core.events import Event
 from modsim_robotics.core.ids import JointInstanceId
 from modsim_robotics.core.scene import SceneSpec
 from modsim_robotics.core.snapshot import BackendStateSnapshot, JointState
+from modsim_robotics.model_views import ModuleTopologyGraphView
 from modsim_robotics.robot_packs import ControlMode, LoadedRobotPack
 from modsim_robotics.runtime import (
     ReconfigurationPhase,
@@ -75,6 +76,7 @@ def test_runner_owns_scenario_frame_cursor_and_shutdown(example_pack_dir: Path) 
         assert runner.step_count == 5
         assert runner.event_cursor == 0
         initial = runner.frame()
+        assert isinstance(initial.view, ModuleTopologyGraphView)
         assert initial.view.edges == ()
         assert initial.events == ()
         assert runner.event_cursor == 0
@@ -83,6 +85,7 @@ def test_runner_owns_scenario_frame_cursor_and_shutdown(example_pack_dir: Path) 
             runner.step()
 
         docked = runner.frame()
+        assert isinstance(docked.view, ModuleTopologyGraphView)
         assert len(docked.view.edges) == 1
         assert [row.kind for row in docked.events] == [
             "DockCandidateDetected",
@@ -578,13 +581,16 @@ def test_runner_dock_undock_demo_supplies_a_release_schedule(
         runner.shutdown()
 
     phases: list[ReconfigurationPhase] = []
+    edge_counts: list[int] = []
     for frame in frames:
         assert isinstance(frame.scenario, ReconfigurationStatus)
+        assert isinstance(frame.view, ModuleTopologyGraphView)
         phases.append(frame.scenario.phase)
+        edge_counts.append(len(frame.view.edges))
     assert phases[0] is ReconfigurationPhase.APPROACHING
     assert ReconfigurationPhase.HOLDING_CONNECTED in phases
     assert phases[-1] is ReconfigurationPhase.COMPLETE
-    assert [len(frame.view.edges) for frame in frames] == [0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]
+    assert edge_counts == [0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]
     assert [(frame.event_start_sequence, frame.next_event_sequence) for frame in frames] == [
         (0, 0),
         (0, 3),

@@ -27,7 +27,10 @@ from modsim_robotics.units import UnitPreferences, format_quantity
 from modsim_robotics_studio.appearance import theme_manager
 from modsim_robotics_studio.chrome import LegendWidget
 from modsim_robotics_studio.connection_details import face_label
-from modsim_robotics_studio.runtime_lattice_presenter import LatticeProjection, PresentedLatticeModule
+from modsim_robotics_studio.runtime_lattice_presenter import (
+    LatticeProjection,
+    PresentedLatticeModule,
+)
 from modsim_robotics_studio.runtime_presenter import CubicLatticePresentation
 from modsim_robotics_studio.visual_colors import CategoryColors, visual_colors
 
@@ -457,7 +460,7 @@ class CubicLatticeWidget(QWidget):
             curve.setPen(pg.mkPen(color, width=4.0 if edge.selected else 2.2))
             curve.setClickable(True, width=12)
             curve.setZValue(45)
-            curve.setToolTip(edge.tooltip)
+            curve.setToolTip(edge.tooltip_with_units(self._units))
             marker_spots.append(
                 {
                     "pos": edge.marker,

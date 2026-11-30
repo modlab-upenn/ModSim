@@ -290,7 +290,18 @@ class WorldState:
             raise KeyError(f"backend has not reported state for joint '{joint}'") from error
 
     def link_pose(self, module_id: ModuleInstanceId, link: str) -> Transform | None:
-        """Return one link's pose from the latest sample, or ``None`` if unreported."""
+        """Return one link's pose from the latest sample.
+
+        Args:
+            module_id: Instantiated module whose link is requested.
+            link: Module-local mechanical link identifier.
+
+        Returns:
+            Measured world transform, or None if the backend omitted this link.
+
+        Raises:
+            KeyError: The module is unknown.
+        """
         return self.module(module_id).link_poses.get(link)
 
     def point_velocity(self, module_id: ModuleInstanceId, link: str, world_point: Vec3) -> Vec3:
@@ -300,6 +311,17 @@ class WorldState:
         its own velocity rather than the body origin's. Without a measured
         twist for the link, the module root's linear velocity is returned, the
         same fallback connector frames use.
+
+        Args:
+            module_id: Instantiated module containing the point.
+            link: Module-local link to which the point is rigidly attached.
+            world_point: Current world point coordinates in metres.
+
+        Returns:
+            World-frame linear velocity of the point in metres per second.
+
+        Raises:
+            KeyError: The module is unknown.
         """
         module = self.module(module_id)
         snapshot = self._sample_snapshot
@@ -317,6 +339,16 @@ class WorldState:
         ``None`` for a point-to-point connection, or when the attachment is
         undefined in this sample (an unresolved frame, or the point connector
         exactly at the sphere centre).
+
+        Args:
+            connection: Active connection whose measured attachment is requested.
+
+        Returns:
+            Immutable surface attachment for this sample, or None when undefined
+            or when the connection joins two point connectors.
+
+        Raises:
+            KeyError: The connection is unknown.
         """
         runtime = self._connections.get(connection)
         if runtime is None:
@@ -348,7 +380,18 @@ class WorldState:
         return attachment_from_contact(contact, surface.world_pose, self.magnet_height_m(point_id))
 
     def connector_spec(self, connector: ConnectorInstanceId) -> ConnectorSpec:
-        """Return the Robot Pack declaration of one connector instance."""
+        """Return the Robot Pack declaration of one connector instance.
+
+        Args:
+            connector: Instantiated connector identifier.
+
+        Returns:
+            Immutable declaration from the current module-type catalog.
+
+        Raises:
+            KeyError: The connector or module is unknown.
+            WorldStateError: A replaced catalog no longer declares this connector.
+        """
         instance = self.connector(connector)
         module = self.module(instance.module_id)
         try:
@@ -364,6 +407,16 @@ class WorldState:
         ``h = magnet_height_offset_m - joint position`` (positive joint motion
         protrudes the magnet). ``None`` when no joint is declared or the
         backend has not reported its state.
+
+        Args:
+            connector: Point connector whose magnet lift is requested.
+
+        Returns:
+            Signed magnet height in metres, or None without a measured lift joint.
+
+        Raises:
+            KeyError: The connector or its module is unknown.
+            WorldStateError: Its connector declaration no longer exists.
         """
         spec = self.connector_spec(connector)
         if spec.magnet_height_joint is None:
@@ -377,15 +430,39 @@ class WorldState:
 
     @property
     def surface_connectors(self) -> tuple[ConnectorInstanceId, ...]:
-        """Return every surface connector instance, sorted; empty for point-only packs."""
+        """Return every surface connector instance.
+
+        Returns:
+            Sorted immutable identifiers; empty for a pack with only point connectors.
+        """
         return self._surface_connectors
 
     def has_capacity(self, connector: ConnectorInstanceId) -> bool:
-        """Return whether a connector can accept one more connection now."""
+        """Return whether a connector can accept one more connection now.
+
+        Args:
+            connector: Instantiated point or surface connector identifier.
+
+        Returns:
+            True when its current engagement count permits another connection.
+
+        Raises:
+            KeyError: The connector is unknown.
+        """
         return self.connector(connector).has_capacity
 
     def module(self, module_id: ModuleInstanceId) -> ModuleInstance:
-        """Return one module instance."""
+        """Return one module instance.
+
+        Args:
+            module_id: Instantiated module identifier.
+
+        Returns:
+            Canonical mutable module state, with lazy measured fields.
+
+        Raises:
+            KeyError: The module is unknown.
+        """
         try:
             return self._modules[module_id]
         except KeyError as error:

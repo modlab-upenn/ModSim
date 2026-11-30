@@ -48,6 +48,12 @@ from modsim_robotics.robot_packs import (
     ValidationProfile,
 )
 from modsim_robotics.runtime.demos import RuntimeDemo
+from modsim_robotics.runtime.freesn import (
+    FREESN_DEMOS,
+    FreeSNScenario,
+    build_freesn_scene,
+    require_freesn_pack,
+)
 from modsim_robotics.runtime.inspection import RuntimeInspectorFrame, build_runtime_inspector_frame
 from modsim_robotics.runtime.kinematic_pivot import (
     KinematicPivotConfig,
@@ -267,8 +273,15 @@ class RuntimeInspectorRunner:
         pack = loaded.pack
         if config.script_path is not None:
             return _create_script_runner(cls, loaded, config, report_status, backend_adapter)
-        module_type = resolve_runtime_module_type(pack, config.module_type)
         demo = _resolve_demo(config.demo)
+        if demo in FREESN_DEMOS:
+            try:
+                require_freesn_pack(pack)
+            except ValueError as error:
+                raise RuntimeInspectorSetupError(str(error)) from error
+            module_type = "freesn_node"
+        else:
+            module_type = resolve_runtime_module_type(pack, config.module_type)
         requested_view = config.view_id
         if (
             demo
@@ -291,7 +304,10 @@ class RuntimeInspectorRunner:
         pivot_routes: tuple[KinematicPivotRoute, ...] | None = None
         momentum_config: MomentumPivotConfig | None = None
         physical_mblocks_builder: RuntimeScenarioBuilder | None = None
-        if demo in {
+        if demo in FREESN_DEMOS:
+            fixed_local = moving_local = None
+            scene = build_freesn_scene(demo)
+        elif demo in {
             RuntimeDemo.SMORES_DRIVER_TO_SNAKE,
             RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
             RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
@@ -437,13 +453,16 @@ class RuntimeInspectorRunner:
             else _create_session(loaded, scene, config, backend_adapter=backend_adapter)
         )
         try:
-            if demo in {
+            scenario: RuntimeScenario
+            if demo in FREESN_DEMOS:
+                scenario = FreeSNScenario(session, demo, config.dt_s)
+            elif demo in {
                 RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,
                 RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE,
             }:
                 if plan is None or pivot_routes is None:  # pragma: no cover - branch invariant
                     raise AssertionError("kinematic pivot runtime demo requires a plan and routes")
-                scenario: RuntimeScenario = KinematicPivotScenario.create(
+                scenario = KinematicPivotScenario.create(
                     session,
                     plan,
                     pivot_routes,
@@ -534,7 +553,11 @@ class RuntimeInspectorRunner:
                         ),
                     ),
                 )
-            if demo in {
+            if demo in FREESN_DEMOS:
+                report_status(
+                    f"Running {scenario.status.plan_name} with {len(scene.instance_ids)} modules"
+                )
+            elif demo in {
                 RuntimeDemo.SMORES_DRIVER_TO_SNAKE,
                 RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
                 RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,
@@ -747,7 +770,24 @@ def validate_runtime_inspector_config(config: RuntimeInspectorConfig) -> None:
         )
     demo = _resolve_demo(config.demo)
     _require_demo_capabilities(demo, config.backend)
-    if demo is RuntimeDemo.SMORES_DRIVER_TO_SNAKE:
+    if demo in FREESN_DEMOS:
+        if config.gravity or config.ground or config.height_m != 0.0:
+            raise RuntimeInspectorSetupError(
+                "FreeSN demos require zero gravity, no ground, and height_m=0."
+            )
+        if config.dt_s > 0.001:
+            raise RuntimeInspectorSetupError("FreeSN struts require dt_s no greater than 0.001 s.")
+        if (
+            config.fixed_connector is not None
+            or config.moving_connector is not None
+            or config.undock_at_s is not None
+            or config.connector_gap_m is not None
+            or config.orientation_rad != 0.0
+        ):
+            raise RuntimeInspectorSetupError(
+                "FreeSN demos define their own connector placements and releases."
+            )
+    elif demo is RuntimeDemo.SMORES_DRIVER_TO_SNAKE:
         _validate_scripted_smores_config(config)
     elif demo in {
         RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,

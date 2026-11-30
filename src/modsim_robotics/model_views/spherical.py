@@ -346,6 +346,7 @@ def _surface_occupancy(
                     angle_between(normal, grid.vertices[vertex_index])
                 ),
                 attachment=attachment,
+                realization=connection.realization,
             )
         )
     cells.sort(key=lambda cell: cell.connection_id)

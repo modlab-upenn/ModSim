@@ -8,6 +8,8 @@ editing an unrelated field and saving never drops them, through both the
 project API and the real editor panels.
 """
 
+# pyright: reportPrivateUsage=false
+
 from __future__ import annotations
 
 import os
@@ -20,11 +22,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, Signal
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QTreeWidgetItem, QWidget
 
 from modsim_robotics.robot_packs import LoadedRobotPack, RobotPack, RobotPackLoader, RobotPackWriter
-from modsim_robotics_studio import StudioProject, main_window
+from modsim_robotics_studio import StudioProject, _window_sizing, main_window
+from modsim_robotics_studio.project_file import StudioProjectFile
 from surface_fixtures import surface_pack
 
 SURFACE_TYPES = ("shell", "magnet")
@@ -121,11 +124,20 @@ def surface_window(
     destination = tmp_path / "surface"
     original = _write_surface_pack(example_pack_dir, destination)
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
-    window = main_window.MainWindow(initial_path=destination)
+    settings = QSettings(str(tmp_path / "window.ini"), QSettings.Format.IniFormat)
+
+    def local_settings(*_args: object, **_kwargs: object) -> QSettings:
+        return settings
+
+    monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
+    project_file = StudioProjectFile.create(tmp_path / "project", "Surface editing", destination)
+    window = main_window.MainWindow(initial_path=project_file.path, home=tmp_path / "home")
     window.show()
     application.processEvents()
     yield window, original, destination
     window.project = None
+    window.project_file = None
+    window.runtime_workspace.configure_project(None)
     window.close()
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

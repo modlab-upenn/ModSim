@@ -101,6 +101,7 @@ from modsim_robotics.robot_packs import (
     ValidationReport,
 )
 from modsim_robotics.runtime import RuntimeDemo, RuntimeInspectorConfig
+from modsim_robotics.runtime.freesn import FREESN_DEMOS, freesn_demo_duration_s
 from modsim_robotics.runtime.momentum_pivot import MAX_MOMENTUM_TIMESTEP_S
 from modsim_robotics.runtime.physics_docking import MAX_PHYSICAL_TIMESTEP_S
 from modsim_robotics.runtime.reconfiguration import (
@@ -470,6 +471,7 @@ _RUNTIME_PHYSICAL_SMORES = _RUNTIME_PHYSICAL_SMORES_ROUTES | {
     RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK,
 }
 _RUNTIME_DEFAULT_DURATION_S = {
+    **{demo: freesn_demo_duration_s(demo) for demo in FREESN_DEMOS},
     RuntimeDemo.DOCK: 4.0,
     RuntimeDemo.DOCK_UNDOCK: 6.0,
     RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK: 12.0,
@@ -499,7 +501,9 @@ def _runtime_cli_defaults(demo: RuntimeDemo) -> tuple[float, float, bool, float]
         Duration in seconds, timestep in seconds, gravity/ground default and
         root height in metres. Explicit CLI options override these defaults.
     """
-    if demo in _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES:
+    if demo in FREESN_DEMOS:
+        dt_s = 0.001
+    elif demo in _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES:
         dt_s = MAX_MOMENTUM_TIMESTEP_S
     elif demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT:
         dt_s = 0.00025
@@ -525,7 +529,8 @@ def _runtime_cli_connector_gap(config: RuntimeInspectorConfig) -> float | None:
         None for a scenario-owned route; otherwise the supplied gap or 0.02 m.
     """
     if (
-        config.demo in _RUNTIME_PHYSICAL_SMORES_ROUTES
+        config.demo in FREESN_DEMOS
+        or config.demo in _RUNTIME_PHYSICAL_SMORES_ROUTES
         or config.demo in _RUNTIME_KINEMATIC_MBLOCKS
         or config.demo in _RUNTIME_PHYSICAL_MBLOCKS
     ):
@@ -1066,7 +1071,7 @@ def runtime_command(
         gravity=physical_demo if gravity is None else gravity,
         ground=physical_demo if ground is None else ground,
         height_m=default_height_m if height_m is None else height_m,
-        view_id=view_id,
+        view_id=("freesn_attachments" if demo in FREESN_DEMOS and view_id is None else view_id),
         publish_hz=publish_hz,
         real_time_factor=real_time_factor,
     )

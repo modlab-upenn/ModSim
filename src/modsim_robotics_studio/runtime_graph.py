@@ -248,6 +248,7 @@ def _presentation_fingerprint(presentation: RuntimePresentation) -> object:
                 edge.path,
                 edge.selected,
                 edge.state,
+                edge.tooltip,
             )
             for edge in presentation.edges
         ),

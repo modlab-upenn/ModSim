@@ -32,7 +32,12 @@ mujoco = pytest.importorskip("mujoco", reason="the MuJoCo backend extra is not i
 
 from modsim_robotics.core.entities import JointCommand
 from modsim_robotics.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
-from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId, JointInstanceId, ModuleInstanceId
+from modsim_robotics.core.ids import (
+    ConnectionId,
+    ConnectorInstanceId,
+    JointInstanceId,
+    ModuleInstanceId,
+)
 from modsim_robotics.core.scene import ModulePlacement, SceneSpec, WorldSettings
 from modsim_robotics.core.transforms import (
     Transform,

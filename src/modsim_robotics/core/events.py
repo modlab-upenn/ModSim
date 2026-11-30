@@ -22,7 +22,11 @@ from modsim_robotics.core.ids import (
 )
 from modsim_robotics.core.surface import SurfaceAttachment
 from modsim_robotics.core.transforms import Transform
-from modsim_robotics.robot_packs.schema import AlignmentMode, PhysicalConstraintType, SurfaceRealization
+from modsim_robotics.robot_packs.schema import (
+    AlignmentMode,
+    PhysicalConstraintType,
+    SurfaceRealization,
+)
 
 
 class DockFailureReason(StrEnum):

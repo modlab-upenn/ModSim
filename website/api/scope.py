@@ -32,12 +32,15 @@ PARSED_MODULES = API_MODULES | {
     "robot_packs/validator.py",
     "robot_packs/writer.py",
     "core/assemblies.py",
+    "core/surface.py",
     "runtime/demos.py",
+    "runtime/surface_slide.py",
     "connectors/docking.py",
     "connectors/acceptance.py",
     "connectors/broadphase.py",
     "connectors/compatibility.py",
     "connectors/guards.py",
+    "connectors/surface.py",
 }
 
 # Optional backend APIs live outside the core namespace. Values use paths

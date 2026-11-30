@@ -9,7 +9,7 @@ from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.core.events import DockCandidateDetected
 from modsim_robotics.core.ids import ConnectorInstanceId
 from modsim_robotics.core.scene import SceneSpec
-from modsim_robotics.model_views import CubicLatticeView, ModelViewFactory
+from modsim_robotics.model_views import CubicLatticeView, ModelViewFactory, ModuleTopologyGraphView
 from modsim_robotics.robot_packs import RobotPack
 from modsim_robotics.robot_packs.schema import ModelViewSpec
 from modsim_robotics.runtime.inspection import (
@@ -61,6 +61,7 @@ def test_inspector_frame_copies_initial_graph_metrics_and_status(
     )
 
     assert frame.backend_name == "mock"
+    assert isinstance(frame.view, ModuleTopologyGraphView)
     assert len(frame.view.nodes) == 2
     assert frame.view.edges == ()
     assert frame.metrics.module_count_total == 2
@@ -103,6 +104,7 @@ def test_inspector_frame_delivers_each_event_once_as_a_contiguous_delta(
     assert "generic_cube_0/front" in docked.events[1].detail
     assert docked.event_start_sequence == 0
     assert docked.next_event_sequence == 3
+    assert isinstance(docked.view, ModuleTopologyGraphView)
     assert len(docked.view.edges) == 1
     assert docked.view.source.topology_revision == 1
     assert docked.scenario is not None

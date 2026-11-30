@@ -29,6 +29,7 @@ from modsim_robotics.robot_packs import (
     ValidationReport,
 )
 from modsim_robotics.runtime import RuntimeDemo, RuntimeInspectorConfig
+from modsim_robotics.runtime.freesn import FREESN_DEMOS, freesn_demo_duration_s, require_freesn_pack
 from modsim_robotics.runtime.inspector_runner import (
     RuntimeInspectorSetupError,
     resolve_runtime_connector_pair,
@@ -132,11 +133,18 @@ def runtime_config_defaults(
         ValueError: If ``demo`` is not a known demonstration identifier.
     """
     demo = RuntimeDemo(demo)
+    freesn = demo in FREESN_DEMOS
     physical_mblocks = demo in _PHYSICAL_MBLOCKS
     physical_smores = demo in _PHYSICAL_SMORES
     physical = physical_mblocks or physical_smores
     dt_s = (
-        0.0005 if demo in _PHYSICAL_MBLOCKS_SEQUENCE else (0.00025 if physical_mblocks else 0.002)
+        0.001
+        if freesn
+        else (
+            0.0005
+            if demo in _PHYSICAL_MBLOCKS_SEQUENCE
+            else (0.00025 if physical_mblocks else 0.002)
+        )
     )
     height_m = (
         0.025
@@ -144,7 +152,8 @@ def runtime_config_defaults(
         else (0.05 if physical_smores else 0.0)
     )
     predefined_scene = (
-        demo in _KINEMATIC_MBLOCKS
+        freesn
+        or demo in _KINEMATIC_MBLOCKS
         or physical_mblocks
         or demo
         in {
@@ -157,15 +166,17 @@ def runtime_config_defaults(
         pack_path=Path(pack_path),
         demo=demo,
         backend=backend,
-        duration_s=_DURATIONS_S[demo],
+        duration_s=freesn_demo_duration_s(demo) if freesn else _DURATIONS_S[demo],
         dt_s=dt_s,
         gravity=physical,
         ground=physical,
         height_m=height_m,
         connector_gap_m=None if predefined_scene else 0.02,
         view_id=(
-            "mblocks_physics_lattice"
-            if physical_mblocks or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
+            "freesn_attachments"
+            if freesn
+            else "mblocks_physics_lattice"
+            if freesn or physical_mblocks or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
             else None
         ),
         viewer_enabled=runtime_has_native_viewer(backend),
@@ -284,6 +295,14 @@ def validate_runtime_launch(
         # Only a representative recipe world is needed for preflight. The
         # script's actual, possibly heterogeneous scene is built after Start.
         module_type = next(iter(loaded.pack.hardware_catalog.module_types), None)
+    elif config.demo in FREESN_DEMOS:
+        try:
+            require_freesn_pack(loaded.pack)
+            module_type = "freesn_node"
+        except ValueError as error:
+            issues.append(
+                _issue("runtime.demo_pack", str(error), "Import the authored FreeSN pack.")
+            )
     else:
         try:
             module_type = resolve_runtime_module_type(loaded.pack, config.module_type)
@@ -314,7 +333,11 @@ def validate_runtime_launch(
             result = ModelViewFactory().build(
                 recipe, ModelViewContext(pack=loaded.pack, world=world)
             )
-            if result.view_type not in {"module_topology_graph", "cubic_lattice"}:
+            if result.view_type not in {
+                "module_topology_graph",
+                "cubic_lattice",
+                "spherical_attachment",
+            }:
                 raise RuntimeInspectorSetupError(
                     f"Model view '{recipe.id}' produces unsupported Inspector result "
                     f"'{result.view_type}'."

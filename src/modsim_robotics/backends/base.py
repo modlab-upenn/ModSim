@@ -293,7 +293,17 @@ class SupportsConnectionRetarget(Protocol):
         self,
         updates: tuple[ConnectionRetarget, ...],
     ) -> tuple[bool, ...]:
-        """Apply a batch of relative-pose updates atomically."""
+        """Apply a batch of relative-pose updates atomically.
+
+        Args:
+            updates: Existing constraint handles and their new relative poses in
+                canonical metres and unit quaternions, in request order.
+
+        Returns:
+            One acceptance flag per update. If any flag is False, none of the
+            updates take effect; successful batches follow the backend's declared
+            connection-change delay.
+        """
         ...
 
 
@@ -307,7 +317,14 @@ class ExplainsRetargetRefusals(Protocol):
     """
 
     def refusal_reason(self, update: ConnectionRetarget) -> str | None:
-        """Explain why ``update`` would be refused, or return ``None``."""
+        """Explain why a retarget would be refused without changing physics.
+
+        Args:
+            update: Constraint handle and relative pose to inspect.
+
+        Returns:
+            Human-readable refusal reason, or None when no refusal is known.
+        """
         ...
 
 
@@ -352,7 +369,14 @@ class SupportsModuleWrenches(Protocol):
         force_n: Vec3 = ZERO_VEC3,
         torque_nm: Vec3 = ZERO_VEC3,
     ) -> None:
-        """Apply a persistent world-frame wrench to one module's root body."""
+        """Apply a persistent world-frame wrench to one module's root body.
+
+        Args:
+            module_id: Loaded module to push; a world-fixed module is refused.
+            force_n: World XYZ force in newtons, held until replaced or cleared.
+            torque_nm: World XYZ torque in newton-metres, held until replaced
+                or cleared. Passing zero vectors clears the applied wrench.
+        """
         ...
 
 
@@ -368,7 +392,12 @@ class ReportsPhysicsTimestep(Protocol):
 
     @property
     def physics_timestep_s(self) -> float:
-        """Return the physics integration step in seconds."""
+        """Return the physics integration step in seconds.
+
+        Returns:
+            Actual positive integration timestep of the loaded backend. Read
+            after loading a scene, rather than assuming its requested timestep.
+        """
         ...
 
 

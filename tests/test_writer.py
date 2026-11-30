@@ -372,8 +372,8 @@ def test_resaved_point_only_packs_load_under_the_pre_surface_schema(tmp_path: Pa
         "import sys\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "import modsim\n"
-        "from modsim_robotics.robot_packs import RobotPackLoader\n"
-        "assert modsim_robotics.__file__.startswith(sys.argv[1]), modsim_robotics.__file__\n"
+        "from modsim.robot_packs import RobotPackLoader\n"
+        "assert modsim.__file__.startswith(sys.argv[1]), modsim.__file__\n"
         "for root in sys.argv[2:]:\n"
         "    RobotPackLoader().load(root)\n"
     )

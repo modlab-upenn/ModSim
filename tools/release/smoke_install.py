@@ -65,7 +65,7 @@ def main() -> None:
             )
             # Simulate another project's import name in this temporary venv.
             # It must remain independent of our package and CLI entry points.
-            with (site_packages / "modsim_robotics.py").open("x", encoding="utf-8") as stream:
+            with (site_packages / "modsim.py").open("x", encoding="utf-8") as stream:
                 stream.write("COLLISION_SENTINEL = True\n")
             run(
                 str(python),
@@ -73,6 +73,9 @@ def main() -> None:
                 "from importlib.metadata import distribution; "
                 "from importlib.resources import files; from importlib.util import find_spec; "
                 "import modsim_robotics, sys; "
+                "from modsim_robotics.runtime.freesn import FREESN_DEMOS, build_freesn_scene; "
+                "assert len(FREESN_DEMOS) == 7; "
+                "assert all(build_freesn_scene(demo).placements for demo in FREESN_DEMOS); "
                 "entry_points = {entry.name: entry.value "
                 "for entry in distribution('modsim-robotics').entry_points "
                 "if entry.group == 'console_scripts'}; "
@@ -84,7 +87,7 @@ def main() -> None:
                 "assert 'mujoco' not in sys.modules; assert 'PySide6' not in sys.modules; "
                 "assert find_spec('mujoco') is None, 'Base installation pulled in MuJoCo'; "
                 "assert find_spec('ruff') is None, 'Base installation pulled in Ruff'; "
-                "import modsim; assert modsim_robotics.COLLISION_SENTINEL is True; "
+                "import modsim; assert modsim.COLLISION_SENTINEL is True; "
                 "print(modsim_robotics.__file__)",
             )
             run(str(cli), "--version")

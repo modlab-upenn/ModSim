@@ -11,10 +11,19 @@ import math
 from dataclasses import dataclass, replace
 from typing import Literal, TypeAlias
 
-from modsim_robotics.model_views import CubicLatticeView, ModuleTopologyGraphView
+from modsim_robotics.model_views import (
+    CubicLatticeView,
+    ModuleTopologyGraphView,
+    SphericalAttachmentView,
+)
 from modsim_robotics.model_views.models import SurfaceAttachmentDTO
 from modsim_robotics.robot_packs.schema import SurfaceRealization
-from modsim_robotics.runtime.inspection import RuntimeEventRow, RuntimeInspectorFrame, RuntimeModelView
+from modsim_robotics.runtime.inspection import (
+    RuntimeEventRow,
+    RuntimeInspectorFrame,
+    RuntimeModelView,
+)
+from modsim_robotics.units import UnitPreferences
 from modsim_robotics_studio.connection_details import surface_detail_lines
 from modsim_robotics_studio.runtime_lattice_presenter import (
     DEFAULT_LATTICE_CAMERA,
@@ -23,7 +32,7 @@ from modsim_robotics_studio.runtime_lattice_presenter import (
     LatticeProjection,
 )
 
-SelectionKind = Literal["node", "edge", "cell"]
+SelectionKind = Literal["node", "edge", "cell", "surface"]
 Point2D = tuple[float, float]
 
 
@@ -69,6 +78,7 @@ class PresentedConnectionEdge:
     state: Literal["committed", "pending", "matched"] = "committed"
     realization: SurfaceRealization | None = None
     attachment: SurfaceAttachmentDTO | None = None
+    units: UnitPreferences | None = None
 
     @property
     def tooltip(self) -> str:
@@ -77,7 +87,7 @@ class PresentedConnectionEdge:
             (
                 f"{self.connector_a} ↔ {self.connector_b}",
                 self.state.capitalize(),
-                *surface_detail_lines(self.realization, self.attachment),
+                *surface_detail_lines(self.realization, self.attachment, self.units),
             )
         )
 
@@ -109,7 +119,25 @@ class CubicLatticePresentation:
     show_labels: bool = True
 
 
-RuntimeInspectorPresentation: TypeAlias = RuntimePresentation | CubicLatticePresentation
+@dataclass(frozen=True, slots=True)
+class SphericalAttachmentPresentation:
+    """Immutable shell-grid sample, event history, and retained entity selection.
+
+    The full generated view retains continuous normals and discrete cell IDs;
+    projection never substitutes quantized coordinates for canonical state.
+    """
+
+    view: SphericalAttachmentView
+    events: tuple[RuntimeEventRow, ...]
+    selection: GraphSelection | None
+    source_text: str
+    status_text: str
+    show_labels: bool = True
+
+
+RuntimeInspectorPresentation: TypeAlias = (
+    RuntimePresentation | CubicLatticePresentation | SphericalAttachmentPresentation
+)
 
 
 class RuntimeInspectorPresenter:
@@ -136,6 +164,7 @@ class RuntimeInspectorPresenter:
         self._show_snap_cells = True
         self._show_orientation_axes = True
         self._show_labels = True
+        self._units: UnitPreferences | None = None
         self._presentation: RuntimeInspectorPresentation | None = None
 
     @property
@@ -151,7 +180,11 @@ class RuntimeInspectorPresenter:
     def target_presentation(self) -> RuntimePresentation | None:
         """Render planner intent with the live graph's layout, without inventing world edges."""
         frame = self._frame
-        if frame is None or frame.planning is None:
+        if (
+            frame is None
+            or frame.planning is None
+            or isinstance(frame.view, SphericalAttachmentView)
+        ):
             return None
         plan = frame.planning.plan
         mapping = {a.goal_node: a.module_id for a in plan.assignments}
@@ -219,9 +252,11 @@ class RuntimeInspectorPresenter:
             accepted_frame = True
             if isinstance(frame.view, ModuleTopologyGraphView):
                 self._sync_layout(frame.view)
-            elif self._lattice_layer_z is not None and self._lattice_layer_z not in {
-                node.cell[2] for node in frame.view.nodes
-            }:
+            elif (
+                isinstance(frame.view, CubicLatticeView)
+                and self._lattice_layer_z is not None
+                and self._lattice_layer_z not in {node.cell[2] for node in frame.view.nodes}
+            ):
                 self._lattice_layer_z = None
             self._drop_missing_selection(frame.view)
 
@@ -238,10 +273,12 @@ class RuntimeInspectorPresenter:
     def select(self, kind: str, entity_id: str) -> RuntimeInspectorPresentation:
         """Select one visible node or edge by its stable runtime identifier."""
         frame = self._require_frame()
-        if kind not in ("node", "edge", "cell"):
-            raise ValueError("selection kind must be 'node', 'edge', or 'cell'")
+        if kind not in ("node", "edge", "cell", "surface"):
+            raise ValueError("selection kind must be 'node', 'edge', 'cell', or 'surface'")
         valid_ids: set[str]
-        if kind == "node":
+        if isinstance(frame.view, SphericalAttachmentView):
+            valid_ids = _spherical_selection_ids(frame.view, kind)
+        elif kind == "node":
             valid_ids = {node.id for node in frame.view.nodes}
         elif kind == "edge":
             valid_ids = {edge.id for edge in frame.view.edges}
@@ -328,6 +365,16 @@ class RuntimeInspectorPresenter:
         self._presentation = self._build_presentation(frame)
         return self._presentation
 
+    def set_units(self, preferences: UnitPreferences) -> None:
+        """Apply display units to connection tooltips without altering runtime data.
+
+        Args:
+            preferences: Local display-unit choices used by the Inspector window.
+        """
+        self._units = preferences
+        if self._frame is not None:
+            self._presentation = self._build_presentation(self._frame)
+
     def _require_frame(self) -> RuntimeInspectorFrame:
         if self._frame is None:
             raise RuntimePresentationError("no runtime frame has been applied")
@@ -401,7 +448,9 @@ class RuntimeInspectorPresenter:
         if selection is None:
             return
         visible: set[str]
-        if selection.kind == "node":
+        if isinstance(view, SphericalAttachmentView):
+            visible = _spherical_selection_ids(view, selection.kind)
+        elif selection.kind == "node":
             visible = {node.id for node in view.nodes}
         elif selection.kind == "edge":
             visible = {edge.id for edge in view.edges}
@@ -413,6 +462,15 @@ class RuntimeInspectorPresenter:
             self._selection = None
 
     def _build_presentation(self, frame: RuntimeInspectorFrame) -> RuntimeInspectorPresentation:
+        if isinstance(frame.view, SphericalAttachmentView):
+            return SphericalAttachmentPresentation(
+                view=frame.view,
+                events=self._ordered_events(),
+                selection=self._selection,
+                source_text=_source_text(frame.view),
+                status_text=_status_text(frame),
+                show_labels=self._show_labels,
+            )
         if isinstance(frame.view, CubicLatticeView):
             return self._build_lattice_presentation(frame, frame.view)
         return self._build_topology_presentation(frame, frame.view)
@@ -446,6 +504,7 @@ class RuntimeInspectorPresenter:
                 selected=selection == GraphSelection("edge", edge.id),
                 realization=edge.realization,
                 attachment=edge.attachment,
+                units=self._units,
             )
             for edge in view.edges
         )
@@ -493,6 +552,18 @@ class RuntimeInspectorPresenter:
         if events is presentation.events:
             return presentation
         return replace(presentation, events=events)
+
+
+def _spherical_selection_ids(view: SphericalAttachmentView, kind: str) -> set[str]:
+    if kind == "surface":
+        return {surface.connector_id for surface in view.surfaces}
+    if kind == "node":
+        return {surface.module_id for surface in view.surfaces} | {
+            cell.point_module for surface in view.surfaces for cell in surface.attachments
+        }
+    if kind == "edge":
+        return {cell.connection_id for surface in view.surfaces for cell in surface.attachments}
+    return set()
 
 
 def _initial_layout(node_ids: tuple[str, ...]) -> dict[str, Point2D]:
@@ -665,4 +736,5 @@ __all__ = [
     "RuntimeInspectorPresenter",
     "RuntimePresentation",
     "RuntimePresentationError",
+    "SphericalAttachmentPresentation",
 ]

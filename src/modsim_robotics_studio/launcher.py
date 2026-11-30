@@ -32,7 +32,7 @@ def cli() -> None:
     parser.add_argument(
         "--home",
         type=Path,
-        help="ModSim home; defaults to MODSIM_PATH, legacy MODSIM_HOME, then ~/.modsim_robotics.",
+        help="ModSim home; defaults to MODSIM_PATH, legacy MODSIM_HOME, then ~/.modsim.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     arguments = parser.parse_args()

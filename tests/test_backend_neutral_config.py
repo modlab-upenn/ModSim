@@ -124,6 +124,7 @@ def test_any_backend_with_the_capabilities_may_run_a_physical_demo(
                 name="capable_test_engine",
                 supports_runtime_constraints=True,
                 supports_constraint_removal=True,
+                supports_connection_retarget=True,
                 supports_gravity=True,
                 supports_ground_plane=True,
                 supports_contact_dynamics=True,

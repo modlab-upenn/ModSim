@@ -23,7 +23,11 @@ from modsim_robotics.core.ids import (
 from modsim_robotics.core.snapshot import JointState
 from modsim_robotics.core.surface import SurfaceAttachment
 from modsim_robotics.core.transforms import ZERO_VEC3, Transform, Vec3
-from modsim_robotics.robot_packs.schema import ControlMode, PhysicalConstraintType, SurfaceRealization
+from modsim_robotics.robot_packs.schema import (
+    ControlMode,
+    PhysicalConstraintType,
+    SurfaceRealization,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,6 +460,9 @@ class ConnectorInstance:
         A point connector has capacity while it is not engaged. A surface
         connector has capacity while it holds fewer connections than its
         declared capacity.
+
+        Returns:
+            True when another connection can occupy this connector.
         """
         if self.surface:
             return len(self.connection_ids) < self.capacity
@@ -463,7 +470,12 @@ class ConnectorInstance:
 
     @property
     def connection_id(self) -> ConnectionId | None:
-        """Return the connection this connector holds, if it holds exactly one."""
+        """Return the connection this connector holds, if it holds exactly one.
+
+        Returns:
+            The sole connection ID, or None for no connection or multiple bonds.
+            Use connection_ids to inspect every bond on a surface connector.
+        """
         return self.connection_ids[0] if len(self.connection_ids) == 1 else None
 
 

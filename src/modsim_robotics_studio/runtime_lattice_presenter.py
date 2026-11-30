@@ -26,6 +26,7 @@ from modsim_robotics.core.transforms import (
 from modsim_robotics.model_views import CubicLatticeNode, CubicLatticeView, LatticeFace
 from modsim_robotics.model_views.models import SurfaceAttachmentDTO
 from modsim_robotics.robot_packs.schema import SurfaceRealization
+from modsim_robotics.units import UnitPreferences
 from modsim_robotics_studio.connection_details import face_label, surface_detail_lines
 
 Point2D = tuple[float, float]
@@ -183,12 +184,23 @@ class PresentedLatticeConnection:
 
         A surface endpoint has no face label and shows a dash.
         """
+        return self.tooltip_with_units()
+
+    def tooltip_with_units(self, preferences: UnitPreferences | None = None) -> str:
+        """Describe a connection using the active physical display units.
+
+        Args:
+            preferences: Local units, or None for the legacy radians/millimetres labels.
+
+        Returns:
+            Endpoint face labels and any continuous attachment measurements.
+        """
         return "\n".join(
             (
                 self.id,
                 f"{self.connector_a} ({face_label(self.source_face)}) ↔ "
                 f"{self.connector_b} ({face_label(self.target_face)})",
-                *surface_detail_lines(self.realization, self.attachment),
+                *surface_detail_lines(self.realization, self.attachment, preferences),
             )
         )
 

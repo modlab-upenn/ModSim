@@ -8,6 +8,13 @@ class RuntimeDemo(StrEnum):
 
     DOCK = "dock"
     DOCK_UNDOCK = "dock_undock"
+    FREESN_NODE = "freesn_node"
+    FREESN_TRIANGLE = "freesn_triangle"
+    FREESN_CLOSE = "freesn_close"
+    FREESN_APPROACH_SLOW = "freesn_approach_slow"
+    FREESN_APPROACH_IMPACT = "freesn_approach_impact"
+    FREESN_APPROACH_FLYBY = "freesn_approach_flyby"
+    FREESN_RECONFIGURE = "freesn_reconfigure"
     SMORES_DIFF_DRIVE_DOCK_UNDOCK = "smores_diff_drive_dock_undock"
     SMORES_DRIVER_TO_SNAKE = "smores_driver_to_snake"
     SMORES_PHYSICAL_DRIVER_TO_SNAKE = "smores_physical_driver_to_snake"

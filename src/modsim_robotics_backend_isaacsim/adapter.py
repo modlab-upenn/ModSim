@@ -130,6 +130,7 @@ class IsaacSimBackendAdapter:
         self._usd_writeback = False
         self._bodies: dict[tuple[ModuleInstanceId, str], Any] = {}
         self._module_roots: dict[ModuleInstanceId, str] = {}
+        self._fixed_modules: frozenset[ModuleInstanceId] = frozenset()
         self._articulations: dict[ModuleInstanceId, Any] = {}
         self._joints: dict[tuple[ModuleInstanceId, str], Any] = {}
         self._joint_indices: dict[ModuleInstanceId, dict[str, int]] = {}
@@ -220,6 +221,8 @@ class IsaacSimBackendAdapter:
                 scalar-first ``wxyz`` quaternions, plus shared world settings.
                 Explicit constructor overrides take precedence. Connection
                 budgets are unused because PhysX allocates joints on demand.
+                Fixed placements have scene-owned world anchors; their internal
+                joints remain active while the root is held at its placed pose.
             root: Required filesystem root of the pack's mechanical assets.
 
         Returns:
@@ -242,6 +245,9 @@ class IsaacSimBackendAdapter:
             raise BackendError("Use a fresh Isaac adapter to load another scene.")
         scene.validate_against(pack)
         self._configure_world(scene.world)
+        self._fixed_modules = frozenset(
+            placement.instance_id for placement in scene.placements if placement.fixed
+        )
         prepared = self._prepare_assets(pack, scene, root)
         if self._contact_profile == "smores_ep":
             from modsim_robotics_backend_isaacsim._smores_contact import (
@@ -357,6 +363,25 @@ class IsaacSimBackendAdapter:
                             "Isaac requires one floating articulation per jointed module."
                         )
                     articulation_paths[placement.instance_id] = str(roots[0].GetPath())
+                if placement.fixed:
+                    # The world anchor belongs to our scene, leaving the imported
+                    # mechanical mapping and source URDF unchanged.
+                    root_link = self._module_roots[placement.instance_id]
+                    root_body = self._bodies[(placement.instance_id, root_link)]
+                    anchor = UsdPhysics.FixedJoint.Define(stage, f"{module_path}/world_anchor")
+                    anchor.CreateBody1Rel().SetTargets([root_body.GetPath()])
+                    root_pose = UsdGeom.XformCache().GetLocalToWorldTransform(root_body)
+                    anchor.CreateLocalPos0Attr().Set(Gf.Vec3f(root_pose.ExtractTranslation()))
+                    anchor.CreateLocalRot0Attr().Set(Gf.Quatf(root_pose.ExtractRotationQuat()))
+                    anchor.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, 0.0))
+                    anchor.CreateLocalRot1Attr().Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+                    # A fixed articulation's root must contain its world joint.
+                    # The instance wrapper contains this anchor and imported links.
+                    for imported_root in roots:
+                        imported_root.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+                    UsdPhysics.ArticulationRootAPI.Apply(module.GetPrim())
+                    if joint_map:
+                        articulation_paths[placement.instance_id] = module_path
             if self._contact_profile == "smores_ep":
                 from modsim_robotics_backend_isaacsim._smores_contact import (
                     configure_smores_contacts,
@@ -407,8 +432,12 @@ class IsaacSimBackendAdapter:
                 self._contact_body_indices = {path: paths[path] for path in wheel_paths}
             for module_id, native_path in articulation_paths.items():
                 view = self._simulation_view.create_articulation_view(native_path)
-                if view.count != 1 or view.get_metatype(0).fixed_base:
-                    raise BackendError("Isaac modules must have one floating articulation.")
+                if view.count != 1 or bool(view.get_metatype(0).fixed_base) != (
+                    module_id in self._fixed_modules
+                ):
+                    raise BackendError(
+                        "Isaac requires one articulation whose fixed base matches its placement."
+                    )
                 self._articulations[module_id] = view
                 dofs = {path: index for index, path in enumerate(view.dof_paths[0])}
                 self._joint_indices[module_id] = {
@@ -672,11 +701,13 @@ class IsaacSimBackendAdapter:
             pose: Finite world position in metres and nonzero ``wxyz`` quaternion.
 
         Raises:
-            BackendError: The module/scene is missing or the pose is invalid.
+            BackendError: The module/scene is missing, the module is placed fixed,
+                or the pose is invalid.
             modsim_robotics_backend_isaacsim.application.IsaacSimApplicationError:
                 The application is not running on the host's main thread.
         """
         self._require_loaded()
+        self._require_movable(module_id)
         self._validate_vector(pose.translation, "pose translation")
         if len(pose.rotation) != 4 or any(
             isinstance(value, bool) or not math.isfinite(value) for value in pose.rotation
@@ -755,11 +786,13 @@ class IsaacSimBackendAdapter:
                 as does linear velocity. Internal joint velocities are preserved.
 
         Raises:
-            BackendError: The module/scene is missing or a vector is invalid.
+            BackendError: The module/scene is missing, the module is placed fixed,
+                or a vector is invalid.
             modsim_robotics_backend_isaacsim.application.IsaacSimApplicationError:
                 The application is not running on the host's main thread.
         """
         self._require_loaded()
+        self._require_movable(module_id)
         self._validate_vector(linear_m_s, "linear_m_s")
         self._validate_vector(angular_rad_s, "angular_rad_s")
         index = self._root_index(module_id)
@@ -807,11 +840,13 @@ class IsaacSimBackendAdapter:
             torque_nm: Finite world torque in newton metres, defaulting to zero.
 
         Raises:
-            BackendError: The module/scene is missing or a vector is invalid.
+            BackendError: The module/scene is missing, the module is placed fixed,
+                or a vector is invalid.
             modsim_robotics_backend_isaacsim.application.IsaacSimApplicationError:
                 The application is not running on the host's main thread.
         """
         self._require_loaded()
+        self._require_movable(module_id)
         self._root_index(module_id)
         self._validate_vector(force_n, "force_n")
         self._validate_vector(torque_nm, "torque_nm")
@@ -857,6 +892,27 @@ class IsaacSimBackendAdapter:
         except KeyError as error:
             raise BackendError(f"Unknown Isaac module: {module_id}") from error
 
+    def _require_movable(self, module_id: ModuleInstanceId) -> None:
+        if module_id in self._fixed_modules:
+            raise BackendError(
+                f"module '{module_id}' is placed fixed to the world; it cannot be moved"
+            )
+
+    @property
+    def physics_timestep_s(self) -> float:
+        """Report the actual configured PhysX integration step.
+
+        Returns:
+            Fixed solver interval in seconds after constructor and scene overrides.
+
+        Raises:
+            BackendError: No scene is loaded or its timeline is running.
+            modsim_robotics_backend_isaacsim.application.IsaacSimApplicationError:
+                The application is not running on the host's main thread.
+        """
+        self._require_loaded()
+        return self._timestep_s
+
     @staticmethod
     def _validate_vector(value: Vec3, name: str) -> None:
         if len(value) != 3 or any(
@@ -875,7 +931,8 @@ class IsaacSimBackendAdapter:
         Args:
             request: Link-local connector poses and desired connector-relative
                 transform in metres and ``wxyz`` quaternions. Nominal snapping,
-                compliance, and non-fixed constraints are currently refused.
+                compliance, non-fixed constraints, and additional link-pair
+                contact exclusions are currently refused.
 
         Returns:
             Confirmed native joint handle, or a refusal with any partial USD
@@ -887,6 +944,11 @@ class IsaacSimBackendAdapter:
                 The application is not running on the host's main thread.
         """
         self._require_loaded()
+        if request.extra_contact_exclusions:
+            return ConnectionOutcome.refused(
+                "Isaac cannot honor additional contact exclusions; only the two fixed-joint "
+                "links have mutual collision disabled."
+            )
         if request.physical_connection.constraint is not PhysicalConstraintType.FIXED:
             return ConnectionOutcome.refused("Isaac currently supports fixed docking joints only.")
         if request.physical_connection.compliance is not None or request.snap_to_nominal:
@@ -1001,6 +1063,7 @@ class IsaacSimBackendAdapter:
         self._body_indices.clear()
         self._contact_body_indices.clear()
         self._module_roots.clear()
+        self._fixed_modules = frozenset()
         self._articulations.clear()
         self._joints.clear()
         self._joint_indices.clear()

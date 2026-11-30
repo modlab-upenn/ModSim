@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modsim_robotics.model_views import SphericalAttachmentView
 from modsim_robotics.planning.mblocks.models import LatticePlanningSnapshot
 from modsim_robotics.planning.models import PlanningSnapshot, Pose2
 from modsim_robotics.runtime.inspection import RuntimeInspectorFrame
@@ -291,7 +292,7 @@ class PlanningWorkspace(QWidget):
         self._redraw()
 
     def set_frame(self, frame: RuntimeInspectorFrame) -> None:
-        if frame.planning is None:
+        if frame.planning is None or isinstance(frame.view, SphericalAttachmentView):
             return
         self._frame = frame
         sample = frame.view.source.sample_sequence
@@ -307,7 +308,11 @@ class PlanningWorkspace(QWidget):
 
     def _redraw(self) -> None:
         frame = self._frame
-        if frame is None or frame.planning is None:
+        if (
+            frame is None
+            or frame.planning is None
+            or isinstance(frame.view, SphericalAttachmentView)
+        ):
             return
         snapshot = frame.planning
         theme = self._appearance.theme
