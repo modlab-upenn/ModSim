@@ -253,8 +253,12 @@ def _managed_passive_viewer(
         if "mjpython" in str(error):
             raise BackendError(MACOS_HINT) from error
         raise
+    # Under mjpython the UI thread is foreign to Python and appears as a dummy
+    # thread, which cannot be joined; only join threads Python created.
     viewer_threads = tuple(
-        thread for thread in enumerate_threads() if thread not in existing_threads
+        thread
+        for thread in enumerate_threads()
+        if thread not in existing_threads and type(thread).__name__ != "_DummyThread"
     )
     try:
         with handle as viewer:

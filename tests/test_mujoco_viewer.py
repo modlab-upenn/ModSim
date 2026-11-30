@@ -135,6 +135,62 @@ def test_viewer_waits_for_async_render_cleanup_before_returning(
         session.shutdown()
 
 
+def test_viewer_shutdown_does_not_join_a_foreign_dummy_thread(
+    example_pack_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under mjpython the viewer's UI thread is foreign to Python.
+
+    ``threading.enumerate`` reports such a thread as a ``_DummyThread``, which
+    cannot be joined and never reports itself finished. Shutdown must leave it
+    alone instead of joining it or waiting for it.
+    """
+    from threading import enumerate as real_enumerate
+
+    session = RuntimeSession.create(
+        RobotPackLoader().load(example_pack_dir),
+        SceneSpec.grid("generic_cube", 1, spacing_m=0.1),
+        "mujoco",
+    )
+    joined: list[Thread] = []
+
+    class _DummyThread(Thread):  # named as threading names its foreign-thread stand-in
+        def join(self, timeout: float | None = None) -> None:
+            joined.append(self)
+            raise RuntimeError("cannot join a dummy thread")
+
+        def is_alive(self) -> bool:
+            return True
+
+    foreign = _DummyThread()
+    launched: list[bool] = []
+
+    def enumerate_threads() -> list[Thread]:
+        return [*real_enumerate(), *([foreign] if launched else [])]
+
+    def launch(_model: object, _data: object) -> _PassiveViewer:
+        launched.append(True)
+        return _PassiveViewer()
+
+    stop_requested = ThreadEvent()
+
+    def step() -> tuple[()]:
+        session.step(0.01)
+        stop_requested.set()
+        return ()
+
+    monkeypatch.setattr("modsim_backend_mujoco.viewer.enumerate_threads", enumerate_threads)
+    monkeypatch.setattr("modsim_backend_mujoco.viewer.mujoco.viewer.launch_passive", launch)
+    try:
+        run_with_viewer(
+            session, duration_s=1.0, step_once=step, stop_requested=stop_requested.is_set
+        )
+        assert launched
+        assert joined == [], "the foreign dummy thread was joined"
+    finally:
+        session.shutdown()
+
+
 def test_terminal_scenario_freezes_physics_and_keeps_viewer_interactive(
     example_pack_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
