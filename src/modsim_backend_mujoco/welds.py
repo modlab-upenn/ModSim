@@ -11,7 +11,9 @@ pure geometry and worth testing without a simulation running.
 from __future__ import annotations
 
 import heapq
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import ClassVar, Self
 
 from modsim.core.ids import ConstraintHandle
 from modsim.core.transforms import Transform
@@ -32,6 +34,10 @@ class WeldPoolExhaustedError(RuntimeError):
     """Raised when every reserved weld slot is already in use."""
 
 
+class BallPoolExhaustedError(RuntimeError):
+    """Raised when every reserved ball (single connect) slot is already in use."""
+
+
 class ContactExclusionPoolExhaustedError(RuntimeError):
     """Raised when every reserved collision-exclusion slot is in use."""
 
@@ -44,6 +50,21 @@ def collision_signature(body_a: int, body_b: int) -> int:
     if first < 0 or second >= 1 << 16:
         raise ValueError("MuJoCo contact exclusions require 16-bit non-negative body ids")
     return (first << 16) | second
+
+
+def weld_body_relpose(eq_data_row: Sequence[float]) -> Transform:
+    """Return body B's pose in body A that a weld's ``eq_data`` row holds.
+
+    The row's relpose position is the weld point in body A, and its anchor
+    the same point in body B (``_write_weld_pose`` in the adapter), so body
+    B's origin in body A is the position less the rotated anchor. For the
+    default anchor, zero, this is the relpose itself.
+    """
+    rotation = Transform(rotation=tuple(float(v) for v in eq_data_row[RELPOSE_ROTATION]))  # type: ignore[arg-type]
+    point_a = tuple(float(v) for v in eq_data_row[RELPOSE_POSITION])
+    anchor_b = rotation.apply_direction(tuple(float(v) for v in eq_data_row[ANCHOR]))  # type: ignore[arg-type]
+    translation = tuple(p - a for p, a in zip(point_a, anchor_b, strict=True))
+    return Transform(translation=translation, rotation=rotation.rotation)  # type: ignore[arg-type]
 
 
 def body_relative_transform(
@@ -105,6 +126,10 @@ class WeldSlot:
 class WeldPool:
     """Allocator over the equality constraints reserved at compile time."""
 
+    _KIND: ClassVar[str] = "weld"
+    _SIZE_OPTION: ClassVar[str] = "weld_pool_size"
+    _EXHAUSTED: ClassVar[type[RuntimeError]] = WeldPoolExhaustedError
+
     slots: tuple[WeldSlot, ...] = ()
     _by_handle: dict[ConstraintHandle, WeldSlot] = field(
         default_factory=dict[ConstraintHandle, WeldSlot]
@@ -117,7 +142,7 @@ class WeldPool:
         self._free = LowestFreeIndex(len(self.slots))
 
     @classmethod
-    def over(cls, equality_ids: tuple[int, ...]) -> WeldPool:
+    def over(cls, equality_ids: tuple[int, ...]) -> Self:
         """Build a pool over the given reserved equality constraint ids."""
         return cls(slots=tuple(WeldSlot(equality_id=identifier) for identifier in equality_ids))
 
@@ -139,16 +164,16 @@ class WeldPool:
     def claim(self, handle: ConstraintHandle) -> WeldSlot:
         """Reserve the lowest free slot for ``handle``."""
         if handle in self._by_handle:
-            raise WeldPoolExhaustedError(f"constraint '{handle}' already holds a weld slot")
+            raise self._EXHAUSTED(f"constraint '{handle}' already holds a {self._KIND} slot")
         index = self._free.pop()
         if index is not None:
             slot = self.slots[index]
             slot.handle = handle
             self._by_handle[handle] = slot
             return slot
-        raise WeldPoolExhaustedError(
-            f"all {self.capacity} reserved weld slots are in use; "
-            "raise weld_pool_size when constructing the backend"
+        raise self._EXHAUSTED(
+            f"all {self.capacity} reserved {self._KIND} slots are in use; "
+            f"raise {self._SIZE_OPTION} when constructing the backend"
         )
 
     def release(self, handle: ConstraintHandle) -> WeldSlot | None:
@@ -172,6 +197,20 @@ class WeldPool:
         self._free.reset(len(self.slots))
 
 
+class BallPool(WeldPool):
+    """Allocator over single ``mjEQ_CONNECT`` equalities reserved for ball connections.
+
+    A ball fixes one point of each body to the other and leaves all three
+    rotations free (docs/continuous_docking.md 7.3). Its slots hold one
+    equality each, so it shares the weld pool's bookkeeping.
+    """
+
+    __slots__ = ()
+    _KIND: ClassVar[str] = "ball"
+    _SIZE_OPTION: ClassVar[str] = "ball_pool_size"
+    _EXHAUSTED: ClassVar[type[RuntimeError]] = BallPoolExhaustedError
+
+
 @dataclass(slots=True)
 class ContactExclusionSlot:
     """One reserved exclusion entry and the body pair currently occupying it."""
@@ -191,13 +230,17 @@ class ContactExclusionPool:
     """Allocator over mutable collision-exclusion signatures.
 
     MuJoCo searches the model's exclusion signatures in sorted order. The pool
-    owns connection-to-signature bookkeeping; the adapter rewrites and sorts
-    the compiled array atomically after every claim or release.
+    owns connection-to-signature bookkeeping; the adapter rewrites the compiled
+    array after every claim or release. One connection may hold several
+    entries: a weld always excludes its own two bodies, and a ``driven_fixed``
+    surface weld also excludes each extra body pair its request names
+    (docs/continuous_docking.md 7.4). Entries are claimed and released
+    together, all or nothing.
     """
 
     slots: tuple[ContactExclusionSlot, ...] = ()
-    _by_handle: dict[ConstraintHandle, ContactExclusionSlot] = field(
-        default_factory=dict[ConstraintHandle, ContactExclusionSlot]
+    _by_handle: dict[ConstraintHandle, tuple[ContactExclusionSlot, ...]] = field(
+        default_factory=dict[ConstraintHandle, tuple[ContactExclusionSlot, ...]]
     )
     _free: LowestFreeIndex = field(init=False)
     _position: dict[int, int] = field(init=False)
@@ -223,7 +266,12 @@ class ContactExclusionPool:
     @property
     def in_use(self) -> int:
         """Number of entries currently suppressing a body pair."""
-        return len(self._by_handle)
+        return sum(len(slots) for slots in self._by_handle.values())
+
+    @property
+    def available(self) -> int:
+        """Number of entries that can still be claimed."""
+        return self.capacity - self.in_use
 
     @property
     def active_signatures(self) -> tuple[int, ...]:
@@ -237,37 +285,54 @@ class ContactExclusionPool:
         body_b: int,
     ) -> ContactExclusionSlot:
         """Reserve the lowest free entry for one welded body pair."""
+        return self.claim_pairs(handle, ((body_a, body_b),))[0]
+
+    def claim_pairs(
+        self,
+        handle: ConstraintHandle,
+        pairs: tuple[tuple[int, int], ...],
+    ) -> tuple[ContactExclusionSlot, ...]:
+        """Reserve one entry per distinct body pair for ``handle``, all or nothing.
+
+        Pairs with the same signature share one entry. Nothing is claimed if
+        any pair is invalid or the pool cannot hold them all.
+        """
         if handle in self._by_handle:
             raise ContactExclusionPoolExhaustedError(
                 f"constraint '{handle}' already holds a contact-exclusion slot"
             )
-        signature = collision_signature(body_a, body_b)
-        index = self._free.pop()
-        if index is not None:
+        signatures = tuple(dict.fromkeys(collision_signature(a, b) for a, b in pairs))
+        if not signatures:
+            raise ValueError("a contact-exclusion claim needs at least one body pair")
+        if len(signatures) > self.available:
+            raise ContactExclusionPoolExhaustedError(
+                f"constraint '{handle}' needs {len(signatures)} contact-exclusion slots but "
+                f"only {self.available} of {self.capacity} are free; raise weld_pool_size "
+                "when constructing the backend"
+            )
+        claimed: list[ContactExclusionSlot] = []
+        for signature in signatures:
+            index = self._free.pop()
+            assert index is not None  # checked against ``available`` above
             slot = self.slots[index]
             slot.handle = handle
             slot.signature = signature
-            self._by_handle[handle] = slot
-            return slot
-        raise ContactExclusionPoolExhaustedError(
-            f"all {self.capacity} reserved contact-exclusion slots are in use; "
-            "raise weld_pool_size when constructing the backend"
-        )
+            claimed.append(slot)
+        self._by_handle[handle] = tuple(claimed)
+        return tuple(claimed)
 
-    def release(self, handle: ConstraintHandle) -> ContactExclusionSlot | None:
-        """Free the entry held by ``handle``, if any."""
-        slot = self._by_handle.pop(handle, None)
-        if slot is None:
-            return None
-        slot.handle = None
-        slot.signature = 0
-        self._free.push(self._position[id(slot)])
-        return slot
+    def release(self, handle: ConstraintHandle) -> tuple[ContactExclusionSlot, ...]:
+        """Free every entry held by ``handle``; empty if it holds none."""
+        slots = self._by_handle.pop(handle, ())
+        for slot in slots:
+            slot.handle = None
+            slot.signature = 0
+            self._free.push(self._position[id(slot)])
+        return slots
 
-    def signature_of(self, handle: ConstraintHandle) -> int | None:
-        """Return the body-pair signature ``handle`` currently suppresses, if any."""
-        slot = self._by_handle.get(handle)
-        return None if slot is None else slot.signature
+    def signatures_of(self, handle: ConstraintHandle) -> tuple[int, ...]:
+        """Return the body-pair signatures ``handle`` currently suppresses."""
+        return tuple(slot.signature for slot in self._by_handle.get(handle, ()))
 
     def clear(self) -> None:
         """Release every entry."""

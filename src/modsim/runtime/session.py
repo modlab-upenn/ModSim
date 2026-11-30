@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,10 +14,12 @@ from modsim.backends.base import (
     BackendCapabilities,
     BackendError,
     BackendHandleRegistry,
+    ReportsPhysicsTimestep,
     SupportsJointCommands,
 )
 from modsim.backends.registry import create_backend
 from modsim.connectors.docking import DockingManager, DockProposal
+from modsim.connectors.guards import magnet_release_exceeded
 from modsim.core.entities import JointCommand
 from modsim.core.events import ConnectorOverloaded, DockCommitted, Event, UndockCommitted
 from modsim.core.ids import (
@@ -26,9 +29,86 @@ from modsim.core.ids import (
     JointInstanceId,
 )
 from modsim.core.scene import SceneSpec
+from modsim.core.snapshot import BackendStateSnapshot
 from modsim.core.state import WorldState
-from modsim.robot_packs.schema import ControlMode, JointSpec, JointType, LoadedRobotPack, RobotPack
+from modsim.core.transforms import vec_dot, vec_norm, vec_normalize, vec_scale, vec_sub
+from modsim.robot_packs.schema import (
+    ConnectorLimits,
+    ControlMode,
+    JointSpec,
+    JointType,
+    LoadedRobotPack,
+    RobotPack,
+)
 from modsim.runtime.metrics import DockingMetrics, collect_metrics
+from modsim.runtime.surface_slide import SlideReport, SurfaceSlideCommand, SurfaceSlideDriver
+
+_AXIS_LIMITS = (
+    ("normal_force", "max_normal_force_n"),
+    ("shear_force", "max_shear_force_n"),
+    ("bending_moment", "max_bending_moment_nm"),
+    ("torsion_moment", "max_torsion_moment_nm"),
+)
+
+
+def _governing_break_limits(
+    first: ConnectorLimits | None,
+    second: ConnectorLimits | None,
+) -> dict[str, float]:
+    """Return the lower declared limit per quantity; a joint is as strong as its weaker half."""
+    result: dict[str, float] = {}
+    for quantity, field_name in _AXIS_LIMITS:
+        declared = [
+            value
+            for limits in (first, second)
+            if limits is not None
+            for value in (getattr(limits, field_name),)
+            if value is not None
+        ]
+        if declared:
+            result[quantity] = min(declared)
+    return result
+
+
+def _warn_on_coarse_timestep(pack: RobotPack, scene: SceneSpec, adapter: BackendAdapter) -> None:
+    """Warn when the backend steps more coarsely than a module type in the scene allows.
+
+    ``ModuleType.max_timestep_s`` states the largest step at which the type's
+    assets behave as authored. Only a backend that reports its step
+    (``ReportsPhysicsTimestep``) is checked; the kinematic mock has none.
+    """
+    if not isinstance(adapter, ReportsPhysicsTimestep):
+        return
+    step_s = adapter.physics_timestep_s
+    for type_id in sorted({placement.module_type_id for placement in scene.placements}):
+        limit = pack.hardware_catalog.module_types[type_id].max_timestep_s
+        if limit is not None and step_s > limit * (1.0 + 1e-9):
+            warnings.warn(
+                f"module type '{type_id}' needs a physics timestep of at most {limit:g} s, "
+                f"but backend '{adapter.capabilities().name}' steps at {step_s:g} s; set "
+                "WorldSettings.timestep_s, or its simulation will not behave as authored",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+
+
+def _check_break_limit_support(pack: RobotPack, capabilities: BackendCapabilities) -> None:
+    """Refuse a pack whose moment break limits this backend cannot measure.
+
+    Skipping the check silently would let a connection carry any moment, so a
+    moment limit on a backend without moment telemetry is an explicit error.
+    """
+    if capabilities.supports_constraint_torques:
+        return
+    for type_id, connector_type in pack.hardware_catalog.connector_types.items():
+        limits = connector_type.effective_docking_policy.break_limits
+        if limits is None:
+            continue
+        if limits.max_bending_moment_nm is not None or limits.max_torsion_moment_nm is not None:
+            raise BackendError(
+                f"connector type '{type_id}' declares moment break limits, but backend "
+                f"'{capabilities.name}' does not report constraint moments"
+            )
 
 
 class JointCommandError(ValueError):
@@ -48,10 +128,17 @@ class RuntimeSession:
     adapter: BackendAdapter
     docking: DockingManager = field(default_factory=DockingManager)
     handles: BackendHandleRegistry = field(default_factory=BackendHandleRegistry)
+    surface_slides: SurfaceSlideDriver = field(default_factory=SurfaceSlideDriver)
     _changed_at_step: dict[ConnectionId, int] = field(
         default_factory=dict[ConnectionId, int], init=False, repr=False
     )
     _change_delay_steps: int | None = field(default=None, init=False, repr=False)
+    _axis_limits: dict[tuple[str, str], dict[str, float]] | None = field(
+        default=None, init=False, repr=False
+    )
+    """Governing per-axis break limits by connector-type pair, built on first use."""
+    _releases_on_magnet_height: bool | None = field(default=None, init=False, repr=False)
+    """Whether any connector type declares ``magnet_release_height_m``, found on first use."""
 
     @classmethod
     def create(
@@ -82,7 +169,9 @@ class RuntimeSession:
         problems = resolved.capabilities().world_support_problems(scene.world)
         if problems:
             raise BackendError("; ".join(problems))
+        _check_break_limit_support(pack, resolved.capabilities())
         handles = resolved.load(pack, scene, root=pack_root)
+        _warn_on_coarse_timestep(pack, scene, resolved)
         world = WorldState.from_scene(pack, scene)
         session = cls(
             world=world,
@@ -157,6 +246,43 @@ class RuntimeSession:
         capabilities = self.adapter.capabilities()
         adapter = self._joint_command_adapter(capabilities)
         adapter.clear_joint_commands(batch)
+
+    def set_surface_slide(
+        self,
+        connection: ConnectionId,
+        command: SurfaceSlideCommand,
+    ) -> None:
+        """Slide a ``driven_fixed`` point-to-surface connection until told otherwise.
+
+        The command persists across steps. It is validated now: an unknown
+        connection, a connection that is not ``driven_fixed`` (``ball`` and
+        ``static_fixed`` cannot be driven), a backend that cannot retarget,
+        or non-finite values raise :class:`SurfaceSlideError`.
+        """
+        self.surface_slides.set(self.world, self.adapter, connection, command)
+
+    def drive_surface_slide_from_wheels(self, connection: ConnectionId) -> SurfaceSlideCommand:
+        """Slide a ``driven_fixed`` connection by its own wheels' measured rates.
+
+        Each step, the slide update reads the point module's left and right
+        wheel velocities from that step's sample and integrates
+        ``differential_slide_command`` of them under the connector's
+        ``surface_drive``, so the attachment follows wheel odometry. The
+        validation of :meth:`set_surface_slide` applies, and the connector must
+        declare a ``surface_drive`` whose wheels the backend reports. A later
+        ``set_surface_slide`` or ``clear_surface_slide`` ends it. Returns the
+        command for the current rates.
+        """
+        return self.surface_slides.set_from_wheels(self.world, self.adapter, connection)
+
+    def clear_surface_slide(self, connections: Iterable[ConnectionId] | None = None) -> None:
+        """Stop sliding selected connections, or all of them."""
+        self.surface_slides.clear(connections)
+
+    @property
+    def surface_slide_report(self) -> SlideReport:
+        """What the last step's slide update clamped or had refused."""
+        return self.surface_slides.last_report
 
     def proposals(self) -> tuple[DockProposal, ...]:
         """Return the current candidate evaluations without committing any."""
@@ -359,36 +485,159 @@ class RuntimeSession:
         self.adapter.step(dt_s)
         snapshot = self.adapter.snapshot()
         self.world.ingest(snapshot)
-        events: list[Event] = list(self._evaluate_overloads(snapshot.constraint_forces_n))
+        events: list[Event] = list(self._evaluate_overloads(snapshot))
+        events.extend(self._evaluate_magnet_releases())
         if process_connectors:
             events.extend(self.process_docking())
+        # Sliding runs after the docking pass, so connections released this
+        # step are skipped (even if the same pair re-docked in this pass) and
+        # new ones start sliding at the next step.
+        self.surface_slides.update(self.world, self.adapter, dt_s, events)
         return tuple(events)
 
-    def _evaluate_overloads(
-        self,
-        forces_n: Mapping[ConstraintHandle, float],
-    ) -> tuple[Event, ...]:
+    def _evaluate_overloads(self, snapshot: BackendStateSnapshot) -> tuple[Event, ...]:
+        """Release every connection whose measured load exceeds a declared limit.
+
+        The whole-force ``break_force_n`` check runs first, as before. Then
+        the opt-in per-axis ``break_limits`` are checked against the wrench
+        resolved about connector A's docking axis. The first exceeded
+        quantity is reported and the connection is released.
+        """
+        forces_n = snapshot.constraint_forces_n
         events: list[Event] = []
         for connection in tuple(self.world.connections.values()):
             measured = forces_n.get(connection.constraint_handle)
             if measured is None:
                 continue
+            exceeded: tuple[str, float, float] | None = None
             limit = self._break_force_n(connection.connector_a, connection.connector_b)
-            if limit is None or measured <= limit:
+            if limit is not None and measured > limit:
+                exceeded = ("force_magnitude", measured, limit)
+            else:
+                exceeded = self._exceeded_axis_limit(
+                    connection.connector_a,
+                    connection.connector_b,
+                    snapshot,
+                    connection.constraint_handle,
+                )
+            if exceeded is None:
                 continue
+            quantity, value, limit_value = exceeded
             events.append(
                 self.world.apply(
                     ConnectorOverloaded(
                         time_s=self.world.time_s,
                         connection_id=connection.id,
-                        measured_force_n=measured,
-                        limit_n=limit,
+                        measured_force_n=value,
+                        limit_n=limit_value,
                         released=True,
+                        quantity=quantity,
                     )
                 )
             )
             events.extend(self.docking.undock(self.world, self.adapter, connection.id))
         return self.record_connection_changes(tuple(events))
+
+    def _evaluate_magnet_releases(self) -> tuple[Event, ...]:
+        """Release every connection whose point side lifted its magnets past its release height.
+
+        This is the interim rule ``docking_policy.magnet_release_height_m``,
+        which stands in for the magnet force curve F(h) until Phase 5
+        (docs/continuous_docking.md 8.2). It is reported as
+        ``ConnectorOverloaded(quantity="magnet_height")``, in metres, because
+        with F(h) the same release will come from the ordinary overload path.
+        It runs after the load checks, so a connection already released by
+        load is not released twice.
+        """
+        declared = self._releases_on_magnet_height
+        if declared is None:
+            declared = self._releases_on_magnet_height = any(
+                spec.effective_docking_policy.magnet_release_height_m is not None
+                for spec in self.world.pack.hardware_catalog.connector_types.values()
+            )
+        if not declared:
+            return ()
+        events: list[Event] = []
+        for connection in tuple(self.world.connections.values()):
+            for connector in connection.connectors:
+                lifted = magnet_release_exceeded(self.world, connector)
+                if lifted is None:
+                    continue
+                height, threshold = lifted
+                events.append(
+                    self.world.apply(
+                        ConnectorOverloaded(
+                            time_s=self.world.time_s,
+                            connection_id=connection.id,
+                            measured_force_n=height,
+                            limit_n=threshold,
+                            released=True,
+                            quantity="magnet_height",
+                        )
+                    )
+                )
+                events.extend(self.docking.undock(self.world, self.adapter, connection.id))
+                break
+        return self.record_connection_changes(tuple(events))
+
+    def _exceeded_axis_limit(
+        self,
+        connector_a: ConnectorInstanceId,
+        connector_b: ConnectorInstanceId,
+        snapshot: BackendStateSnapshot,
+        handle: ConstraintHandle,
+    ) -> tuple[str, float, float] | None:
+        cache = self._axis_limits
+        if cache is None:
+            cache = self._axis_limits = {}
+            types = self.world.pack.hardware_catalog.connector_types
+            declared = {
+                type_id: spec.effective_docking_policy.break_limits
+                for type_id, spec in types.items()
+                if spec.effective_docking_policy.break_limits is not None
+            }
+            # Point-only packs that declare no break limits stay empty, so the
+            # overload check costs one dictionary lookup per connection.
+            if declared:
+                for first in types:
+                    for second in types:
+                        limits = _governing_break_limits(declared.get(first), declared.get(second))
+                        if limits:
+                            cache[(first, second)] = limits
+        if not cache:
+            return None
+        limits = cache.get(
+            (
+                self.world.connector(connector_a).connector_type_id,
+                self.world.connector(connector_b).connector_type_id,
+            )
+        )
+        if not limits:
+            # Read the wrench only when needed: a backend may compute moments lazily.
+            return None
+        wrench = snapshot.constraint_wrenches[handle]
+        axis = vec_normalize(self.world.connector(connector_a).world_docking_axis)
+        # The wrench is what the connection applies to side A, and A's docking
+        # axis points toward side B, so a positive F.a is the connection
+        # pulling A back toward B: tension, the load that separates the pair.
+        # Compression (A pressed into B) is carried by contact and never
+        # counts as normal overload.
+        normal = vec_dot(wrench.force_n, axis)
+        measured: dict[str, float | None] = {
+            "normal_force": max(normal, 0.0),
+            "shear_force": vec_norm(vec_sub(wrench.force_n, vec_scale(axis, normal))),
+            "bending_moment": None,
+            "torsion_moment": None,
+        }
+        if wrench.torque_nm is not None:
+            twist = vec_dot(wrench.torque_nm, axis)
+            measured["torsion_moment"] = abs(twist)
+            measured["bending_moment"] = vec_norm(vec_sub(wrench.torque_nm, vec_scale(axis, twist)))
+        for quantity, limit in limits.items():
+            value = measured[quantity]
+            if value is not None and value > limit:
+                return quantity, value, limit
+        return None
 
     def _break_force_n(
         self,

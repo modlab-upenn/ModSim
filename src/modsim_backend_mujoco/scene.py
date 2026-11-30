@@ -27,7 +27,9 @@ from modsim.robot_packs.schema import (
     JointSpec,
     JointType,
     ModuleType,
+    PhysicalConstraintType,
     RobotPack,
+    SurfaceRealization,
 )
 
 INSTANCE_SEPARATOR = "/"
@@ -43,6 +45,7 @@ URDF_COLLISION_GEOM_GROUP = 3
 DEFAULT_GRAVITY: Vec3 = (0.0, 0.0, -9.81)
 MIN_WELD_POOL = 8
 MIN_HINGE_POOL = 8
+MIN_BALL_POOL = 8
 GROUND_CONTACT_CLASS_SUFFIX = "_ground_contact"
 TIRE_GROUND_CONTACT_CLASS = "tire_ground_contact"
 
@@ -100,12 +103,28 @@ class CompiledScene:
     """
     hinge_pool: tuple[tuple[int, int], ...] = ()
     """Pairs of inactive connect equalities reserved for runtime hinges."""
+    ball_pool: tuple[int, ...] = ()
+    """Single inactive connect equalities reserved for runtime ball connections.
+
+    Empty unless a connector in the scene can realise a ball (an authored
+    ``ball`` constraint or ``ball`` in ``surface_realizations``), so packs
+    without one compile exactly as before.
+    """
     contact_exclusion_pool: tuple[int, ...] = ()
-    """Ids reserved to suppress collision between each welded body pair."""
+    """Ids reserved to suppress collision between each welded body pair.
+
+    ``exclusions_per_weld`` entries are reserved for every weld slot: one for
+    the weld's own two bodies and one for each extra pair a ``driven_fixed``
+    surface request can name (docs/continuous_docking.md 7.4).
+    """
+    exclusions_per_weld: int = 1
+    """Reserved exclusion entries per weld slot."""
     static_contact_exclusions: tuple[int, ...] = ()
     """Authored exclusion signatures retained beside the runtime pool."""
     anisotropic_ground_geoms: tuple[int, ...] = ()
     """Tire geoms whose first contact tangent follows their local cylinder axis."""
+    fixed_modules: frozenset[ModuleInstanceId] = frozenset()
+    """Modules placed ``fixed``: their root body is attached to the world, with no free joint."""
 
 
 def _asset_path(
@@ -211,6 +230,7 @@ def build_scene(
     timestep_s: float | None = None,
     weld_pool_size: int | None = None,
     hinge_pool_size: int | None = None,
+    ball_pool_size: int | None = None,
     ground: bool = False,
     ground_height_m: float = 0.0,
 ) -> CompiledScene:
@@ -247,16 +267,19 @@ def build_scene(
             frame=frame,
         )
 
-    _add_freejoints(spec, module_types)
+    fixed = frozenset(placement.instance_id for placement in scene.placements if placement.fixed)
+    _add_freejoints(spec, {k: v for k, v in module_types.items() if k not in fixed})
     _add_effort_actuators(spec, module_types)
     _add_connector_sites(spec, module_types)
     anisotropic_ground_geom_names = _add_ground_contact_pairs(spec) if ground else ()
     pool_names = _reserve_weld_pool(spec, module_types, weld_pool_size)
     hinge_pool_names = _reserve_hinge_pool(spec, module_types, hinge_pool_size)
+    ball_pool_names = _reserve_ball_pool(spec, pack, module_types, ball_pool_size)
+    exclusions_per_weld = exclusion_slots_per_weld(module_types)
     exclusion_pool_names = _reserve_contact_exclusion_pool(
         spec,
         module_types,
-        len(pool_names),
+        len(pool_names) * exclusions_per_weld,
     )
 
     try:
@@ -273,7 +296,29 @@ def build_scene(
         hinge_pool_names,
         exclusion_pool_names,
         anisotropic_ground_geom_names,
+        exclusions_per_weld,
+        ball_pool_names,
     )
+
+
+def exclusion_slots_per_weld(module_types: dict[ModuleInstanceId, ModuleType]) -> int:
+    """Return how many contact-exclusion entries each weld slot needs.
+
+    A weld always excludes its own two bodies. A ``driven_fixed`` surface weld
+    may also exclude one pair per link in the point connector's
+    ``surface_contact_links`` (each against the single surface link), so the
+    largest such list among the scene's module types sets the reservation.
+    Packs without surface connectors keep one entry per weld, as before.
+    """
+    extra = max(
+        (
+            len(connector.surface_contact_links)
+            for module_type in module_types.values()
+            for connector in module_type.connectors
+        ),
+        default=0,
+    )
+    return 1 + extra
 
 
 def _add_ground(spec: mujoco.MjSpec, height_m: float) -> None:
@@ -319,11 +364,12 @@ def _add_ground_contact_pairs(spec: mujoco.MjSpec) -> tuple[str, ...]:
 
 
 def _add_freejoints(spec: mujoco.MjSpec, module_types: dict[ModuleInstanceId, ModuleType]) -> None:
-    """Give every module's root link six degrees of freedom.
+    """Give each listed module's root link six degrees of freedom.
 
     A URDF root link attaches rigidly to the world. Modules must be able to move
     and, once docked, be held together by a constraint rather than by the model
-    tree, so each gets a free joint.
+    tree, so each gets a free joint. A module placed ``fixed`` is left out and
+    stays attached to the world at its placement pose.
     """
     for module_id, module_type in module_types.items():
         name = body_name(module_id, module_type.root_link)
@@ -484,12 +530,63 @@ def _reserve_hinge_pool(
     return tuple(pairs)
 
 
+def realizes_ball(pack: RobotPack, module_types: dict[ModuleInstanceId, ModuleType]) -> bool:
+    """Return whether any connector in the scene can be realised as a ball."""
+    catalog = pack.hardware_catalog.connector_types
+    for module_type in module_types.values():
+        for connector in module_type.connectors:
+            physical = catalog[connector.connector_type].physical_connection
+            if physical is None:
+                continue
+            if physical.constraint is PhysicalConstraintType.BALL or (
+                SurfaceRealization.BALL in physical.surface_realizations
+            ):
+                return True
+    return False
+
+
+def _reserve_ball_pool(
+    spec: mujoco.MjSpec,
+    pack: RobotPack,
+    module_types: dict[ModuleInstanceId, ModuleType],
+    requested: int | None,
+) -> tuple[str, ...]:
+    """Pre-allocate one inactive point constraint for every runtime ball.
+
+    With no explicit size, the pool is empty unless a connector can realise a
+    ball; then it is sized like the hinge pool.
+    """
+    if requested is not None and requested < 0:
+        raise MuJoCoSceneError("ball pool size must not be negative")
+    if not module_types:
+        return ()
+    if requested is None:
+        if not realizes_ball(pack, module_types):
+            return ()
+        connectors = sum(len(module_type.connectors) for module_type in module_types.values())
+        requested = max(MIN_BALL_POOL, connectors // 2)
+    anchor = next(iter(module_types))
+    anchor_body = body_name(anchor, module_types[anchor].root_link)
+    names: list[str] = []
+    for index in range(requested):
+        equality = spec.add_equality()
+        equality.name = f"modsim_ball_{index}"
+        equality.type = mujoco.mjtEq.mjEQ_CONNECT
+        equality.objtype = mujoco.mjtObj.mjOBJ_BODY
+        # Placeholder operands are rewritten when the slot is claimed.
+        equality.name1 = anchor_body
+        equality.name2 = WORLD_BODY
+        equality.active = False
+        names.append(equality.name)
+    return tuple(names)
+
+
 def _reserve_contact_exclusion_pool(
     spec: mujoco.MjSpec,
     module_types: dict[ModuleInstanceId, ModuleType],
     size: int,
 ) -> tuple[str, ...]:
-    """Reserve one mutable collision-exclusion entry per weld slot."""
+    """Reserve ``size`` mutable collision-exclusion entries for the weld pool."""
     if not module_types or size == 0:
         return ()
     anchor = next(iter(module_types))
@@ -514,6 +611,8 @@ def _index(
     hinge_pool_names: tuple[tuple[str, str], ...],
     exclusion_pool_names: tuple[str, ...],
     anisotropic_ground_geom_names: tuple[str, ...],
+    exclusions_per_weld: int = 1,
+    ball_pool_names: tuple[str, ...] = (),
 ) -> CompiledScene:
     """Resolve every ModSim identifier to a compiled MuJoCo id."""
     body_ids: dict[tuple[ModuleInstanceId, str], int] = {}
@@ -581,6 +680,14 @@ def _index(
         if all(identifier >= 0 for identifier in identifiers):
             hinge_pool.append((identifiers[0], identifiers[1]))
 
+    ball_pool = tuple(
+        identifier
+        for identifier in (
+            mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, name) for name in ball_pool_names
+        )
+        if identifier >= 0
+    )
+
     exclusion_pool: list[int] = []
     for name in exclusion_pool_names:
         identifier = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EXCLUDE, name)
@@ -613,7 +720,10 @@ def _index(
         actuator_ids=actuator_ids,
         weld_pool=tuple(pool),
         hinge_pool=tuple(hinge_pool),
+        ball_pool=ball_pool,
         contact_exclusion_pool=tuple(exclusion_pool),
         static_contact_exclusions=static_exclusions,
+        exclusions_per_weld=exclusions_per_weld,
         anisotropic_ground_geoms=tuple(anisotropic_ground_geoms),
+        fixed_modules=frozenset(p.instance_id for p in scene.placements if p.fixed),
     )

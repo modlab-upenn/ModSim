@@ -24,6 +24,9 @@ from modsim.core.transforms import (
     vec_normalize,
 )
 from modsim.model_views import CubicLatticeNode, CubicLatticeView, LatticeFace
+from modsim.model_views.models import SurfaceAttachmentDTO
+from modsim.robot_packs.schema import SurfaceRealization
+from modsim_studio.connection_details import face_label, surface_detail_lines
 
 Point2D = tuple[float, float]
 Point3D = tuple[float, float, float]
@@ -164,13 +167,30 @@ class PresentedLatticeConnection:
     target: str
     connector_a: str
     connector_b: str
-    source_face: LatticeFace
-    target_face: LatticeFace
-    source_face_residual_rad: float
-    target_face_residual_rad: float
+    source_face: LatticeFace | None
+    target_face: LatticeFace | None
+    source_face_residual_rad: float | None
+    target_face_residual_rad: float | None
     path: tuple[Point2D, ...]
     marker: Point2D
     selected: bool = False
+    realization: SurfaceRealization | None = None
+    attachment: SurfaceAttachmentDTO | None = None
+
+    @property
+    def tooltip(self) -> str:
+        """Id, endpoints with their faces and, for a surface connection, its attachment.
+
+        A surface endpoint has no face label and shows a dash.
+        """
+        return "\n".join(
+            (
+                self.id,
+                f"{self.connector_a} ({face_label(self.source_face)}) ↔ "
+                f"{self.connector_b} ({face_label(self.target_face)})",
+                *surface_detail_lines(self.realization, self.attachment),
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -487,6 +507,8 @@ def _present_connections(
                 path=(source, control, target),
                 marker=marker,
                 selected=selection == ("edge", edge.id),
+                realization=edge.realization,
+                attachment=edge.attachment,
             )
         )
     return tuple(result)
@@ -750,7 +772,10 @@ def _measured_lattice_position(
     )
 
 
-def _face_vector(face: LatticeFace) -> Vec3:
+def _face_vector(face: LatticeFace | None) -> Vec3:
+    # A surface endpoint has no lattice face; draw the edge from the module centre.
+    if face is None:
+        return (0.0, 0.0, 0.0)
     return {
         "positive_x": (1.0, 0.0, 0.0),
         "negative_x": (-1.0, 0.0, 0.0),

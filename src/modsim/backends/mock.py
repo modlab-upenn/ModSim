@@ -19,6 +19,7 @@ from modsim.backends.base import (
     BackendHandleRegistry,
     ConnectionOutcome,
     ConnectionRequest,
+    ConnectionRetarget,
 )
 from modsim.core.ids import ConstraintHandle, ModuleInstanceId
 from modsim.core.scene import SceneSpec
@@ -60,12 +61,13 @@ class _Weld:
 class MockBackendAdapter:
     """Kinematic backend used for tests, CI, and semantics development."""
 
-    __slots__ = ("_bodies", "_forces", "_next_failure", "_time_s", "_welds")
+    __slots__ = ("_bodies", "_fixed", "_forces", "_next_failure", "_time_s", "_welds")
 
     def __init__(self) -> None:
         self._bodies: dict[ModuleInstanceId, _Body] = {}
+        self._fixed: frozenset[ModuleInstanceId] = frozenset()
         self._welds: dict[ConstraintHandle, _Weld] = {}
-        self._forces: dict[ConstraintHandle, float] = {}
+        self._forces: dict[ConstraintHandle, Vec3] = {}
         self._time_s = 0.0
         self._next_failure: str | None = None
 
@@ -81,14 +83,10 @@ class MockBackendAdapter:
             supports_constraint_removal=True,
             supports_constraint_forces=True,
             supports_module_pose_write=True,
-            supported_constraint_types=frozenset(
-                {
-                    PhysicalConstraintType.FIXED,
-                    PhysicalConstraintType.COMPLIANT,
-                    PhysicalConstraintType.BALL,
-                    PhysicalConstraintType.CUSTOM,
-                }
-            ),
+            supports_connection_retarget=True,
+            # The mock realises every connection as a rigid weld, so it
+            # advertises only the constraint type that a weld actually is.
+            supported_constraint_types=frozenset({PhysicalConstraintType.FIXED}),
         )
 
     def load(
@@ -112,6 +110,7 @@ class MockBackendAdapter:
             )
             for placement in scene.placements
         }
+        self._fixed = frozenset(p.instance_id for p in scene.placements if p.fixed)
         self._welds = {}
         self._forces = {}
         self._time_s = 0.0
@@ -122,10 +121,16 @@ class MockBackendAdapter:
         return BackendHandleRegistry(bodies=bodies)
 
     def step(self, dt_s: float) -> None:
-        """Advance every welded group rigidly by its representative's twist."""
+        """Advance every welded group rigidly by its representative's twist.
+
+        A group holding a module placed ``fixed`` is attached to the world
+        and does not move.
+        """
         if dt_s < 0.0:
             raise BackendError("cannot step backwards")
         for members in self._groups():
+            if not self._fixed.isdisjoint(members):
+                continue
             representative = min(members)
             body = self._bodies[representative]
             delta = self._integrate(body, dt_s)
@@ -155,17 +160,26 @@ class MockBackendAdapter:
         return BackendStateSnapshot(
             time_s=self._time_s,
             link_states=link_states,
+            # The mock measures no moments, which its capabilities say, so the
+            # moment part of each wrench is reported as unmeasured.
             constraint_wrenches={
-                handle: ConstraintWrench(force_n=(force_n, 0.0, 0.0))
+                handle: ConstraintWrench(force_n=force_n, torque_nm=None)
                 for handle, force_n in self._forces.items()
             },
         )
 
     def create_physical_connection(self, request: ConnectionRequest) -> ConnectionOutcome:
-        """Weld two modules together, honouring an injected failure if armed."""
-        if request.physical_connection.constraint is PhysicalConstraintType.HINGE:
+        """Weld two modules together, honouring an injected failure if armed.
+
+        Only ``fixed`` is realised. Every other constraint type is refused
+        rather than welded, because a rigid weld would hide the compliance or
+        the rotational freedom the Robot Pack asked for.
+        """
+        constraint = request.physical_connection.constraint
+        if constraint is not PhysicalConstraintType.FIXED:
             return ConnectionOutcome.refused(
-                "mock backend does not implement hinge constraints; use a physics backend"
+                f"mock backend does not implement {constraint.value} constraints; "
+                "it realises fixed connections only"
             )
         if self._next_failure is not None:
             detail, self._next_failure = self._next_failure, None
@@ -173,6 +187,16 @@ class MockBackendAdapter:
         for module_id in (request.module_a, request.module_b):
             if module_id not in self._bodies:
                 return ConnectionOutcome.refused(f"unknown module '{module_id}'")
+        # The mock simulates no contact at all, so every exclusion is honoured
+        # trivially, provided it names links that exist.
+        links_a = self._bodies[request.module_a].links
+        links_b = self._bodies[request.module_b].links
+        for link_a, link_b in request.extra_contact_exclusions:
+            if link_a not in links_a or link_b not in links_b:
+                return ConnectionOutcome.refused(
+                    f"contact exclusion ({link_a!r}, {link_b!r}) names a link that "
+                    f"'{request.module_a}' or '{request.module_b}' does not have"
+                )
 
         handle = ConstraintHandle(f"weld:{request.connection_id}")
         if handle in self._welds:
@@ -182,7 +206,9 @@ class MockBackendAdapter:
         # connector frames coincide exactly, which is the whole point of the
         # nominal mode. A measured request freezes whatever pose exists now.
         if request.snap_to_nominal:
-            self._snap(request)
+            refusal = self._snap(request)
+            if refusal is not None:
+                return ConnectionOutcome.refused(refusal)
         body_a, body_b = self._bodies[request.module_a], self._bodies[request.module_b]
         self._welds[handle] = _Weld(
             handle=handle,
@@ -190,8 +216,60 @@ class MockBackendAdapter:
             module_b=request.module_b,
             relative_pose=body_b.pose.relative_to(body_a.pose),
         )
-        self._forces[handle] = 0.0
+        self._forces[handle] = ZERO_VEC3
         return ConnectionOutcome.accepted(handle)
+
+    def retarget_physical_connections(
+        self,
+        updates: tuple[ConnectionRetarget, ...],
+    ) -> tuple[bool, ...]:
+        """Move each connection's side-A component so its new relative pose holds.
+
+        Side A is the point connector, the module that is sliding, so the
+        rigid component containing side A (once this weld is ignored) moves
+        and side B with everything else welded to it stays put. A retarget
+        whose two sides stay connected without this weld closes a loop that a
+        kinematic backend cannot resolve, so it is refused. Nothing is applied
+        unless every update in the batch is accepted.
+        """
+        plans: list[tuple[_Weld, frozenset[ModuleInstanceId], ConnectionRetarget]] = []
+        flags: list[bool] = []
+        for update in updates:
+            weld = self._welds.get(update.handle)
+            if weld is None:
+                flags.append(False)
+                continue
+            moving = self._component_without(weld.module_a, update.handle)
+            if weld.module_b in moving:
+                flags.append(False)
+                continue
+            plans.append((weld, moving, update))
+            flags.append(True)
+        if not all(flags):
+            return tuple(flags)
+        for weld, moving, update in plans:
+            body_a, body_b = self._bodies[weld.module_a], self._bodies[weld.module_b]
+            connector_b = body_b.pose.compose(update.connector_b_local)
+            connector_a = connector_b.compose(update.relative_transform.inverse())
+            target_a = connector_a.compose(update.connector_a_local.inverse())
+            delta = target_a.compose(body_a.pose.inverse())
+            for module_id in moving:
+                member = self._bodies[module_id]
+                member.pose = delta.compose(member.pose)
+            weld.relative_pose = body_b.pose.relative_to(body_a.pose)
+        return tuple(flags)
+
+    def refusal_reason(self, update: ConnectionRetarget) -> str | None:
+        """Explain why ``update`` would be refused, or return ``None``."""
+        weld = self._welds.get(update.handle)
+        if weld is None:
+            return f"mock backend holds no constraint '{update.handle}'"
+        if weld.module_b in self._component_without(weld.module_a, update.handle):
+            return (
+                f"retargeting '{update.handle}' would move a closed loop of welds; "
+                "the kinematic mock cannot resolve a loop"
+            )
+        return None
 
     def remove_physical_connection(self, handle: ConstraintHandle) -> bool:
         """Remove one weld, returning whether it existed."""
@@ -209,8 +287,8 @@ class MockBackendAdapter:
     # ------------------------------------------------------------------
 
     def set_module_pose(self, module_id: ModuleInstanceId, pose: Transform) -> None:
-        """Teleport one module and clear its motion."""
-        body = self._body(module_id)
+        """Teleport one module and clear its motion; a fixed module is refused."""
+        body = self._movable(module_id)
         body.pose = pose
         body.linear_velocity_m_s = ZERO_VEC3
         body.angular_velocity_rad_s = ZERO_VEC3
@@ -222,8 +300,8 @@ class MockBackendAdapter:
         linear_m_s: Vec3 = ZERO_VEC3,
         angular_rad_s: Vec3 = ZERO_VEC3,
     ) -> None:
-        """Set one module's linear and angular velocity."""
-        body = self._body(module_id)
+        """Set one module's linear and angular velocity; a fixed module is refused."""
+        body = self._movable(module_id)
         body.linear_velocity_m_s = linear_m_s
         body.angular_velocity_rad_s = angular_rad_s
 
@@ -231,15 +309,18 @@ class MockBackendAdapter:
         """Make the next connection request fail, to exercise the failure path."""
         self._next_failure = detail
 
-    def set_constraint_force(self, handle: ConstraintHandle, force_n: float) -> None:
+    def set_constraint_force(self, handle: ConstraintHandle, force_n: float | Vec3) -> None:
         """Set the reported constraint force for one weld.
 
-        The mock has no geometry, so the force is reported along world x with
-        zero moment; only its magnitude is meaningful.
+        A scalar is reported along world x, where only its magnitude is
+        meaningful. A vector is reported as given, in the world frame, so
+        per-axis force limits can be exercised. Moments are never reported.
         """
         if handle not in self._welds:
             raise BackendError(f"unknown constraint '{handle}'")
-        self._forces[handle] = force_n
+        self._forces[handle] = (
+            (float(force_n), 0.0, 0.0) if isinstance(force_n, int | float) else force_n
+        )
 
     @property
     def welds(self) -> tuple[ConstraintHandle, ...]:
@@ -255,18 +336,45 @@ class MockBackendAdapter:
     # internals
     # ------------------------------------------------------------------
 
+    def _movable(self, module_id: ModuleInstanceId) -> _Body:
+        body = self._body(module_id)
+        if module_id in self._fixed:
+            raise BackendError(
+                f"module '{module_id}' is placed fixed to the world; it cannot be moved"
+            )
+        return body
+
     def _body(self, module_id: ModuleInstanceId) -> _Body:
         try:
             return self._bodies[module_id]
         except KeyError as error:
             raise BackendError(f"unknown module '{module_id}'") from error
 
-    def _snap(self, request: ConnectionRequest) -> None:
-        """Move module B so the requested connector-frame relative pose holds."""
+    def _snap(self, request: ConnectionRequest) -> str | None:
+        """Move one side so the requested connector-frame relative pose holds.
+
+        By default module B moves on its own, as before. With
+        ``snap_side == "a"`` the rigid component welded to module A moves
+        instead, which a loop back to module B would make impossible; that
+        case is refused rather than tearing a weld.
+        """
         body_a, body_b = self._bodies[request.module_a], self._bodies[request.module_b]
-        connector_a_world = body_a.pose.compose(request.connector_a_local)
-        target_connector_b = connector_a_world.compose(request.relative_transform)
-        body_b.pose = target_connector_b.compose(request.connector_b_local.inverse())
+        if request.snap_side == "b":
+            connector_a_world = body_a.pose.compose(request.connector_a_local)
+            target_connector_b = connector_a_world.compose(request.relative_transform)
+            body_b.pose = target_connector_b.compose(request.connector_b_local.inverse())
+            return None
+        moving = self._component_without(request.module_a, ConstraintHandle(""))
+        if request.module_b in moving:
+            return "mock backend cannot snap side A of a connection that closes a weld loop"
+        connector_b_world = body_b.pose.compose(request.connector_b_local)
+        target_connector_a = connector_b_world.compose(request.relative_transform.inverse())
+        target_a = target_connector_a.compose(request.connector_a_local.inverse())
+        delta = target_a.compose(body_a.pose.inverse())
+        for module_id in moving:
+            member = self._bodies[module_id]
+            member.pose = delta.compose(member.pose)
+        return None
 
     @staticmethod
     def _integrate(body: _Body, dt_s: float) -> Transform:
@@ -283,6 +391,30 @@ class MockBackendAdapter:
         return Transform(translation=translation).compose(
             to_pivot.compose(about_origin).compose(to_pivot.inverse())
         )
+
+    def _component_without(
+        self,
+        seed: ModuleInstanceId,
+        excluded: ConstraintHandle,
+    ) -> frozenset[ModuleInstanceId]:
+        """Return the modules welded to ``seed`` when one weld is ignored."""
+        component = {seed}
+        queue = [seed]
+        while queue:
+            current = queue.pop()
+            for handle, weld in self._welds.items():
+                if handle == excluded:
+                    continue
+                if weld.module_a == current:
+                    other = weld.module_b
+                elif weld.module_b == current:
+                    other = weld.module_a
+                else:
+                    continue
+                if other not in component:
+                    component.add(other)
+                    queue.append(other)
+        return frozenset(component)
 
     def _groups(self) -> tuple[frozenset[ModuleInstanceId], ...]:
         """Return welded module groups as connected components."""

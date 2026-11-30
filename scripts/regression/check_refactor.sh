@@ -25,6 +25,11 @@
 #   OUT=dir        where results go (default: $TMPDIR/modsim-regression-<time>)
 #   SKIP_STATIC=1  skip lint/type/pytest in quick/full
 #   ONLY=regex     run only cases whose name matches (grep -E)
+#   ADDED_DEFAULTS=0  compare the fields continuous docking added too. By
+#                  default they are dropped after checking that each holds
+#                  its default (added_fields.py), so a baseline from before
+#                  continuous docking can be compared; a non-default value
+#                  is still a difference.
 set -uo pipefail
 
 MODE="${1:-quick}"
@@ -54,6 +59,8 @@ bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 pass() { printf '  \033[32mPASS\033[0m  %s\n' "$*"; }
 fail() { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; FAILURES+=("$*"); }
 FAILURES=()
+COMPARE_FLAGS=()
+if [[ ${ADDED_DEFAULTS:-1} != 0 ]]; then COMPARE_FLAGS=(--allow-added-defaults); fi
 
 # --------------------------------------------------------------------------
 # Case table: tier|name|kind|arguments   (@OUT@ = this case's output dir)
@@ -135,6 +142,9 @@ run_case() {  # side name kind args
   case_dir="$OUT/$side/$name"
   if [[ $side == base ]]; then src="$BASE_SRC/src"; else src="$REPO/src"; fi
   args="${args//@OUT@/$case_dir}"
+  # A script case runs each side's own copy of the script, which calls into
+  # that side's src/ (it may use APIs that changed between the two).
+  if [[ $kind == script && $side == base ]]; then args="$BASE_SRC/$args"; fi
   mkdir -p "$case_dir"
   # shellcheck disable=SC2086  # word-splitting of the case arguments is intended
   if [[ $kind == demo ]]; then
@@ -159,6 +169,9 @@ run_case() {  # side name kind args
 run_cases() {
   local tiers=$1 selected=0
   bold "Running A/B cases (results in $OUT)"
+  if [[ ${#COMPARE_FLAGS[@]} -gt 0 ]]; then
+    echo "  Fields added by continuous docking are dropped once they hold their defaults (ADDED_DEFAULTS=0 to compare them)."
+  fi
   printf '  %-36s %9s %9s  %s\n' CASE BASE NEW RESULT
   while IFS='|' read -r tier name kind args; do
     [[ -z $tier ]] && continue
@@ -180,7 +193,7 @@ run_cases() {
           tail -n 12 "$OUT/logs/$side-$name.log" | sed 's/^/      /'
         fi
       done
-    elif report="$("$PYTHON" "$HERE/compare_runs.py" "$OUT/base" "$OUT/new" "$name" 2>&1)"; then
+    elif report="$("$PYTHON" "$HERE/compare_runs.py" ${COMPARE_FLAGS[@]+"${COMPARE_FLAGS[@]}"} "$OUT/base" "$OUT/new" "$name" 2>&1)"; then
       verdict="identical"
       if grep -q '"raised": "' "$OUT/base/$name/summary.json" 2>/dev/null; then
         verdict="identical (both raise: $(sed -n 's/.*"raised": "\([^:]*\.\)\{0,1\}\([A-Za-z]*Error\).*/\2/p' "$OUT/base/$name/summary.json"))"
@@ -231,7 +244,7 @@ self_test() {
   run_case base "$name" demo "$args"
   MODSIM_REGRESSION_PERTURB=1e-15 run_case new "$name" demo "$args"
   # The comparator exits 1 when it finds a difference, which is the goal here.
-  "$PYTHON" "$HERE/compare_runs.py" "$OUT/base" "$OUT/new" "$name" >"$OUT/logs/selftest.txt" 2>&1
+  "$PYTHON" "$HERE/compare_runs.py" ${COMPARE_FLAGS[@]+"${COMPARE_FLAGS[@]}"} "$OUT/base" "$OUT/new" "$name" >"$OUT/logs/selftest.txt" 2>&1
   if grep -q "^FAIL" "$OUT/logs/selftest.txt"; then
     echo "  Expected: the perturbed run must differ. The comparator reported:"
     sed '1s/^FAIL /DIFF /; s/^/    /' "$OUT/logs/selftest.txt" | head -8

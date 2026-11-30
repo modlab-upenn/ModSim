@@ -35,6 +35,28 @@ from there. `None` means "use the backend's default". A backend that cannot
 honour a setting (gravity on the kinematic mock, say) refuses the scene with
 `BackendError` instead of ignoring it; `RuntimeSession.create` checks this
 against the backend's capabilities before loading.
+**A placement can be fixed to the world.** `ModulePlacement(fixed=True)` holds
+a module's root link at its placed pose for the whole run: gravity, contact
+and connections do not move it, modules docked to it hang from it, and its
+own joints still move. This is how a scene stands a structure on something,
+for example a FreeSN node held in place under gravity. A nominal snap never
+moves a fixed module; the dock keeps its measured pose and sets
+`DockCommitted.nominal_alignment_withheld` (`docking_semantics.md` §7). Every
+backend refuses to move it directly: `set_module_pose` and `set_module_twist`
+(`SupportsModuleKinematics`), and `apply_module_wrench` on a backend with
+dynamics (`SupportsModuleWrenches`), raise `BackendError`. MuJoCo leaves out
+the module's free joint. The kinematic mock, which has no wrenches, holds
+still any welded group that contains a fixed module.
+`test_every_backend_refuses_to_move_a_fixed_module` in
+`tests/test_backend_conformance.py` checks this on every installed backend.
+
+**A module type can need a fine timestep.** `ModuleType.max_timestep_s`
+(`robot_pack_spec.md`) states the largest physics step at which the type's
+assets behave as authored. A backend that reports its step implements
+`ReportsPhysicsTimestep` (`physics_timestep_s`, the step it actually uses,
+which is the engine default when the scene names none). After loading,
+`RuntimeSession.create` emits a `RuntimeWarning` for each module type in the
+scene whose limit that step exceeds. The mock has no step and is not checked.
 `SceneSpec.connection_budget` (`ConnectionBudget`) states how many connections
 of each constraint type can be active at once. It is a sizing hint for engines
 that reserve constraint storage in advance; engines that allocate on demand
@@ -43,8 +65,8 @@ ignore it.
 Extra keyword arguments to `RuntimeSession.create` are still forwarded to the
 adapter's constructor. They are for genuinely engine-specific settings, such as
 MuJoCo's `constraint_time_constant_s`, and as overrides: the MuJoCo adapter's
-`gravity`, `timestep_s`, `ground`, `weld_pool_size` and `hinge_pool_size`
-options win over the scene when given.
+`gravity`, `timestep_s`, `ground`, `weld_pool_size`, `hinge_pool_size` and
+`ball_pool_size` options win over the scene when given.
 
 Registration is open, so a new engine does not require changing ModSim:
 
@@ -107,7 +129,68 @@ before loading (`backend_capabilities` constructs an unloaded adapter).
 | `supports_contact_dynamics` | Bodies collide and respond with friction |
 | `supported_joint_control_modes` | Joint command modes accepted |
 | `supports_module_pose_write`, `supports_external_viewer` | Pose/twist writes; a native viewer exists |
+| `supports_connection_retarget` | The adapter implements `SupportsConnectionRetarget` for fixed connections |
+| `supports_contact_forces` | Reserved: no snapshot field carries contact forces yet |
 | `connection_change_delay_substeps` | Internal steps before a connection change acts (see the timing contract) |
+
+### Point-to-surface requests and retargeting
+
+A point-to-surface connection (see `continuous_docking.md`) reaches the backend
+as an ordinary `fixed` or `ball` request: side A is the point connector, and
+`connector_b_local` is a virtual attachment frame on the surface, in link B's
+frame. A backend needs no surface knowledge. `ConnectionRequest` adds four
+defaulted fields:
+
+- `snap_side` (`"b"` by default) says which side a nominal snap moves. Surface
+  pairs set `"a"`, so the strut moves rather than the node. A backend that
+  cannot snap side A must refuse the request. Both the mock and MuJoCo move
+  side A's connected component, and refuse when it already reaches module B.
+- `surface_realization` and `surface_center_link_b` are informational.
+- `extra_contact_exclusions` (`()` by default) lists link pairs
+  `(link of module A, link of module B)` that must not collide, on top of
+  whatever contact the backend already excludes between the two constrained
+  links. It is binding: a backend that cannot honour every pair must refuse
+  the request, and the runtime then tries the next realisation. The core fills
+  it only for a `driven_fixed` surface connection, with every
+  `(link, surface link)` pair for the links in the point connector's
+  `surface_contact_links`. The mock simulates no contact, so it honours any
+  pair whose links exist and refuses one that names an unknown link. MuJoCo
+  honours every pair on a weld whose links resolve, using the exclusion entries
+  reserved with each weld slot (see below), and refuses an unknown link and any
+  pair on a hinge.
+
+`ball` requests carry `physical_connection.ball.anchor_m`, the pivot in
+connector A's frame.
+
+Sliding uses the optional `SupportsConnectionRetarget` protocol, advertised by
+`supports_connection_retarget`. `retarget_physical_connections(updates)` takes
+one batch of `ConnectionRetarget(handle, connector_a_local, connector_b_local,
+relative_transform)` per step and returns one flag per update. The batch is
+atomic: if any flag is `False` (handle not held, or the update refused),
+nothing in it was applied. A retarget is a connection change under rule 5 of
+the timing contract. The mock and MuJoCo implement it. An adapter
+may also implement `ExplainsRetargetRefusals.refusal_reason(update)`, which
+returns why an update would be refused or `None`. The slide driver puts that
+reason in `SlideRefusal.detail`. Both backends implement it.
+
+`tests/test_backend_conformance.py` checks both optional protocols on every
+installed backend: the capability flag implies the protocol; a backend that
+explains refusals also retargets; an empty batch returns `()`; a batch with
+one unknown handle returns one flag per update and changes nothing, judged
+after the backend has had time to settle; and `refusal_reason` is `None`
+exactly for the updates the batch accepts. A backend that does not advertise
+retarget skips the batch checks.
+
+Backends realise a retarget in one of two ways, and they differ on loops. A
+kinematic backend (the mock) moves one side onto the new pose, which would
+tear a closed loop of connections, so it refuses a retarget whose two sides
+stay connected without the retargeted connection. A physics backend (MuJoCo)
+only changes the constraint's target and lets its solver pull the bodies over,
+which resolves a loop like any other set of constraints, so it accepts one.
+The cross-backend conformance test therefore compares only cases without
+loops, and it compares the constraint target each backend accepted, to 1e-6,
+rather than the measured pose, which a physics backend reaches only after a
+few constraint time constants.
 
 ### Timing contract
 
@@ -169,7 +252,13 @@ millimetres. A backend with a different stepping model declares its own delay
 connection. `wrench.resolved_in(connector_a_world_frame)` gives the components a
 connector datasheet uses: normal and shear force, twist and bending moment.
 `snapshot().constraint_forces_n` remains as a derived, read-only view of the
-force magnitudes, which is what break-force overload checks use today.
+force magnitudes, which is what break-force overload checks use. Opt-in
+per-axis `break_limits` read the wrench itself, decomposed about connector A's
+docking axis, and only when such limits are declared, so a backend can keep
+computing moments lazily. Connector A's docking axis points toward module B,
+so a positive normal component F·â is tension (the modules being pulled
+apart). Only tension counts against `max_normal_force_n`. A session whose pack declares moment limits on a
+backend without `supports_constraint_torques` is refused at creation.
 
 **Measured connector frames are optional but preferred.** A backend that
 materialises connector frames natively should report them in
@@ -208,10 +297,11 @@ rather than rescanned per connection.
 | Joint state | omitted | position, velocity, actuator effort |
 | Joint commands | no | declared scalar effort modes |
 | Connector frames | composed from local pose | measured from sites |
-| Runtime docking | fixed-style constraints; hinge explicitly refused | fixed welds and two-point hinges |
-| Constraint wrenches | injectable force, for tests | full force and moment for active welds and hinges |
+| Runtime docking | fixed only; every other type explicitly refused | fixed welds, two-point hinges and one-point balls |
+| Connection retarget | yes; moves side A's welded component, refuses loops | yes; rewrites the weld relpose, the solver moves the bodies, loops allowed |
+| Constraint wrenches | injectable force (scalar or vector), moment unmeasured | full force and moment for active welds, hinges and balls |
 | Connection change delay | 0 | 1 internal step by default; 0 with `immediate_connection_changes=True` |
-| Contact exclusion on dock | not applicable | one reserved body-pair exclusion per active weld; none for hinges |
+| Contact exclusion on dock | not applicable | the welded body pair plus any requested extra pairs, from entries reserved per weld slot; none for hinges or balls |
 
 ### mock
 
@@ -227,9 +317,20 @@ backend before their non-root connectors mean anything.
 It stays in the project permanently as the CI backend and as the reference
 semantics the conformance suite compares against.
 
-The mock explicitly refuses hinge requests. Approximating a hinge as one of
-its rigid welds would erase the required rotational degree of freedom and
-could make a dynamics scenario appear to pass without hinge physics.
+The mock advertises and realises `fixed` connections only. It refuses
+`hinge`, `compliant`, `ball` and `custom` requests. Approximating any of them
+as one of its rigid welds would erase the compliance or rotational freedom the
+Robot Pack asked for, and could make a dynamics scenario appear to pass
+without the physics it names.
+
+The mock's retarget moves the connected component that contains side A (the
+sliding strut), once the retargeted weld is ignored, so the node and every
+other strut on it stay put. A retarget whose two sides stay connected without
+that weld would have to move a closed loop, which a kinematic backend cannot
+resolve, so it is refused; `refusal_reason` explains why. A side-A nominal
+snap that would have to move such a loop is refused for the same reason. The
+core asks for a side-A snap only when the strut is alone in its assembly, so
+this refusal is a defence rather than a path the docking pass takes.
 
 ### mujoco
 
@@ -239,17 +340,22 @@ mechanical asset:
 - each placement is attached under its own name prefix, so `generic_cube_0`'s
   base link becomes the body `generic_cube_0/base_link`;
 - every module's root link gets a free joint, because a URDF root attaches
-  rigidly to the world and modules must be able to move;
+  rigidly to the world and modules must be able to move. A module placed
+  `fixed` is left out, so its root stays attached to the world at its placed
+  pose and the adapter refuses to move it;
 - every connector becomes a site at its authored local pose, namespaced as
   `<module>/connector/<connector>`;
-- pools of inactive weld and two-point hinge equality constraints are reserved;
+- pools of inactive weld and two-point hinge equality constraints are reserved,
+  and a pool of single connect equalities for balls when a connector in the
+  scene can realise one;
 - optionally a ground plane, off by default so it cannot intersect a module
   placed at the origin.
 
 World settings come from `SceneSpec.world` and pool sizes from
 `SceneSpec.connection_budget` (`fixed` sizes the weld pool, `hinge` the hinge
-pool). Constructor options `gravity`, `timestep_s`, `weld_pool_size`,
-`hinge_pool_size`, `ground` and `ground_height_m` override the scene when given.
+pool, `ball` the ball pool). Constructor options `gravity`, `timestep_s`,
+`weld_pool_size`, `hinge_pool_size`, `ball_pool_size`, `ground` and
+`ground_height_m` override the scene when given.
 MuJoCo's integrator step is a model property, so `step(dt_s)` covers the
 requested interval with whole solver steps and `snapshot().time_s` reports the
 time actually reached.
@@ -263,12 +369,42 @@ and `eq_data`, then sets `eq_active`. Release deactivates the slot and returns
 it to the pool. An exhausted pool refuses the connection, which the two-phase
 commit reports as `DockFailed` rather than faking a latch.
 
-Each weld slot has a paired, precompiled contact-exclusion entry. Claiming a
-weld publishes the constrained body-pair signature alongside any authored
-static exclusions, keeps MuJoCo's signature array sorted, and returns both
-entries on release. The exclusion covers that exact constrained body pair; it
-does not recursively suppress contacts involving other articulated bodies in
-either module or assembly.
+Each weld slot has `1 + k` precompiled contact-exclusion entries, where `k` is
+the longest `surface_contact_links` list among the scene's connectors (so
+`k = 0`, one entry per weld, for packs without surface connectors). Claiming a
+weld publishes the constrained body-pair signature, plus one signature per
+distinct extra pair in `extra_contact_exclusions`, alongside any authored
+static exclusions, keeps MuJoCo's signature array sorted, and returns every
+entry on release. The claim is all or nothing. The exclusions cover exactly
+those body pairs; they do not recursively suppress contacts involving other
+articulated bodies in either module or assembly.
+
+#### Retarget and side-A snapping
+
+`retarget_physical_connections` rewrites each weld's `eq_data` relpose to
+`body_relative_transform` of the update's three transforms (and, for a surface
+weld, the anchor that follows body A; below), with no recompile, and moves no
+body. The weld then drives both sides onto the new pose under its
+solver settings (`constraint_time_constant_s` sets the time constant τ of the
+reserved welds). Like a dock, the new pose acts from the next constraint rows
+built: one internal step later by default, at once with
+`immediate_connection_changes=True`. A jump in the target is reached over a few
+τ, and a target moving at constant speed is followed about 2 to 2.5 τ behind
+(`tests/test_mujoco_surface_docking.py` checks both to 0.1 mm within 5 τ).
+Because nothing is moved kinematically, a retarget inside a closed loop of
+connections is accepted, and a consistent slide of every attachment in the
+loop moves the loop. The batch is validated first: an unknown handle or a
+hinge handle is refused, and then nothing is applied; `refusal_reason`
+explains each case. The wrenches of the last step are kept, and the wrench
+reference moves with `connector_a_local`.
+
+A side-A nominal snap (`snap_side="a"`) is the one place the adapter moves
+bodies directly: at commit, it moves the connected component that contains
+module A rigidly through the module roots' free joints (articulated joints
+keep their configuration, and root velocities turn with the motion), so that
+the requested connector relation holds. It is refused before any slot is
+claimed when that component already contains module B. A side-B snap moves
+module B on its own, as before.
 
 A runtime hinge claims a separate slot containing two precompiled
 `mjEQ_CONNECT` equalities. The adapter places their corresponding point anchors
@@ -280,12 +416,27 @@ deactivates and returns both equalities together. Hinges deliberately retain
 body collision and do not consume a contact-exclusion slot, which is required
 for contact-driven edge pivots.
 
+A runtime ball (docs/continuous_docking.md 7.3) claims one precompiled
+`mjEQ_CONNECT` equality from its own pool. Its pivot is `ball.anchor_m` in
+connector A's frame, and on side B the same point carried by the committed
+relative transform, so both anchors follow from the request. A ball holds the
+two bodies together at that point and leaves all three rotations free. Like a
+hinge it retains body collision and claims no contact-exclusion entry, refuses
+`extra_contact_exclusions`, and cannot be retargeted (`refusal_reason` says it
+is a ball). It is passive only (A3): a surface `ball` slides under external
+load, and `set_surface_slide` refuses it.
+
 `weld_pool_size` counts welds; `hinge_pool_size` counts complete hinge slots,
-not individual point constraints. Their automatic minima are eight slots each.
-Exhausting either pool refuses the request through normal two-phase commit.
+not individual point constraints; `ball_pool_size` counts balls. The weld and
+hinge pools have automatic minima of eight slots each. The ball pool is empty
+unless a connector type in the scene can realise a ball (an authored `ball`
+constraint, or `ball` in `surface_realizations`), and then has the same
+minimum, so packs without one compile exactly as before. Exhausting any pool
+refuses the request through normal two-phase commit.
 
 Optional `constraint_time_constant_s` sets the positive-format MuJoCo `solref`
-time constant, with damping ratio 1, for reserved runtime welds and hinges only.
+time constant, with damping ratio 1, for reserved runtime welds, hinges and
+balls only.
 It must be finite, positive, and at least twice the compiled timestep. Omitting
 it preserves previous defaults and authored equalities are never altered. The
 [online M-Blocks baseline](mblocks_planning.md) uses 0.002 s. This numerical
@@ -305,14 +456,33 @@ running, which is where a frame-convention error is cheapest to read.
 `eq_data` layout is `[0:3]` anchor, `[3:6]` relpose position, `[6:10]` relpose
 quaternion, `[10]` torque scale.
 
+**Weld anchor.** MuJoCo puts body B's end of a weld at the anchor (a point in
+body B) and body A's end at the relpose *position* (a point in body A); the
+weld's translational rows act there and only its rotational rows act
+elsewhere. A point-to-point weld keeps MuJoCo's default anchor, body B's
+origin, so its relpose position is body B's origin in body A. A **surface**
+weld (a request with `surface_realization` set; side A is the strut) is
+anchored at body A's origin instead, which the relpose position then states as
+zero. Body B is the node, and its origin is the sphere centre: anchored there,
+a strut turning about the centre, as gravity turns one on the side of a node,
+strained only the rotational rows, which MuJoCo regularises from the bodies'
+own small inertias, and the weld held the strut several times more loosely
+than its time constant implies (6 mm of sag for a FreeSN strut, against
+0.4 mm when anchored at the strut). A retarget moves the anchor with body A.
+`welds.weld_body_relpose` recovers body B's pose in body A from an `eq_data`
+row whatever its anchor.
+
 Snapshots report a full wrench for every active runtime constraint. A weld's
 three translational equality rows are the world-frame force on body A at its
-anchor. Its three rotational rows are mapped back to a moment in N m by
+weld point (the relpose position in body A). Its three rotational rows are mapped back to a moment in N m by
 inverting MuJoCo's weld rotation Jacobian,
 `0.5 * torquescale * vec(neg(q_b) * omega * q_a * relpose)`, so the moment is
 `A.T @ rows`. The anchor's lever arm about connector A is then added. A
 hinge's two point forces sum to the net force, and their moments about
-connector A sum to the transmitted moment. Each wrench costs O(1) per active
+connector A sum to the transmitted moment. A ball's one point force is the
+net force, and its moment about connector A is the moment.
+`tests/test_mujoco_balls.py` checks a ball's wrench against `J.T @ f` the same
+way. Each wrench costs O(1) per active
 connection. `tests/test_mujoco_wrenches.py` checks that the reported wrench,
 applied at connector A, reproduces the solver's own generalized force `J.T @ f`
 on module A's degrees of freedom to 1e-9 relative. The force magnitudes equal

@@ -7,7 +7,12 @@ JSON it names the first differing key path.
 
 Usage::
 
-    python scripts/regression/compare_runs.py BASELINE_DIR CANDIDATE_DIR [CASE ...]
+    python scripts/regression/compare_runs.py [--allow-added-defaults] \\
+        BASELINE_DIR CANDIDATE_DIR [CASE ...]
+
+``--allow-added-defaults`` drops the fields continuous docking added to the
+recorded output, after checking that each holds its default
+(``added_fields.py``); a non-default value is still a difference.
 
 Exit status is 0 when every case matches, 1 otherwise.
 """
@@ -18,6 +23,11 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+
+from added_fields import AddedFieldNotDefault, filter_json, filter_trace_line
+
+_allow_added_defaults = False
+"""Set by ``--allow-added-defaults``."""
 
 IGNORED = {"wall_seconds.txt", "modsim_path.txt", "stderr.txt"}
 # Keys whose values are wall-clock measurements, not simulation results.
@@ -65,6 +75,11 @@ def _compare_json_text(a: str, b: str) -> str | None:
         left, right = json.loads(a), json.loads(b)
     except json.JSONDecodeError:
         return None if a == b else "contents differ"
+    if _allow_added_defaults:
+        try:
+            left, right = filter_json(left), filter_json(right)
+        except AddedFieldNotDefault as error:
+            return f"added field not at its default: {error}"
     return _first_json_difference(_strip(left), _strip(right))
 
 
@@ -102,6 +117,12 @@ def compare_file(base: Path, new: Path) -> str | None:
         return _compare_lines(a, b, jsonl=True)
     if a == b:
         return None
+    if _allow_added_defaults:
+        try:
+            a = "\n".join(filter_trace_line(line) for line in a.splitlines())
+            b = "\n".join(filter_trace_line(line) for line in b.splitlines())
+        except AddedFieldNotDefault as error:
+            return f"added field not at its default: {error}"
     return _compare_lines(a, b, jsonl=False)
 
 
@@ -124,11 +145,16 @@ def compare_case(base: Path, new: Path) -> list[str]:
 
 
 def main() -> int:
-    if len(sys.argv) < 3:
+    global _allow_added_defaults
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["--allow-added-defaults"]:
+        _allow_added_defaults = True
+        arguments = arguments[1:]
+    if len(arguments) < 2:
         print(__doc__)
         return 2
-    base_root, new_root = Path(sys.argv[1]), Path(sys.argv[2])
-    names = sys.argv[3:]
+    base_root, new_root = Path(arguments[0]), Path(arguments[1])
+    names = arguments[2:]
     cases = (
         [base_root / name for name in names]
         if names

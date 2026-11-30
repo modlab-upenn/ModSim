@@ -1,0 +1,44 @@
+<mujoco model="freesn_node">
+  <!--
+    FreeSN node for MuJoCo. The Onshape shell mesh is visual only; contact
+    uses one sphere of the shell's 60 mm outer radius (120 mm diameter in both
+    papers), so the shell connector's surface and the physical surface are
+    the same sphere. Mass and inertia are the URDF's (310 g, T-RO). The
+    URDF's empty "root" link is left out: the module's root link is the shell
+    body itself, which carries the surface connector (docs/freesn.md).
+
+    Collision bits: the shell has contype 3 and conaffinity 2, so it touches
+    the floor, other shells and every ordinary (1, 1) geom, but not the
+    struts' casters (contype 5, conaffinity 4). A caster is a ball transfer
+    unit for rolling on the floor and on other struts; on a node it is ignored,
+    so a strut's leading caster does not block its free end sweeping onto a
+    second node (docs/freesn.md).
+  -->
+  <compiler angle="radian" meshdir="../meshes/freesn_node/meshes" />
+
+  <asset>
+    <material name="shell_material" rgba="0.549 0.561 0.580 1" metallic="0.6" roughness="0.35" />
+    <mesh name="node_shell_mesh" file="node_shell.stl" />
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" />
+    </default>
+    <default class="collision">
+      <geom contype="1" conaffinity="1" condim="3" group="3" density="0"
+            friction="0.8 0.005 0.0001" rgba="0.22 0.50 0.82 0.25" />
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="node_shell">
+      <inertial pos="0 0 0" mass="0.31"
+                diaginertia="0.000734168 0.000734168 0.000734168" />
+      <geom name="node_shell_visual" class="visual" mesh="node_shell_mesh"
+            material="shell_material" />
+      <geom name="node_shell_collision" class="collision" type="sphere" size="0.06"
+            contype="3" conaffinity="2" />
+    </body>
+  </worldbody>
+</mujoco>

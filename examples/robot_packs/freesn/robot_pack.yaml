@@ -1,0 +1,64 @@
+schema_version: '0.1'
+id: freesn
+name: FreeSN
+version: 0.1.0
+description: 'FreeSN freeform modular robot: a steel-shell node and a strut with two magnet arrays on
+  lifts and a two-wheel drive at each end. Imported from the Onshape URDFs; contact is modelled with primitives
+  in the MuJoCo assets.'
+metadata:
+  target_platform: FreeSN (Tu, Liang, Lam)
+  target_publications: ICRA 2022 (freeform connector); T-RO 2023 (configuration identification). 
+    T-RO values are used where they differ.
+  asset_source: Onshape freesn_node and freesn_strut assemblies, exported to URDF
+  semantic_status: phase_4_example
+  magnetic_hold_model: runtime constraint (driven_fixed, else static_fixed)
+  release_model: interim magnet_release_height_m of 3 mm until F(h) (Phase 5)
+  lift_axis_note: the Onshape export had inward lift axes, against its own limits; the pack's URDF, 
+    module type and MuJoCo asset use outward axes so that h = -q (docs/freesn.md)
+  sensor_grid_mapping: T-RO gives neither the grid's orientation on the node nor its sensor or 
+    triangle labels; the spherical_attachment view keeps ModSim's numbering (docs/freesn.md)
+  wheel_axis_note: the Onshape export's wheel axes drove the strut along -x; the pack's URDF, module
+    type and MuJoCo asset flip them so a positive rate drives along +x (T-RO Fig. 7)
+  wheel_name_note: the Onshape export named each end's wheels mirrored; the pack's URDF, meshes, 
+    module type and MuJoCo asset swap left and right so each name matches T-RO's side, seen in the 
+    attachment frame (docs/freesn.md)
+  asset_provenance: the meshes and URDFs are a CAD reconstruction from the papers' dimensions, with 
+    some values estimated; they are not official FreeSN CAD (docs/freesn.md)
+model_views:
+  - id: freesn_topology
+    name: FreeSN topology
+    builder: module_topology_graph
+    modes:
+      - runtime
+    default: true
+    configuration: {}
+  - id: freesn_attachments
+    name: FreeSN shell grid (42 vertices, 80 triangles)
+    builder: spherical_attachment
+    modes:
+      - runtime
+    default: false
+    configuration:
+      subdivision: icosphere_2
+      grid_orientation_local_wxyz:
+        - 1.0
+        - 0.0
+        - 0.0
+        - 0.0
+assets:
+  urdf:
+    freesn_node: assets/urdf/freesn_node.urdf
+    freesn_strut: assets/urdf/freesn_strut.urdf
+  mesh_directories:
+    meshes: assets/meshes
+  mujoco:
+    freesn_node: assets/mujoco/freesn_node.xml
+    freesn_strut: assets/mujoco/freesn_strut.xml
+  isaac_usd: {}
+  thumbnails: {}
+specs:
+  modules: specs/module_types.yaml
+  connectors: specs/connector_types.yaml
+  capabilities: specs/capabilities.yaml
+mappings:
+  urdf: mappings/urdf_mapping.yaml

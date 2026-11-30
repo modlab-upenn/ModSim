@@ -1,0 +1,22 @@
+schema_version: '0.1'
+capabilities:
+  freeform_dock:
+    name: Freeform magnetic dock
+    kind: primitive_action
+    description: Attach a strut's magnet array anywhere on a node's steel shell.
+    required_connector_types:
+      - freesn_magnet
+  surface_drive:
+    name: Drive on the shell
+    kind: behavior
+    description: Slide and spin a docked strut over the shell with its two-wheel differential drive 
+      (driven_fixed realisation).
+    required_connector_types:
+      - freesn_magnet
+  magnet_lift:
+    name: Lift magnets to undock
+    kind: primitive_action
+    description: Raise the magnet array above 3 mm to release the connection (interim rule until the
+      magnet force curve is modelled).
+    required_connector_types:
+      - freesn_magnet

@@ -135,6 +135,139 @@ def test_viewer_waits_for_async_render_cleanup_before_returning(
         session.shutdown()
 
 
+def test_viewer_shutdown_does_not_join_a_foreign_dummy_thread(
+    example_pack_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under mjpython the viewer's UI thread is foreign to Python.
+
+    ``threading.enumerate`` reports such a thread as a ``_DummyThread``, which
+    cannot be joined and never reports itself finished. Shutdown must leave it
+    alone instead of joining it or waiting for it.
+    """
+    from threading import enumerate as real_enumerate
+
+    session = RuntimeSession.create(
+        RobotPackLoader().load(example_pack_dir),
+        SceneSpec.grid("generic_cube", 1, spacing_m=0.1),
+        "mujoco",
+    )
+    joined: list[Thread] = []
+
+    class _DummyThread(Thread):  # named as threading names its foreign-thread stand-in
+        def join(self, timeout: float | None = None) -> None:
+            joined.append(self)
+            raise RuntimeError("cannot join a dummy thread")
+
+        def is_alive(self) -> bool:
+            return True
+
+    foreign = _DummyThread()
+    launched: list[bool] = []
+
+    def enumerate_threads() -> list[Thread]:
+        return [*real_enumerate(), *([foreign] if launched else [])]
+
+    def launch(_model: object, _data: object) -> _PassiveViewer:
+        launched.append(True)
+        return _PassiveViewer()
+
+    stop_requested = ThreadEvent()
+
+    def step() -> tuple[()]:
+        session.step(0.01)
+        stop_requested.set()
+        return ()
+
+    monkeypatch.setattr("modsim_backend_mujoco.viewer.enumerate_threads", enumerate_threads)
+    monkeypatch.setattr("modsim_backend_mujoco.viewer.mujoco.viewer.launch_passive", launch)
+    try:
+        run_with_viewer(
+            session, duration_s=1.0, step_once=step, stop_requested=stop_requested.is_set
+        )
+        assert launched
+        assert joined == [], "the foreign dummy thread was joined"
+    finally:
+        session.shutdown()
+
+
+def test_consecutive_viewers_wait_for_mjpython_to_release_the_last_one(
+    example_pack_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """mjpython frees its one viewer slot only after its UI thread tears the window down.
+
+    That happens after ``Handle.close()`` returns, and a launch before it fails
+    with "another MuJoCo viewer is already open". A fake launcher with the same
+    rule frees the slot 50 ms after each close; two viewers in a row must both
+    open, so the first shutdown has to wait for it.
+    """
+
+    class _Launcher:
+        def __init__(self) -> None:
+            self._busy = False
+            self._task = None
+            self.launches = 0
+
+    launcher = _Launcher()
+    releases: list[Thread] = []
+
+    class ClosingViewer(_PassiveViewer):
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc_value: BaseException | None,
+            traceback: TracebackType | None,
+        ) -> None:
+            super().__exit__(exc_type, exc_value, traceback)
+
+            def release() -> None:
+                time.sleep(0.05)
+                launcher._busy = False  # pyright: ignore[reportPrivateUsage]
+
+            releases.append(Thread(target=release, daemon=True))
+            releases[-1].start()
+
+    def launch(_model: object, _data: object) -> ClosingViewer:
+        if launcher._busy:  # pyright: ignore[reportPrivateUsage]
+            raise RuntimeError("another MuJoCo viewer is already open")
+        launcher._busy = True  # pyright: ignore[reportPrivateUsage]
+        launcher.launches += 1
+        return ClosingViewer()
+
+    monkeypatch.setattr(
+        "modsim_backend_mujoco.viewer.mujoco.viewer._MJPYTHON", launcher, raising=False
+    )
+    monkeypatch.setattr("modsim_backend_mujoco.viewer.mujoco.viewer.launch_passive", launch)
+    try:
+        for _ in range(2):
+            session = RuntimeSession.create(
+                RobotPackLoader().load(example_pack_dir),
+                SceneSpec.grid("generic_cube", 1, spacing_m=0.1),
+                "mujoco",
+            )
+            stop_requested = ThreadEvent()
+
+            def step(
+                session: RuntimeSession = session, stop: ThreadEvent = stop_requested
+            ) -> tuple[()]:
+                session.step(0.01)
+                stop.set()
+                return ()
+
+            try:
+                run_with_viewer(
+                    session, duration_s=1.0, step_once=step, stop_requested=stop_requested.is_set
+                )
+            finally:
+                session.shutdown()
+        assert launcher.launches == 2
+        assert not launcher._busy  # pyright: ignore[reportPrivateUsage]
+    finally:
+        for thread in releases:
+            thread.join(timeout=1.0)
+
+
 def test_terminal_scenario_freezes_physics_and_keeps_viewer_interactive(
     example_pack_dir: Path,
     monkeypatch: pytest.MonkeyPatch,

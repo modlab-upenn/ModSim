@@ -66,25 +66,10 @@ jobs:
         run: uv run --no-sync pyright --project pyright-mujoco.json
 
       - name: Test MuJoCo backend and cross-backend conformance
-        run: >-
-          uv run --no-sync pytest
-          tests/test_mblocks_example_pack.py
-          tests/test_mblocks_physical_twelve.py
-          tests/test_mblocks_online_planning.py
-          tests/test_momentum_pivot.py
-          tests/test_mujoco_backend.py
-          tests/test_mujoco_contact_mechanics.py
-          tests/test_mujoco_docking.py
-          tests/test_mujoco_hinges.py
-          tests/test_mujoco_physical_docking.py
-          tests/test_mujoco_physical_reconfiguration.py
-          tests/test_online_planning.py
-          tests/test_mujoco_reconfiguration.py
-          tests/test_mujoco_runtime_inspector_process.py
-          tests/test_smores_example_pack.py
-          tests/test_mujoco_viewer.py
-          tests/test_mujoco_welds.py
-          tests/test_backend_conformance.py
+        # Every test in a module that mentions MuJoCo carries the mujoco marker
+        # (tests/conftest.py), so new MuJoCo and FreeSN tests run without
+        # being listed here.
+        run: uv run --no-sync pytest -m mujoco
 
   studio:
     name: Native Studio
@@ -132,6 +117,7 @@ jobs:
           tests/test_mblocks_planning_widgets.py
           tests/test_runtime_worker.py
           tests/test_studio_appearance.py
+          tests/test_studio_surface_round_trip.py
           tests/test_studio_viewport.py
 
       - name: Launch Studio smoke test

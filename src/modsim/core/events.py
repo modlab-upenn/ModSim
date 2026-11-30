@@ -20,8 +20,9 @@ from modsim.core.ids import (
     ConnectorInstanceId,
     ConstraintHandle,
 )
+from modsim.core.surface import SurfaceAttachment
 from modsim.core.transforms import Transform
-from modsim.robot_packs.schema import PhysicalConstraintType
+from modsim.robot_packs.schema import AlignmentMode, PhysicalConstraintType, SurfaceRealization
 
 
 class DockFailureReason(StrEnum):
@@ -69,6 +70,23 @@ class DockCommitted(Event):
     constraint: PhysicalConstraintType = PhysicalConstraintType.FIXED
     orientation_rad: float = 0.0
     orientation_index: int | None = None
+    realization: SurfaceRealization | None = None
+    """How a point-to-surface connection was realised; ``None`` for point-to-point."""
+    alignment: AlignmentMode = AlignmentMode.MEASURED
+    """Whether the committed relative pose was the measured one or snapped to nominal."""
+    nominal_alignment_withheld: bool = False
+    """True when nominal alignment was requested but not applied.
+
+    A point-to-surface snap moves the point side, a point-to-point snap side
+    B. When the side it would move is fixed to the world
+    (``ModulePlacement.fixed``), or is a point side already connected to other
+    modules, the commit keeps the measured pose instead and sets this flag.
+    It is never true together with ``alignment == AlignmentMode.NOMINAL``:
+    ``alignment`` always describes the committed pose, and this flag says
+    nominal was requested but not applied.
+    """
+    attachment: SurfaceAttachment | None = None
+    """Where the point side sat on the surface at commit; ``None`` for point-to-point."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -117,12 +135,31 @@ class AssemblySplit(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ConnectorOverloaded(Event):
-    """A connection's measured constraint force exceeded a declared limit."""
+    """A connection's measured load exceeded a declared limit.
+
+    ``quantity`` names what was measured. ``force_magnitude`` (the default) is
+    the whole constraint force against ``break_force_n``. The per-axis
+    quantities, checked against the opt-in ``docking_policy.break_limits``,
+    are resolved about connector A's docking axis: ``normal_force`` and
+    ``shear_force`` in newtons, ``bending_moment`` and ``torsion_moment`` in
+    newton-metres. ``magnet_height`` is the interim release rule
+    (``docking_policy.magnet_release_height_m``), in metres: the point side's
+    magnets were lifted past the height at which they still hold, which stands
+    in for the hold F(h) falling below the load until F(h) is modelled.
+    ``measured_force_n`` and ``limit_n`` carry the value and limit in that
+    quantity's unit.
+
+    Every exceeded quantity releases the connection. That is an approximation
+    for shear and torsion: a real magnetic connector such as FreeSN slips
+    under excess shear or torsion and detaches only under excess normal force
+    or bending. Slip under load is not modelled.
+    """
 
     connection_id: ConnectionId
     measured_force_n: float
     limit_n: float
     released: bool = False
+    quantity: str = "force_magnitude"
 
 
 class EventLog:

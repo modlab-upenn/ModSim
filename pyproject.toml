@@ -104,6 +104,7 @@ exclude = [
   "tests/test_mblocks_planning_widgets.py",
   "tests/test_runtime_widgets.py",
   "tests/test_studio_appearance.py",
+  "tests/test_studio_surface_round_trip.py",
   "tests/test_studio_viewport.py",
   "tests/test_runtime_worker.py",
   # MuJoCo ships no type stubs, so strict mode reports every engine call as
@@ -123,6 +124,12 @@ exclude = [
   "tests/test_backend_neutral_config.py",
   "tests/test_mujoco_pool_allocation.py",
   "tests/test_mujoco_wrenches.py",
+  "tests/test_mujoco_surface_docking.py",
+  "tests/test_mujoco_balls.py",
+  "tests/test_freesn_demos.py",
+  "tests/test_freesn_gravity.py",
+  "tests/test_mujoco_fixed_placement.py",
+  "tests/test_freesn_contacts.py",
 ]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
@@ -141,7 +148,7 @@ addopts = [
 ]
 testpaths = ["tests"]
 markers = [
-  "mujoco: requires the optional MuJoCo backend dependencies",
+  "mujoco: exercises the MuJoCo backend; tests/conftest.py applies it to every module that mentions MuJoCo",
 ]
 
 [tool.coverage.run]

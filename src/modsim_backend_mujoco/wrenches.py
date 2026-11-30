@@ -166,11 +166,13 @@ def capture_wrenches(
     data: mujoco.MjData,
     welds: Sequence[tuple[ConstraintHandle, int, np.ndarray | None]],
     hinges: Sequence[tuple[ConstraintHandle, tuple[int, int], np.ndarray | None]],
+    balls: Sequence[tuple[ConstraintHandle, int, np.ndarray | None]] = (),
 ) -> WrenchTable:
     """Capture the wrench of every active connection from the last solve.
 
     ``welds`` lists ``(handle, equality id, connector A origin in body A)`` and
-    ``hinges`` lists ``(handle, (equality id, equality id), origin)``. Must be
+    ``hinges`` lists ``(handle, (equality id, equality id), origin)`` and
+    ``balls`` lists ``(handle, equality id, origin)``. Must be
     called while ``data`` still holds the kinematics the solved rows were
     built from (directly after ``mj_step2`` or ``mj_forward``).
 
@@ -180,11 +182,12 @@ def capture_wrenches(
     map to a moment through ``0.5 * torquescale * vec(neg(q_b) * omega * q_a *
     relpose)`` (``mj_instantiateEquality``), so the moment is ``A.T @ rows``. A
     hinge's two point forces sum to the force, and their moments about the
-    origin sum to the moment.
+    origin sum to the moment. A ball's single point force is the force, and
+    its moment about the origin is the moment.
     """
     rows = EqualityRows(data)
-    weld_count, hinge_count = len(welds), len(hinges)
-    if weld_count + hinge_count == 0:
+    weld_count, hinge_count, ball_count = len(welds), len(hinges), len(balls)
+    if weld_count + hinge_count + ball_count == 0:
         return WrenchTable.empty()
 
     weld_ids = np.fromiter((w[1] for w in welds), dtype=np.int64, count=weld_count)
@@ -193,7 +196,9 @@ def capture_wrenches(
         (equality for h in hinges for equality in h[1]), dtype=np.int64, count=2 * hinge_count
     )
     hinge_rows = rows.gather(hinge_ids, 3).reshape(hinge_count, 2, 3)
-    forces = np.concatenate((weld_rows[:, :3], hinge_rows.sum(axis=1)))
+    ball_ids = np.fromiter((b[1] for b in balls), dtype=np.int64, count=ball_count)
+    ball_rows = rows.gather(ball_ids, 3)
+    forces = np.concatenate((weld_rows[:, :3], hinge_rows.sum(axis=1), ball_rows))
 
     # Copy the kinematics now: the next mj_step1 overwrites them.
     weld_a = model.eq_obj1id[weld_ids]
@@ -214,6 +219,12 @@ def capture_wrenches(
     hinge_mat_a = data.xmat[hinge_a].reshape(-1, 3, 3).copy()
     hinge_origin = _origins([h[2] for h in hinges])
 
+    ball_a = model.eq_obj1id[ball_ids]
+    ball_anchor_local = model.eq_data[ball_ids][:, CONNECT_ANCHOR_BODY_A]
+    ball_pos_a = data.xpos[ball_a].copy()
+    ball_mat_a = data.xmat[ball_a].reshape(-1, 3, 3).copy()
+    ball_origin = _origins([b[2] for b in balls])
+
     def moments() -> np.ndarray:
         # Welds: rotational rows to a couple, plus the anchor's lever arm.
         quat = _quat_mul(weld_quat_a, weld_data[:, RELPOSE_ROTATION])
@@ -231,10 +242,15 @@ def capture_wrenches(
         )
         hinge_origin_world = _world_points(hinge_pos_a, hinge_mat_a, hinge_origin, hinge_pos_a)
         hinge_torque = np.cross(anchors - hinge_origin_world[:, None, :], hinge_rows).sum(axis=1)
-        return np.concatenate((weld_torque, hinge_torque))
+        # Balls: the moment of the one point force about connector A's origin.
+        ball_anchor = ball_pos_a + np.einsum("bij,bj->bi", ball_mat_a, ball_anchor_local)
+        ball_origin_world = _world_points(ball_pos_a, ball_mat_a, ball_origin, ball_anchor)
+        ball_torque = np.cross(ball_anchor - ball_origin_world, ball_rows)
+        return np.concatenate((weld_torque, hinge_torque, ball_torque))
 
     index = {w[0]: row for row, w in enumerate(welds)}
     index.update({h[0]: weld_count + row for row, h in enumerate(hinges)})
+    index.update({b[0]: weld_count + hinge_count + row for row, b in enumerate(balls)})
     return WrenchTable(index, _Batch(forces, moments))
 
 

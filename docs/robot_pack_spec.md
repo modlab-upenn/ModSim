@@ -17,14 +17,15 @@ Implemented now are the strict split-document loader and schema, authoring and
 simulation validation profiles, deterministic new-directory export,
 transactional in-place save, URDF-to-draft-pack import, Studio editor surfaces,
 backend-neutral fixed/compliant/hinge connection semantics, fixed dock/undock
-execution under the mock backend, and fixed plus hinge constraints under the
-optional MuJoCo backend.
+execution under the mock backend, fixed plus hinge constraints under the
+optional MuJoCo backend, and point-to-surface connectors (schema, validation,
+and runtime semantics on the mock backend; see `docs/continuous_docking.md`).
 
 Still deferred are the Isaac Sim adapter, capability execution, actuator and
 transmission catalogs, position/velocity command implementations,
 validator-level cross-checking of authored source names against referenced
 URDF files, complete backend-mapping resolution in MuJoCo, and simulation
-support for compliant, `ball`, and `custom` connections. The runtime now
+support for compliant, `ball`, and `custom` connections in any backend. The runtime now
 accepts backend-neutral bounded joint commands, and MuJoCo implements the
 `effort` mode used by the physical SMORES-EP and one-plane M-Blocks
 demonstrations.
@@ -261,6 +262,11 @@ Module rules:
 - A capability's required connector types must be present on the advertising
   module.
 - A connector needs `frame`, `local_pose`, or both.
+- `max_timestep_s` (optional, positive, omitted when null) is the largest
+  physics timestep at which the module type's simulation assets behave as
+  authored, for example because a solver time constant in its MJCF must stay
+  at least twice the step. A session whose backend steps more coarsely warns
+  (`backends.md`). FreeSN's strut declares 0.001 s (`freesn.md`).
 
 Joint types are `fixed`, `revolute`, `continuous`, `prismatic`, `floating`, and
 `planar`. Revolute, continuous, prismatic, and planar joints require a unit
@@ -330,6 +336,19 @@ description, so omitting it is identical to the defaults shown above:
   or a failed dock.
 - `break_force_n` releases the connection when the measured constraint force
   exceeds it. Null means the connection never breaks under load.
+- `break_limits` (optional) releases the connection when one axis of the
+  measured wrench exceeds its limit. It uses the `limits` field names plus
+  `max_torsion_moment_nm`. Unlike `limits`, which is descriptive datasheet
+  data and never breaks a connection, `break_limits` is consumed by the
+  runtime. `max_normal_force_n` there limits tension (pull-off) only;
+  compression never breaks a connection. Moment limits require a backend
+  that reports constraint moments.
+- `magnet_release_height_m` (optional, point connector types only) is an
+  **interim** release rule. A connection is released once the point side's
+  magnet height, read from its connector's `magnet_height_joint`, exceeds
+  it, and a dock is refused while it does. It stands in for the magnet force
+  curve F(h), which replaces it in Phase 5 (`continuous_docking.md` §8.2).
+  FreeSN declares 3 mm.
 
 `docs/docking_semantics.md` describes how the runtime evaluates these fields.
 The optional `metadata` and `docking_policy` mappings are independent: custom
@@ -375,9 +394,114 @@ non-compliant constraint.
 
 The backend-neutral runtime and simulation-validation profile support hinge
 intent. Backend support remains adapter-specific: MuJoCo executes it, while
-the mock backend explicitly refuses it. `ball` and `custom` values may still be
-recorded during authoring, but the simulation profile reports them as
-unsupported because their required parameters are not yet modeled.
+the mock backend explicitly refuses it.
+
+A ball connection names its pivot in connector A's frame:
+
+```yaml
+physical_connection:
+  constraint: ball
+  ball:
+    anchor_m: [0.0, 0.0, 0.0]
+```
+
+`ball:` may be omitted while authoring, but the simulation profile then reports
+the ball as unsupported. No backend executes `ball` yet: the mock refuses it.
+`custom` may be recorded during authoring, and the simulation profile reports it
+as unsupported because its parameters are not modelled.
+
+`limits` also accepts `max_torsion_moment_nm`. It is optional and, unlike the
+other three limits, not a simulation-profile completeness requirement.
+
+### Surface connectors
+
+A connector type is a point connector unless it declares
+`interface: surface`. A surface connector mates with point connectors anywhere
+on an analytic surface, and several point connectors can share it:
+
+```yaml
+connector_types:
+  shell:
+    interface: surface
+    gender: genderless
+    compatible_with: [magnet]
+    allowed_orientations: {mode: continuous, values_rad: []}
+    surface:
+      shape: sphere                 # the only shape in format 0.1
+      center_m: [0.0, 0.0, 0.0]     # in the connector frame
+      radius_m: 0.06
+      capacity: 12
+      min_separation_rad: 1.0471975511965976
+    physical_connection:
+      constraint: fixed
+  magnet:
+    compatible_with: [shell]
+    allowed_orientations: {mode: continuous, values_rad: []}
+    physical_connection:
+      constraint: fixed
+      surface_realizations: [driven_fixed, ball, static_fixed]
+```
+
+`surface` is required with `interface: surface` and forbidden otherwise. For a
+surface pair, `acceptance_region.position_tolerance_m` bounds the seat gap and
+`orientation_tolerance_rad` bounds tilt from the surface normal.
+
+**On a pair that includes a surface connector, `physical_connection.constraint`
+must be `fixed`.** The constraint that actually runs is chosen at commit from
+`surface_realizations`, in order, among those the backend supports, and is
+recorded on the commit event; so `constraint: fixed` next to a `ball`
+realisation is not a contradiction. `surface_realizations` is allowed only with
+`constraint: fixed`; values are `driven_fixed`, `ball`, `static_fixed` and the
+reserved `physical`. A pair that declares no list is realised as
+`static_fixed`. When both types declare a list, the lists must be identical.
+
+Validation rules for surface connectors:
+
+| Code | Severity | Rule |
+|---|---|---|
+| `connector.surface_orientation_discrete` | error | a surface type's `allowed_orientations` must be continuous or omitted |
+| `connector.surface_pair_invalid` | error | two surface types cannot be compatible |
+| `connector.surface_constraint_invalid` | error | a surface pair must author `constraint: fixed` |
+| `connector.surface_realizations_conflict` | error | two declared lists differ |
+| `connector.surface_realizations_unused` | completeness | a list on a type with no surface partner |
+| `connector.surface_realization_unsupported` | completeness | `physical` is listed |
+| `connector.surface_not_on_root_link` | completeness | the mock backend cannot place a surface connector off the root link |
+| `connector.magnet_height_joint_invalid` | error | not a prismatic joint of the module |
+| `connector.magnet_release_on_surface` | error | a surface type declares `magnet_release_height_m` |
+| `connector.magnet_release_without_height_joint` | completeness | a connector's type declares `magnet_release_height_m`, but the connector declares no `magnet_height_joint` |
+| `connector.surface_drive_joint_invalid` | error | not a revolute or continuous joint of the module |
+
+"Completeness" issues are warnings in the authoring profile and errors in the
+simulation profile.
+
+Point connector instances may declare surface-related fields:
+
+```yaml
+connectors:
+  - id: upper
+    connector_type: magnet
+    parent_link: strut_body
+    local_pose: {xyz_m: [0.0, 0.0, 0.03], rpy_rad: [0.0, 0.0, 0.0]}
+    docking_axis: [0.0, 0.0, 1.0]
+    magnet_height_joint: lift_upper   # prismatic; h = offset - joint position
+    magnet_height_offset_m: 0.0
+    surface_contact_links: [strut_body, wheel_left, wheel_right]
+    surface_drive:
+      model: differential
+      left_joint: wheel_left
+      right_joint: wheel_right
+      wheel_radius_m: 0.01
+      track_m: 0.056
+```
+
+`surface_contact_links` names the links of the module that touch a mated
+surface. For a `driven_fixed` connection the runtime asks the backend not to
+collide each of them with the surface link (`backends.md`,
+`extra_contact_exclusions`); other realisations ignore it. Each entry must be a
+link of the module (its root link, a joint's parent or child link, or a
+connector's parent link), or validation reports
+`connector.surface_contact_link_unknown` as an error. `surface_drive` describes how two wheels slide the connector over a
+surface; the runtime does not yet feed it measured wheel rates.
 
 ## Capabilities
 
@@ -495,6 +619,25 @@ original directory if publication fails.
 Both operations produce deterministic YAML for a given model. Canonical writing
 does not preserve comments, anchors, quote choices, or hand formatting.
 
+Fields added to format 0.1 after its first release are written only when they
+differ from their default. A pack that does not use them therefore saves
+exactly as it did before they existed, and builds from before those fields
+can still load it, although their models reject unknown keys. Each model
+lists these fields in `omitted_at_default`. For the continuous-docking fields
+these are:
+
+- `interface` and `surface` on connector types;
+- `ball` and `surface_realizations` on `physical_connection`;
+- `break_limits` and `magnet_release_height_m` on `docking_policy`;
+- `max_torsion_moment_nm` on connector limits; and
+- `magnet_height_joint`, `magnet_height_offset_m`, `surface_contact_links` and
+  `surface_drive` on module connectors.
+
+A pack that sets any of these fields needs a build that knows them. A field
+added to 0.1 later must be listed in the same way, or the format must change
+version. `tests/test_writer.py` checks the generic cube, SMORES-EP and
+M-Blocks packs against the pre-continuous-docking writer's output.
+
 Model attributes and sequence fields are frozen, but keyed catalogs are
 currently shallow-frozen Python dictionaries. Treat loaded models as read-only.
 For programmatic edits, rebuild models through Pydantic validation and run
@@ -549,6 +692,14 @@ the same moving cube to repeat +Y-plane quarter turns as its body orientation
 cycles. They support the two-module primitive and composed twelve-module
 one-plane physics route, but are not a complete three-dimensional M-Blocks edge
 catalog; see `docs/mblocks_3d.md` for the implemented fidelity boundary.
+
+`examples/robot_packs/freesn` is the continuous-docking example: a node with
+a spherical `freesn_shell` surface connector, and a strut with two
+`freesn_magnet` point connectors that each carry `magnet_height_joint`,
+`surface_contact_links`, a differential `surface_drive`, per-axis
+`break_limits` and the interim `magnet_release_height_m`. It was imported from
+Onshape URDFs with `modsim pack init` and has a primitive-contact MuJoCo asset;
+see `docs/freesn.md` for its derivations and known gaps.
 
 Do not add proprietary or redistribution-restricted CAD, URDF, or mesh assets
 to the repository until their distribution terms are confirmed. The included

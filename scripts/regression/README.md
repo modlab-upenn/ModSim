@@ -25,6 +25,8 @@ Useful environment variables:
 - `ONLY='^demo_smores'` runs a subset of cases.
 - `SKIP_STATIC=1` skips lint, type checks and pytest.
 - `OUT=dir` keeps the results somewhere specific.
+- `ADDED_DEFAULTS=0` compares the fields continuous docking added as well
+  (below). They are allowed at their defaults unless this is set.
 
 ## How each case runs
 
@@ -40,7 +42,10 @@ Useful environment variables:
     same Qt-free `RuntimeInspectorRunner` the GUI worker uses drives the demo.
     Inspector frames are published on a fixed simulated-time cadence.
   - Other CLI commands: `pack`, `views`, `dock`, headless `run`.
-  - Example scripts.
+  - Example scripts. Each side runs its own copy of the script, from its own
+    `examples/`, because a script may call APIs that changed between the two
+    (the scaling benchmark calls a private session method whose signature
+    continuous docking changed).
 
 ## What is compared
 
@@ -53,7 +58,17 @@ Useful environment variables:
 | `snapshot.json`, `result.json` | Planner snapshots and scaling-benchmark results. |
 
 Wall-clock fields (`planning_ms` and the scaling script's timing columns) are
-the only things ignored. On a difference, the report names the first differing
+the only things ignored, apart from the fields continuous docking added.
+
+**Fields continuous docking added.** A baseline from before continuous docking
+(for example `654b35c`) does not record `DockCommitted`'s `alignment`,
+`attachment`, `nominal_alignment_withheld` and `realization`, nor the
+`surface_slots_occupied` metric. `added_fields.py` lists them with their
+defaults. With `compare_runs.py --allow-added-defaults`, which
+`check_refactor.sh` passes unless `ADDED_DEFAULTS=0`, each one is first checked
+to hold its default and only then dropped, on both sides. A non-default value
+is reported as a difference (`added field not at its default`), so the filter
+hides a field's presence, never a change in behaviour. On a difference, the report names the first differing
 line of the trace, or the JSON path, for example
 `$.view.nodes[1].world_orientation_wxyz[1]`.
 

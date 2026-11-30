@@ -13,7 +13,13 @@
     "tests/test_mujoco_welds.py",
     "tests/test_backend_neutral_config.py",
     "tests/test_mujoco_pool_allocation.py",
-    "tests/test_mujoco_wrenches.py"
+    "tests/test_mujoco_wrenches.py",
+    "tests/test_mujoco_surface_docking.py",
+    "tests/test_mujoco_balls.py",
+    "tests/test_freesn_demos.py",
+    "tests/test_freesn_gravity.py",
+    "tests/test_mujoco_fixed_placement.py",
+    "tests/test_freesn_contacts.py"
   ],
   "pythonVersion": "3.11",
   "typeCheckingMode": "standard",

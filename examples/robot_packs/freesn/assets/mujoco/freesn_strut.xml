@@ -1,0 +1,154 @@
+<mujoco model="freesn_strut">
+  <!--
+    FreeSN strut for MuJoCo. The Onshape meshes are visual only; contact uses
+    primitives measured from them and from the URDF (docs/freesn.md):
+
+    * four wheels: cylinders of radius 10 mm (20 mm wheels, both papers) and
+      half-width 3 mm, centred on the URDF wheel joints at y = +-28 mm,
+      z = +-29.3348 mm, each about its own tilted joint axis. With the strut
+      seated, each rim touches its node's 60 mm shell at y = +-24 mm;
+    * four casters: spheres of radius 4 mm (8 mm caster balls, both papers)
+      at x = +-26 mm, z = +-35.01 mm, fitted to the strut_body mesh. Their
+      collision bits (contype 5, conaffinity 4) keep them off node shells
+      (contype 3, conaffinity 2) while they still touch the floor and other
+      struts: fore and aft of the wheels, one always leads a sweep and would
+      otherwise block a free end swinging onto a second node (docs/freesn.md);
+    * the body: a cylinder of radius 36 mm and half-height 15 mm inscribed in
+      the 44 mm to 28 mm bicone, for contact between struts. It stays at
+      least 26 mm clear of a seated node's shell.
+
+    The magnet arrays carry no collision geometry: the magnetic hold is the
+    runtime connection, and their touching faces would otherwise press on the
+    shell at h = 0.
+
+    Wheel joints are continuous (unlimited hinges) about the pack URDF's axes,
+    which point so that a positive rate drives the strut along +x (T-RO Fig. 7
+    and Eq. 7). Wheel names follow T-RO's left and right, seen in
+    the attachment frame (x the strut's +x, z the shell's outward normal):
+    the left wheel is on the strut's -y at the upper end and +y at the lower
+    end. The Onshape export had them mirrored.
+
+    Each worm-gear drive is driven by a bounded effort, and its damping is
+    the motor's speed-torque line, so the steady rate is net effort over
+    damping. The wheels: 2.094e-4 N m over 1e-4 N m s is the 20 RPM no-load
+    rated speed (2.094 rad/s). The lifts: 87 N, of the order of the 79 to
+    160 N magnet pull they work against, less a 20 N friction loss, over
+    77011.494 N s/m is the T-RO 0.87 mm/s lift rate.
+
+    A lift's worm gear cannot be back-driven. The friction loss models that:
+    20 N is far above any gravity load on the 55 g magnet array (0.54 N) and
+    well below the drive's 87 N. MuJoCo's friction loss is a soft constraint
+    that creeps under a load below its limit, at the load over b/R. Its
+    solver settings (time constant 2 ms, impedance 0.9999) and the 1 kg
+    armature, the worm gear's reflected inertia, make that creep under
+    0.1 um/s. With the defaults a hanging array would creep 10 mm/s.
+
+    Positive lift protrudes the magnets toward their node, so the magnet
+    height is h = -q, within the papers' [-15, 10] mm. The Onshape export had
+    both the lift and the wheel axes the other way; the pack's URDF and this
+    file are corrected (docs/freesn.md).
+    The URDF's empty "root" link is left out: strut_body is the root link.
+  -->
+  <compiler angle="radian" meshdir="../meshes/freesn_strut/meshes" />
+
+  <asset>
+    <material name="body_material" rgba="0.820 0.820 0.839 1" metallic="0.2" roughness="0.5" />
+    <material name="magnet_material" rgba="0.451 0.400 0.349 1" metallic="0.7" roughness="0.3" />
+    <material name="wheel_material" rgba="0.200 0.698 0.251 1" roughness="0.8" />
+    <mesh name="strut_body_mesh" file="strut_body.stl" />
+    <mesh name="magnet_array_upper_mesh" file="magnet_array_upper.stl" />
+    <mesh name="magnet_array_lower_mesh" file="magnet_array_lower.stl" />
+    <mesh name="wheel_upper_right_mesh" file="wheel_upper_right.stl" />
+    <mesh name="wheel_upper_left_mesh" file="wheel_upper_left.stl" />
+    <mesh name="wheel_lower_right_mesh" file="wheel_lower_right.stl" />
+    <mesh name="wheel_lower_left_mesh" file="wheel_lower_left.stl" />
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" />
+    </default>
+    <default class="collision">
+      <geom contype="1" conaffinity="1" condim="3" group="3" density="0"
+            friction="0.8 0.005 0.0001" rgba="0.22 0.50 0.82 0.25" />
+    </default>
+    <default class="wheel">
+      <joint type="hinge" limited="false" damping="0.0001" />
+    </default>
+    <default class="lift">
+      <joint type="slide" limited="true" range="-0.01 0.015" damping="77011.494"
+             frictionloss="20" armature="1" solreffriction="0.002 1"
+             solimpfriction="0.9999 0.9999 0.001" />
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="strut_body">
+      <inertial pos="0 0 0" mass="0.300001"
+                diaginertia="0.000184418 0.000193192 0.000281748" />
+      <geom name="strut_body_visual" class="visual" mesh="strut_body_mesh"
+            material="body_material" />
+      <geom name="strut_body_core" class="collision" type="cylinder" size="0.036 0.015" />
+      <geom name="caster_upper_front" class="collision" type="sphere" size="0.004" contype="5" conaffinity="4"
+            pos="0.026 0 0.03501" />
+      <geom name="caster_upper_back" class="collision" type="sphere" size="0.004" contype="5" conaffinity="4"
+            pos="-0.026 0 0.03501" />
+      <geom name="caster_lower_front" class="collision" type="sphere" size="0.004" contype="5" conaffinity="4"
+            pos="0.026 0 -0.03501" />
+      <geom name="caster_lower_back" class="collision" type="sphere" size="0.004" contype="5" conaffinity="4"
+            pos="-0.026 0 -0.03501" />
+
+      <body name="magnet_array_upper" pos="0 0 0.0244909">
+        <joint name="dof_lift_upper" class="lift" axis="0 0 1" />
+        <inertial pos="0 0 0.00233191" mass="0.0549998"
+                  diaginertia="5.86835e-06 8.69472e-06 1.30092e-05" />
+        <geom name="magnet_array_upper_visual" class="visual" mesh="magnet_array_upper_mesh"
+              material="magnet_material" pos="0 0 -0.0244909" />
+      </body>
+      <body name="magnet_array_lower" pos="0 0 -0.0244909">
+        <joint name="dof_lift_lower" class="lift" axis="0 0 -1" />
+        <inertial pos="0 0 -0.00233191" mass="0.0549998"
+                  diaginertia="5.86835e-06 8.69472e-06 1.30092e-05" />
+        <geom name="magnet_array_lower_visual" class="visual" mesh="magnet_array_lower_mesh"
+              material="magnet_material" pos="0 0 0.0244909" />
+      </body>
+
+      <body name="wheel_upper_right" pos="0 0.028 0.0293348">
+        <joint name="dof_wheel_upper_right" class="wheel" axis="0 -0.916515 -0.4" />
+        <inertial pos="0 0 0" mass="0.005"
+                  fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 4.03267e-08" />
+        <geom name="wheel_upper_right_visual" class="visual" mesh="wheel_upper_right_mesh"
+              material="wheel_material" pos="0 -0.028 -0.0293348" />
+        <geom name="wheel_upper_right_collision" class="collision" type="cylinder"
+              size="0.01 0.003" zaxis="0 -0.916515 -0.4" />
+      </body>
+      <body name="wheel_upper_left" pos="0 -0.028 0.0293348">
+        <joint name="dof_wheel_upper_left" class="wheel" axis="0 -0.916515 0.4" />
+        <inertial pos="0 0 0" mass="0.005"
+                  fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 -4.03267e-08" />
+        <geom name="wheel_upper_left_visual" class="visual" mesh="wheel_upper_left_mesh"
+              material="wheel_material" pos="0 0.028 -0.0293348" />
+        <geom name="wheel_upper_left_collision" class="collision" type="cylinder"
+              size="0.01 0.003" zaxis="0 -0.916515 0.4" />
+      </body>
+      <body name="wheel_lower_right" pos="0 -0.028 -0.0293348">
+        <joint name="dof_wheel_lower_right" class="wheel" axis="0 0.916515 0.4" />
+        <inertial pos="0 0 0" mass="0.005"
+                  fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 4.03267e-08" />
+        <geom name="wheel_lower_right_visual" class="visual" mesh="wheel_lower_right_mesh"
+              material="wheel_material" pos="0 0.028 0.0293348" />
+        <geom name="wheel_lower_right_collision" class="collision" type="cylinder"
+              size="0.01 0.003" zaxis="0 0.916515 0.4" />
+      </body>
+      <body name="wheel_lower_left" pos="0 0.028 -0.0293348">
+        <joint name="dof_wheel_lower_left" class="wheel" axis="0 0.916515 -0.4" />
+        <inertial pos="0 0 0" mass="0.005"
+                  fullinertia="1.4e-07 2.324e-07 1.576e-07 0 0 -4.03267e-08" />
+        <geom name="wheel_lower_left_visual" class="visual" mesh="wheel_lower_left_mesh"
+              material="wheel_material" pos="0 -0.028 0.0293348" />
+        <geom name="wheel_lower_left_collision" class="collision" type="cylinder"
+              size="0.01 0.003" zaxis="0 0.916515 -0.4" />
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

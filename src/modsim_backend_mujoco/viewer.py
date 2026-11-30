@@ -239,7 +239,9 @@ def _managed_passive_viewer(
     exposes no join operation, so retain the Python threads created during
     this launch, while excluding pre-existing runtime/control threads. ModSim
     launches its one viewer from the sole simulation owner. On macOS mjpython
-    owns the existing UI thread, which must not be joined here.
+    owns the existing UI thread, which must not be joined here; instead this
+    waits until that thread has released the viewer (``_mjpython_busy``), so
+    the next viewer can open.
     """
     existing_threads = set(enumerate_threads())
     try:
@@ -253,8 +255,12 @@ def _managed_passive_viewer(
         if "mjpython" in str(error):
             raise BackendError(MACOS_HINT) from error
         raise
+    # Under mjpython the UI thread is foreign to Python and appears as a dummy
+    # thread, which cannot be joined; only join threads Python created.
     viewer_threads = tuple(
-        thread for thread in enumerate_threads() if thread not in existing_threads
+        thread
+        for thread in enumerate_threads()
+        if thread not in existing_threads and type(thread).__name__ != "_DummyThread"
     )
     try:
         with handle as viewer:
@@ -263,8 +269,27 @@ def _managed_passive_viewer(
         deadline = time.monotonic() + _VIEWER_CLOSE_TIMEOUT_S
         for thread in viewer_threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
-        if any(thread.is_alive() for thread in viewer_threads):
+        while _mjpython_busy() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if any(thread.is_alive() for thread in viewer_threads) or _mjpython_busy():
             raise BackendError("MuJoCo viewer did not finish shutting down within 3 seconds")
+
+
+def _mjpython_busy() -> bool:
+    """Whether mjpython's UI thread still owns a viewer (macOS; always False elsewhere).
+
+    mjpython allows one passive viewer at a time and frees the slot only once
+    its UI thread has torn the window down, after ``Handle.close()`` returns.
+    Until then a new ``launch_passive`` fails with "another MuJoCo viewer is
+    already open", so a script that opens viewers one after another must wait
+    for it. The launcher has no public signal, and ``Handle.is_running()`` turns
+    false as soon as the close is requested, so this reads the launcher's own
+    state, and treats anything it does not recognise as free.
+    """
+    launcher = getattr(mujoco.viewer, "_MJPYTHON", None)
+    if launcher is None:
+        return False
+    return bool(getattr(launcher, "_busy", False)) or getattr(launcher, "_task", None) is not None
 
 
 def _wait_until(target_s: float, stop_requested: StopPredicate) -> bool:

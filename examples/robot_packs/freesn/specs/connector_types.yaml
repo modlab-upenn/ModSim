@@ -1,0 +1,93 @@
+schema_version: '0.1'
+connector_types:
+  freesn_shell:
+    name: FreeSN steel shell
+    active: false
+    gender: genderless
+    compatible_with:
+      - freesn_magnet
+    allowed_orientations:
+      mode: continuous
+      values_rad: []
+    acceptance_region:
+      shape: sphere
+      position_tolerance_m: 0.003
+      orientation_tolerance_rad: 0.1
+      max_relative_velocity_m_s: 0.05
+    physical_connection:
+      constraint: fixed
+      compliance: null
+      hinge: null
+    limits:
+      max_normal_force_n: 79.0
+      max_shear_force_n: 49.0
+      max_bending_moment_nm: 1.6
+      max_torsion_moment_nm: 1.3
+    supports_undocking: true
+    docking_policy:
+      auto_latch: true
+      alignment: nominal
+      redock_cooldown_s: null
+      break_force_n: null
+    interface: surface
+    surface:
+      shape: sphere
+      center_m:
+        - 0.0
+        - 0.0
+        - 0.0
+      radius_m: 0.06
+      capacity: 12
+      min_separation_rad: 1.012
+    metadata:
+      material: 0.8 mm steel shell, 120 mm diameter
+      capacity_source: 'ICRA 2022 and T-RO 2023: 12 struts per node'
+      separation_source: 'both papers: the minimum central angle is just under 60 degrees; 1.012 rad (58
+        degrees) admits an equilateral triangle (continuous_docking.md 14.1)'
+      limits_note: descriptive; the magnet type's break_limits govern
+  freesn_magnet:
+    name: FreeSN freeform magnet connector
+    active: true
+    gender: genderless
+    compatible_with:
+      - freesn_shell
+    allowed_orientations:
+      mode: continuous
+      values_rad: []
+    acceptance_region:
+      shape: sphere
+      position_tolerance_m: 0.003
+      orientation_tolerance_rad: 0.1
+      max_relative_velocity_m_s: 0.05
+    physical_connection:
+      constraint: fixed
+      compliance: null
+      hinge: null
+      surface_realizations:
+        - driven_fixed
+        - static_fixed
+    limits:
+      max_normal_force_n: 79.0
+      max_shear_force_n: 49.0
+      max_bending_moment_nm: 1.6
+      max_torsion_moment_nm: 1.3
+    supports_undocking: true
+    docking_policy:
+      auto_latch: true
+      alignment: nominal
+      redock_cooldown_s: 0.2
+      break_force_n: null
+      break_limits:
+        max_normal_force_n: 79.0
+        max_shear_force_n: 49.0
+        max_bending_moment_nm: 1.6
+        max_torsion_moment_nm: 1.3
+      magnet_release_height_m: 0.003
+    metadata:
+      mechanism: eight N52 magnets on a lift; worm-gear differential drive
+      realizations_note: 'ball is left out: a free ball would let a strut swing about the node under gravity,
+        which the non-back-drivable worm-gear wheels prevent'
+      break_limits_source: 'T-RO 2023: 79 N normal seated on the wheels, 49 N shear (side), 1.6 N m bending
+        (front), 1.3 N m torsion (continuous_docking.md 14.1)'
+      release_source: 'ICRA 2022: a connector can be pulled off once its magnet height exceeds 3 mm; interim
+        until F(h) (continuous_docking.md 8.2)'
