@@ -343,7 +343,7 @@ the structure and the identity orientation.
 
 ## Demos
 
-`examples/scenarios/freesn_demos.py` runs four scenes on MuJoCo with
+`examples/scenarios/freesn_demos.py` runs five scenes on MuJoCo with
 gravity off (the modules float on free joints, and there is no floor). Poses,
 fixed placements and initial twists are set only at initialisation; after
 that every motion comes from physics and wheel and lift commands.
@@ -353,14 +353,15 @@ python examples/scenarios/freesn_demos.py node
 python examples/scenarios/freesn_demos.py triangle
 python examples/scenarios/freesn_demos.py close
 python examples/scenarios/freesn_demos.py approach
+python examples/scenarios/freesn_demos.py cube
 mjpython examples/scenarios/freesn_demos.py close --view   # macOS viewer
 ```
 
 `--pace` sets the viewer's wall seconds per simulated second. The default is
 real time, and ten times slower for the 80 mm/s approaches. The overlay names
 the run. When a run ends, its window holds the final state until you close
-it. `approach` runs three scenes, each in its own window in turn, and prints
-each run's results before its window holds.
+it. `approach` runs three scenes and `cube` two, each in its own window in
+turn, and each prints a run's results before its window holds.
 
 - **`node`**: one node and two struts. Both dock as `driven_fixed`, snapped
   to nominal. Strut 0 drives forward at full wheel effort for 1 s, about
@@ -403,6 +404,102 @@ each run's results before its window holds.
     off the shell: inside the seat tolerance, with its wheels clear. It is
     refused on all 155 steps inside the tolerances, touches nothing, and
     never latches.
+- **`cube`**: eight nodes and twelve struts on a cube's edges, after ICRA 2022
+  Fig. 5(a), docked at time zero (below).
+
+### Cube
+
+Eight nodes sit at the corners of a cube with edge 2D = 187 mm. Twelve struts
+lie on its edges, each on the line between its two node centres, so each
+node holds three struts 90° apart. All 24 connections dock as `driven_fixed`
+at time zero. The scene asks for 24 welds in its connection budget, more
+than MuJoCo's default 16. The cube moves in two runs, each from a fresh
+cube, because the vertical struts must start pointing one way for the shear
+and another for the twist (below):
+
+- **Shear:** the four vertical struts roll at both ends, so the top face moves
+  sideways along +x relative to the bottom. The shear angle goes to 15° and
+  back.
+- **Twist:** the top face turns 10° about the vertical axis relative to the
+  bottom, and back.
+
+**Deriving the slides.** A shape parameter s, the shear or the twist angle,
+gives every node's centre. For the shear, a top node is its bottom node plus
+2D (sin s, 0, cos s). For the twist, the top face's corners turn by s about
+the vertical axis through the face centre. The top face drops to
+h = √((2D)² − c²), where c is the chord each corner moves, so the vertical
+edges keep their length.
+
+The nodes only translate. A node is a sphere, so its orientation is
+invisible, and holding it fixed is what makes both motions drivable (below).
+Each strut lies on its edge, so its axis follows from its two nodes. Its x
+axis follows a rule:
+- for a vertical strut, the direction its axis is tilting, d(axis)/ds;
+- for a face strut, horizontal: the unit vector along vertical × axis.
+
+At each end, the outward normal n and the attachment x are then known in the
+node's frame as functions of s. Per unit of s:
+
+| Rate | Formula | Meaning |
+|---|---|---|
+| turn | n′ · x | how fast the attachment moves along +x, forward |
+| side | n′ · (n × x) | how fast it moves sideways, which a differential drive cannot do: it must be 0 |
+| spin | x′ · (n × x) | rotation about the outward normal |
+
+The drive's inverse, T-RO Eq. 7, turns these into wheel rates. With
+ρ = √(R² − (l_w/2)²), r the wheel radius and l_w the track:
+
+- left + right = 2ρ · turn / r;
+- right − left = l_w · spin / r;
+- both multiplied by ds/dt.
+
+A wheel's steady rate is effort over damping, so each wheel's effort is
+1e-4 N·m·s times its rate. Each step sets those efforts from the desired
+s(t) = S (1 − cos 2πt/T) / 2, which goes from 0 to the amplitude S and back
+over T. The slides then follow the wheels' measured rates
+(`drive_surface_slide_from_wheels`). Only wheel commands move anything after
+time zero. T is set so ds/dt peaks at 0.25 rad/s: 3.3 s for the shear and
+2.2 s for the twist. The wheels then peak at 1.4 and 1.6 rad/s, under the
+rated 2.09 rad/s.
+
+- **Shear.** Each vertical strut tilts in the x–z plane, so its x is the
+  world x throughout. Its bottom end turns at +1 and its top end at −1 per
+  radian of shear: equal and opposite rates, with no spin. The face struts
+  do not move.
+- **Twist.** Each top-face strut turns at ±1 per radian about its two nodes,
+  with no spin. Each vertical strut tilts at 1/√2 per radian at first (its
+  top corner moves at 2D/√2 per radian). Its tilt direction turns with the
+  top face, so it also spins at about 1 rad per radian about its own axis,
+  oppositely at its two ends.
+
+**Why the nodes must not turn.** An end can only roll along x when the
+strut's angular velocity relative to that node, Ω, has no component along x.
+If the top nodes turned with the face at rate ds/dt about the vertical, a
+vertical strut would need Ω · x = 0 at its bottom node and
+(Ω − ṡ ẑ) · x = 0 at its top node. Together these force x to be horizontal,
+and since x ⊥ axis, x points radially, while the edge tilts tangentially.
+Both ends would then move entirely sideways: at 10° the sideways rate is
+11.5 times the forward one, and the ratio grows without bound toward 0°.
+With the nodes only translating, side = 0 at every end at every s:
+`cube_end_rates` checks this to 1e-16 over both strokes. The shear and twist
+need the vertical struts' x axes 45° apart at the corners, which is why they
+run from separate cubes.
+
+**What it shows.**
+
+| | Shear | Twist |
+|---|---|---|
+| Peak angle from the node centres | 14.991° | 9.989° |
+| Peak angle from the wheel odometry | 15.000° | 9.999° |
+| Back at the end | 0.000° | 0.000° |
+| Largest edge-length error | 4 µm | 2 µm |
+| Peak weld force | 0.021 N | 0.028 N |
+| Overloads, undocks, separation clamps | none | none |
+
+The angle is measured in the bottom face's own frame, so the whole cube's
+drift in zero gravity does not count. While the cube moves, the measured
+angle trails the odometry by up to 0.6°. That is the welds' tracking lag:
+about two weld time constants of travel at the peak rate.
 
 ## Tests
 
@@ -412,7 +509,16 @@ each run's results before its window holds.
   grid on the mock.
 - `tests/test_freesn_demos.py`: runs the demos and holds them to the figures
   above, including T-RO Eq. 7 and, for `close` and `approach`, the acceptance
-  tolerances, the realisation and alignment recorded, and the releases.
+  tolerances, the realisation and alignment recorded, and the releases. For
+  `cube`, it checks:
+  - that the derivation asks no end to move sideways, over both strokes;
+  - the turn and spin rates derived above;
+  - the wheel-rate inverse, fed back through the drive model;
+  - every docked connection staying whole, with no overload, undock or
+    clamp;
+  - every edge length to 0.1 mm;
+  - the measured angle against the odometry;
+  - the peak weld force.
 - `tests/test_freesn_contacts.py`: the casters' collision bits, a caster on a
   floor plane, and no contact between a caster and a shell.
 - `tests/test_freesn_gravity.py`: gravity on, a node placed `fixed`

@@ -89,6 +89,11 @@ def approach_demo(demos: ModuleType) -> Any:
     return demos.run_approach_demo()
 
 
+@pytest.fixture(scope="module")
+def cube_demo(demos: ModuleType) -> Any:
+    return demos.run_cube_demo()
+
+
 # ----------------------------------------------------------------------
 # one node, two struts
 # ----------------------------------------------------------------------
@@ -210,6 +215,7 @@ def test_the_command_line_prints_each_demos_summary(
     triangle_demo: Any,
     close_demo: Any,
     approach_demo: Any,
+    cube_demo: Any,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -225,10 +231,18 @@ def test_the_command_line_prints_each_demos_summary(
         return approach_demo
 
     monkeypatch.setattr(demos, "run_approach_demo", approach)
+
+    def cube(**options: Any) -> Any:
+        for run in (cube_demo.shear, cube_demo.twist):
+            options["on_run"](run)
+        return cube_demo
+
+    monkeypatch.setattr(demos, "run_cube_demo", cube)
     demos.main(["node"])
     demos.main(["triangle"])
     demos.main(["close", "--pace", "2"])
     demos.main(["approach"])
+    demos.main(["cube"])
     demos.main(["node", "--view"])  # the viewer itself is replaced; only the hint prints
     output = capsys.readouterr().out
     assert "released node_0/shell<->strut_0/upper" in output
@@ -238,6 +252,8 @@ def test_the_command_line_prints_each_demos_summary(
     assert "released node_b/shell<->strut_0/lower" in output
     assert "at normal (" in output and "never latched" in output
     assert "close it to continue" in output
+    assert "cube shear to 15 deg and back:" in output
+    assert "cube twist to 10 deg and back:" in output
 
 
 # ----------------------------------------------------------------------
@@ -367,3 +383,125 @@ def test_a_viewed_run_holds_its_final_state_until_the_window_is_closed(
     assert viewer.synced == 2, "it kept refreshing until the window closed"
     assert viewer.texts[-1][2] == "slow approach at 10 mm/s"
     assert viewer.texts[-1][3].startswith("finished: close the window")
+
+
+# ----------------------------------------------------------------------
+# cube: eight nodes and twelve struts that shear and twist
+# ----------------------------------------------------------------------
+
+CUBE_EDGE_M = 2 * STRUT_CENTRE_TO_NODE_M
+SHEAR_RAD = math.radians(15.0)
+TWIST_RAD = math.radians(10.0)
+VERTICAL = range(8, 12)
+TOP_FACE = range(4, 8)
+
+
+@pytest.mark.parametrize("mode", ["shear", "twist"])
+def test_every_derived_slide_is_one_a_differential_drive_can_make(
+    demos: ModuleType, mode: str
+) -> None:
+    """No strut end is ever asked to move sideways, at any point of either stroke."""
+    amplitude = SHEAR_RAD if mode == "shear" else TWIST_RAD
+    for step in range(11):
+        s = amplitude * step / 10
+        for strut in range(12):
+            for end in ("upper", "lower"):
+                _, side, _ = demos.cube_end_rates(mode, strut, end, s)
+                assert abs(side) < 1e-9, (mode, strut, end, s)
+
+
+def test_shear_rolls_only_the_vertical_struts_at_equal_and_opposite_rates(
+    demos: ModuleType,
+) -> None:
+    """Each vertical strut turns by the shear angle at both ends, with no spin."""
+    for strut in range(12):
+        for end in ("upper", "lower"):
+            turn, _, spin = demos.cube_end_rates("shear", strut, end, SHEAR_RAD / 2)
+            if strut in VERTICAL:
+                assert abs(turn) == pytest.approx(1.0, abs=1e-9)
+                assert spin == pytest.approx(0.0, abs=1e-9)
+            else:
+                assert (turn, spin) == pytest.approx((0.0, 0.0), abs=1e-9)
+        if strut in VERTICAL:
+            upper = demos.cube_end_rates("shear", strut, "upper", 0.0)[0]
+            lower = demos.cube_end_rates("shear", strut, "lower", 0.0)[0]
+            assert upper == pytest.approx(-lower, abs=1e-9)
+
+
+def test_twist_turns_the_top_face_struts_by_the_twist_and_spins_the_verticals(
+    demos: ModuleType,
+) -> None:
+    """The top face's struts turn about their nodes; the vertical ones tilt and spin."""
+    for strut in range(12):
+        for end in ("upper", "lower"):
+            turn, _, spin = demos.cube_end_rates("twist", strut, end, 0.0)
+            if strut in TOP_FACE:
+                assert abs(turn) == pytest.approx(1.0, abs=1e-9)
+                assert spin == pytest.approx(0.0, abs=1e-9)
+            elif strut in VERTICAL:
+                # At the start the top corner moves tangentially at R_face = L / sqrt 2
+                # per radian, so the edge tilts at 1 / sqrt 2; its tilt direction
+                # turns with the top face, so the strut spins at 1 about its axis.
+                assert abs(turn) == pytest.approx(1 / math.sqrt(2), abs=1e-6)
+                assert abs(spin) == pytest.approx(1.0, abs=1e-6)
+            else:
+                assert (turn, spin) == pytest.approx((0.0, 0.0), abs=1e-9)
+
+
+def test_the_wheel_rates_invert_the_drive_model(demos: ModuleType) -> None:
+    """The cube's wheel commands, fed back through T-RO Eq. 7, give the asked-for slide."""
+    from modsim.robot_packs import RobotPackLoader
+    from modsim.runtime.surface_slide import differential_slide_command
+
+    pack = RobotPackLoader().load(ROOT / "examples/robot_packs/freesn").pack
+    strut = pack.hardware_catalog.module_types["freesn_strut"]
+    drive = next(c.surface_drive for c in strut.connectors if c.id == "upper")
+    assert drive is not None
+    for turn, spin in ((0.2, 0.0), (0.0, 0.3), (-0.1, 0.25)):
+        left, right = demos.wheel_rates_for(turn, spin)
+        command = differential_slide_command(drive, left, right, sphere_radius_m=SHELL_RADIUS_M)
+        assert command.tangential_velocity_m_s == pytest.approx((SHELL_RADIUS_M * turn, 0.0))
+        assert command.spin_rate_rad_s == pytest.approx(spin)
+
+
+@pytest.mark.parametrize("mode", ["shear", "twist"])
+def test_the_cube_docks_whole_and_stays_whole(cube_demo: Any, mode: str) -> None:
+    run = getattr(cube_demo, mode)
+    assert len(run.docked) == 24
+    assert {e.realization for e in run.docked} == {SurfaceRealization.DRIVEN_FIXED}
+    assert run.driven == (8 if mode == "shear" else 16)
+    assert run.releases == 0, "no overload and no undock"
+    assert run.clamps == 0, "no separation clamp"
+    assert run.connections_at_end == 24
+    assert run.max_wheel_rate_rad_s < WHEEL_RATED_RAD_S
+
+
+@pytest.mark.parametrize("mode", ["shear", "twist"])
+def test_every_edge_keeps_its_length_to_a_tenth_of_a_millimetre(cube_demo: Any, mode: str) -> None:
+    assert getattr(cube_demo, mode).max_edge_error_m < 1e-4
+
+
+@pytest.mark.parametrize(("mode", "amplitude"), [("shear", SHEAR_RAD), ("twist", TWIST_RAD)])
+def test_the_measured_angle_follows_the_commanded_slides(
+    cube_demo: Any, mode: str, amplitude: float
+) -> None:
+    """Measured from the node centres, against the wheel odometry the slides follow.
+
+    The peak and the return agree to a hundredth of a degree. While moving,
+    the welds trail their slide targets by about two time constants, which at
+    the peak rate of 0.25 rad/s is about 0.6 deg.
+    """
+    run = getattr(cube_demo, mode)
+    assert run.peak_odometry_rad == pytest.approx(amplitude, abs=math.radians(0.01))
+    assert run.peak_angle_rad == pytest.approx(run.peak_odometry_rad, abs=math.radians(0.05))
+    assert run.final_angle_rad == pytest.approx(0.0, abs=math.radians(0.01))
+    assert run.max_angle_error_rad < math.radians(1.0)
+
+
+@pytest.mark.parametrize("mode", ["shear", "twist"])
+def test_the_peak_weld_force_is_reported_and_far_below_the_limits(
+    cube_demo: Any, mode: str
+) -> None:
+    run = getattr(cube_demo, mode)
+    assert 0.0 < run.peak_force_n < SMALLEST_FORCE_LIMIT_N / 100
+    assert run.peak_moment_nm < SMALLEST_MOMENT_LIMIT_NM / 100
