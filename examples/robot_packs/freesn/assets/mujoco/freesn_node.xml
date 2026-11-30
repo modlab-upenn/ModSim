@@ -6,6 +6,13 @@
     the same sphere. Mass and inertia are the URDF's (310 g, T-RO). The
     URDF's empty "root" link is left out: the module's root link is the shell
     body itself, which carries the surface connector (docs/freesn.md).
+
+    Collision bits: the shell has contype 3 and conaffinity 2, so it touches
+    the floor, other shells and every ordinary (1, 1) geom, but not the
+    struts' casters (contype 5, conaffinity 4). A caster is a ball transfer
+    unit for rolling on the floor and on other struts; on a node it is ignored,
+    so a strut's leading caster does not block its free end sweeping onto a
+    second node (docs/freesn.md).
   -->
   <compiler angle="radian" meshdir="../meshes/freesn_node/meshes" />
 
@@ -30,7 +37,8 @@
                 diaginertia="0.000734168 0.000734168 0.000734168" />
       <geom name="node_shell_visual" class="visual" mesh="node_shell_mesh"
             material="shell_material" />
-      <geom name="node_shell_collision" class="collision" type="sphere" size="0.06" />
+      <geom name="node_shell_collision" class="collision" type="sphere" size="0.06"
+            contype="3" conaffinity="2" />
     </body>
   </worldbody>
 </mujoco>

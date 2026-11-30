@@ -1450,6 +1450,10 @@ it.
     baseline.** `scripts/regression/` drops the fields this branch added
     once each is checked to hold its default, and runs each side's own copy
     of a script case (`scripts/regression/README.md`).
+14. **The casters do not collide with node shells.** On any sweep one caster
+    leads and would block a free end swinging onto a second node. Their
+    collision bits keep them off node shells, still touching the floor and
+    other struts (`freesn.md`, MuJoCo model).
 
 **Existing tests changed:**
 

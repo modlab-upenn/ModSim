@@ -201,10 +201,28 @@ visuals only and collide with primitives:
 - the wheels: cylinders of radius 10 mm and half-width 3 mm about each
   wheel joint's axis. Seated, each rim touches the shell at its contact
   point;
-- the casters: four 4 mm spheres, which also touch the shell when seated;
+- the casters: four 4 mm spheres. Their geometry touches the shell when
+  seated, but their collision bits keep them off node shells (below);
 - the strut body: a cylinder of radius 36 mm and half-height 15 mm,
   inscribed in the bicone *(est.)*, for contact between struts. It stays
   at least 26 mm clear of a seated node.
+
+**The casters do not collide with node shells.** A caster is a ball
+transfer unit fore or aft of the wheels, as a differential drive needs, so on
+any sweep one of them leads. Swinging a strut docked on one node so its free
+end meets a second node 2D away, the leading caster would meet the second
+shell 0.37 to 0.40 rad before alignment and need to pass up to 8 mm through
+it, while a latch needs the strut within 0.03 rad. The casters therefore have
+`contype` 5 and `conaffinity` 4, and the node shell `contype` 3 and
+`conaffinity` 2. MuJoCo makes two geoms collide when either one's `contype`
+shares a bit with the other's `conaffinity`. With these bits a caster still
+touches the floor, other struts' bodies, wheels and casters, while a shell
+still touches the floor, other shells and a strut's body and wheels. Only a
+caster and a shell never touch. The ground and every other geom keep (1, 1),
+so other packs are unaffected. Under `driven_fixed` the docked shell was
+already excluded from the strut body, casters included (A4), so docked
+behaviour is unchanged. `tests/test_freesn_contacts.py` checks the bits, a
+caster resting on a floor plane, and a caster overlapping a shell.
 
 The magnet arrays have no collision geometry. The magnetic hold is the
 runtime connection, and at h = 0 their faces would otherwise press on the
@@ -353,6 +371,8 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
   grid on the mock.
 - `tests/test_freesn_demos.py`: runs both demos and holds them to the figures
   above, including T-RO Eq. 7.
+- `tests/test_freesn_contacts.py`: the casters' collision bits, a caster on a
+  floor plane, and no contact between a caster and a shell.
 - `tests/test_freesn_gravity.py`: gravity on, a node placed `fixed`
   (`ModulePlacement.fixed`, `backends.md`), the welds at the recommended
   5 ms time constant.
@@ -381,8 +401,10 @@ mjpython examples/scenarios/freesn_demos.py triangle --view   # macOS viewer
 - The sensor-grid orientation and labels are unknown (above).
 - The lifts' worm gears are modelled with MuJoCo's soft friction loss, which
   creeps slowly under any load below its limit (6 µm in 120 s for a hanging
-  array). It needs a timestep of 1 ms or less (above). The wheels' worm gears are damped joints, so a large enough load
-  still back-drives them slowly. Under `driven_fixed` the wheels carry no
+  array). It needs a timestep of 1 ms or less (above). The wheels' worm
+  gears are damped joints, so a large enough load still back-drives them
+  slowly. Under `driven_fixed` the wheels carry no
   load.
 - The demos run without gravity and without a floor.
+- The casters do not collide with node shells (above).
 - Acceptance tolerances are not measured on hardware.
