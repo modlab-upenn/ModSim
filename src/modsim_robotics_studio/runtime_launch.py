@@ -29,7 +29,17 @@ from modsim_robotics.robot_packs import (
     ValidationReport,
 )
 from modsim_robotics.runtime import RuntimeDemo, RuntimeInspectorConfig
-from modsim_robotics.runtime.freesn import FREESN_DEMOS, freesn_demo_duration_s, require_freesn_pack
+from modsim_robotics.runtime._presets import (
+    PHYSICAL_MBLOCKS as _PHYSICAL_MBLOCKS,
+)
+from modsim_robotics.runtime._presets import (
+    PHYSICAL_SMORES as _PHYSICAL_SMORES,
+)
+from modsim_robotics.runtime._presets import (
+    runtime_demo_defaults,
+    scene_owns_connector_gap,
+)
+from modsim_robotics.runtime.freesn import FREESN_DEMOS, require_freesn_pack
 from modsim_robotics.runtime.inspector_runner import (
     RuntimeInspectorSetupError,
     resolve_runtime_connector_pair,
@@ -37,55 +47,12 @@ from modsim_robotics.runtime.inspector_runner import (
     resolve_runtime_recipe,
     validate_runtime_inspector_config,
 )
+from modsim_robotics_backend_isaacsim._native_bridge import bridge_available, bridge_path
 from modsim_robotics_backend_isaacsim.process import (
     IsaacSimProcessError,
     resolve_isaacsim_python,
 )
 from modsim_robotics_studio.project import StudioProject
-
-_PHYSICAL_MBLOCKS_SEQUENCE = frozenset(
-    {
-        RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE,
-        RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE,
-        RuntimeDemo.MBLOCKS_ONLINE_LATTICE,
-        RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE,
-        RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW,
-    }
-)
-_PHYSICAL_MBLOCKS = _PHYSICAL_MBLOCKS_SEQUENCE | {RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT}
-_PHYSICAL_SMORES = frozenset(
-    {
-        RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK,
-        RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
-        RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
-        RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
-    }
-)
-_KINEMATIC_MBLOCKS = frozenset(
-    {
-        RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,
-        RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE,
-        RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE,
-    }
-)
-_DURATIONS_S = {
-    RuntimeDemo.DOCK: 4.0,
-    RuntimeDemo.DOCK_UNDOCK: 6.0,
-    RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK: 12.0,
-    RuntimeDemo.SMORES_DRIVER_TO_SNAKE: 14.0,
-    RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE: 270.0,
-    RuntimeDemo.SMORES_ONLINE_ASSEMBLY: 360.0,
-    RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE: 360.0,
-    RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT: 8.0,
-    RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT: 5.0,
-    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE: 12.0,
-    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE: 12.0,
-    RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE: 24.0,
-    RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE: 28.0,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE: 120.0,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE: 180.0,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW: 240.0,
-}
 
 
 def runtime_has_native_viewer(backend: str) -> bool:
@@ -135,48 +102,22 @@ def runtime_config_defaults(
     demo = RuntimeDemo(demo)
     freesn = demo in FREESN_DEMOS
     physical_mblocks = demo in _PHYSICAL_MBLOCKS
-    physical_smores = demo in _PHYSICAL_SMORES
-    physical = physical_mblocks or physical_smores
-    dt_s = (
-        0.001
-        if freesn
-        else (
-            0.0005
-            if demo in _PHYSICAL_MBLOCKS_SEQUENCE
-            else (0.00025 if physical_mblocks else 0.002)
-        )
-    )
-    height_m = (
-        0.025
-        if physical_mblocks or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
-        else (0.05 if physical_smores else 0.0)
-    )
-    predefined_scene = (
-        freesn
-        or demo in _KINEMATIC_MBLOCKS
-        or physical_mblocks
-        or demo
-        in {
-            RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
-            RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
-            RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
-        }
-    )
+    duration_s, dt_s, physical, height_m = runtime_demo_defaults(demo)
     return RuntimeInspectorConfig(
         pack_path=Path(pack_path),
         demo=demo,
         backend=backend,
-        duration_s=freesn_demo_duration_s(demo) if freesn else _DURATIONS_S[demo],
+        duration_s=duration_s,
         dt_s=dt_s,
         gravity=physical,
         ground=physical,
         height_m=height_m,
-        connector_gap_m=None if predefined_scene else 0.02,
+        connector_gap_m=None if scene_owns_connector_gap(demo) else 0.02,
         view_id=(
             "freesn_attachments"
             if freesn
             else "mblocks_physics_lattice"
-            if freesn or physical_mblocks or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
+            if physical_mblocks or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE
             else None
         ),
         viewer_enabled=runtime_has_native_viewer(backend),
@@ -251,6 +192,8 @@ def validate_runtime_launch(
         dedicated interpreter path is checked without loading its factory. A one-module canonical
         world is constructed to validate the recipe and renderer. No engine,
         native viewer, output files, or simulation resources are created.
+        Isaac FreeSN also checks the optional native feedback bridge path without
+        loading its library and reports the explicit Linux developer build route.
         A valid report does not guarantee asset compilation, scenario success,
         or all third-party backend capabilities.
     """
@@ -279,6 +222,29 @@ def validate_runtime_launch(
                     if config.backend == "isaacsim"
                     else "Choose an installed backend or install its missing dependency."
                 ),
+            )
+        )
+    if (
+        config.backend == "isaacsim"
+        and config.script_path is None
+        and config.demo in FREESN_DEMOS
+        and not bridge_available()
+    ):
+        try:
+            expected_bridge = str(bridge_path())
+        except (OSError, ValueError, RuntimeError) as error:
+            expected_bridge = f"invalid bridge configuration ({error})"
+        issues.append(
+            _issue(
+                "runtime.native_bridge",
+                "Isaac FreeSN requires the optional native constraint-feedback bridge. "
+                f"Expected library: {expected_bridge}.",
+                "Linux developer build with the matching SDK headers: python -m "
+                "modsim_robotics_backend_isaacsim._native_bridge "
+                "--kit-root /path/to/isaacsim/kit --omni-include /path/to/omni/include "
+                "--physx-include /path/to/physx/include. Use "
+                "MODSIM_ISAACSIM_NATIVE_BRIDGE=/absolute/path/to/library.so "
+                "to select an explicitly built bridge outside the default backend cache.",
             )
         )
     if config.viewer_enabled and not runtime_has_native_viewer(config.backend):

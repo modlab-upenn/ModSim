@@ -41,8 +41,8 @@ Maintainers can then use the [Release process](release-process.md) to prepare
 checked distributions and configure publication.
 
 For the incremental simulator integration, follow
-[Developing the Isaac Sim backend](isaacsim-backend.md). It records the current
-implementation boundary, code review order, and separate-process engine tests.
+[Developing the Isaac Sim backend](isaacsim-backend.md). It explains the integration boundary, dedicated interpreter, and
+separate-process engine checks.
 
 ## Work on a contribution
 
@@ -57,19 +57,21 @@ implementation boundary, code review order, and separate-process engine tests.
 
 Read the relevant document in the repository before changing its behavior:
 
-| Area | Repository document |
+| Area | Reference |
 | --- | --- |
-| RobotPack schema and persistence | `docs/robot_pack_spec.md` |
-| Connector rules and lifecycle | `docs/docking_semantics.md` |
-| Core/backend boundary | `docs/backends.md` |
-| Generated model views | `docs/model_views.md` |
-| Live runtime visualization | `docs/runtime_inspector.md` |
-| Desktop shell, authoring, and embedded runtime workflow | `docs/studio.md` |
+| RobotPack schema and persistence | [RobotPack format](../reference/robot-pack-format.md) |
+| Connector rules and lifecycle | [Docking semantics](../reference/docking-semantics.md) and [continuous docking](../reference/continuous-docking.md) |
+| Core/backend boundary | [Backend contract](../reference/backend-contract.md) |
+| Generated model views | [Model-view recipes](../reference/model-view-recipes.md) |
+| Live runtime visualization | [Runtime Inspector](../reference/runtime-inspector.md) |
+| Desktop shell, authoring, and embedded runtime workflow | [Studio workspace](../reference/studio-workspace.md) |
 
 Keep core code independent of desktop and simulator dependencies. Treat URDF
 as an imported mechanical asset, RobotPack YAML as the semantic description,
 `WorldState` as canonical runtime state, and graphs as generated views. Follow
 the [API documentation contract](api-documentation.md) for public Python APIs.
 
-Dated plans and implementation snapshots in `docs/archive/` provide historical
-context; they are not current contracts or inventories.
+Keep development plans, agent transcripts, run logs, and draft reports local.
+Only maintained documentation belongs in the manual. See
+[regression checks](regression-checks.md) for numerical and interactive review,
+and [site assets](site-assets.md) for media provenance and licenses.

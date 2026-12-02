@@ -617,7 +617,7 @@ class DockingPolicySpec(StrictModel):
             "Interim release rule for a point connector that declares magnet_height_joint: "
             "the connection is released once the magnet height exceeds this value, and a "
             "dock is refused while it does. It stands in for the force curve F(h) until "
-            "that is modelled (docs/continuous_docking.md 8.2). Null disables the rule."
+            "that is modelled (docs/reference/continuous-docking.md 8.2). Null disables the rule."
         ),
     )
 

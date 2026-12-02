@@ -215,7 +215,7 @@ a scrollable panel and provides **Fit width**, **Expand**, and **Download SVG**
 controls. Use actual size to read labels and fit width to see the whole
 structure. Avoid per-diagram colors, inline theme overrides, and screenshots of diagrams. Update
 shared colors in `website/static/theme/tokens.css` and presentation in
-`website/src/css/custom.css`; see `website/THEME.md` for the theme contract.
+`website/src/css/custom.css`; see `docs/contribute/website-theme.md` for the theme contract.
 
 Saving an authored Mermaid block triggers Docusaurus live reload without
 running `docs:uml`. Review the rendered page in both themes and at narrow widths;

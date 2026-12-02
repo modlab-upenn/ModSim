@@ -9,7 +9,7 @@ can still require an explicit command, and a backend can refuse a physically
 unsupported connection. ModSim keeps these decisions separate so a successful
 logical edge always has an acknowledged backend constraint.
 
-The implemented contract is `docs/docking_semantics.md`. The coordinating code
+The [docking reference](../reference/docking-semantics.md) defines the contract. The coordinating code
 is `src/modsim_robotics/connectors/docking.py`; the surrounding step order is
 explained in [runtime state and orchestration](runtime-model.mdx).
 

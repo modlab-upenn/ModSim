@@ -280,7 +280,7 @@ summary() {
     printf '    - %s\n' "${FAILURES[@]}"
     echo "  Results and logs: $OUT"
   fi
-  echo "  Manual visual checks: scripts/regression/MANUAL_CHECKS.md"
+  echo "  Manual visual checks: docs/contribute/regression-checks.md#manual-gui-regression-checks"
 }
 
 echo "Python: $PYTHON ($("$PYTHON" -c 'import sys, mujoco; print(sys.version.split()[0], "mujoco", mujoco.__version__)' 2>/dev/null || echo 'mujoco not importable'))"

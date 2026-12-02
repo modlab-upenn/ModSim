@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import textwrap
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
-from modsim_robotics_backend_isaacsim.process import ISAAC_SIM_PYTHON_ENV
+from isaacsim_fixtures import run_native_report
 
 pytestmark = pytest.mark.isaacsim
 
@@ -303,39 +300,16 @@ finally:
 
 
 def _run_native(pack_root: Path, directory: Path, mode: str, budget_s: float) -> dict[str, Any]:
-    interpreter = os.environ.get(ISAAC_SIM_PYTHON_ENV)
-    if not interpreter:
-        pytest.skip(f"Set {ISAAC_SIM_PYTHON_ENV} to run native Isaac online planning tests")
-    environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    environment["PYTHONNOUSERSITE"] = "1"
-    environment["PYTHONUNBUFFERED"] = "1"
-    report = directory / "online-completed.json"
-    log = directory / "native-online.log"
-    with log.open("w", encoding="utf-8") as output:
-        child = subprocess.run(
-            [
-                interpreter,
-                "-c",
-                textwrap.dedent(_NATIVE_ONLINE_TEST),
-                str(pack_root),
-                str(report),
-                mode,
-                str(budget_s),
-            ],
-            cwd=directory,
-            env=environment,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            timeout=300,
-            check=False,
-        )
-    diagnostics = log.read_text(encoding="utf-8", errors="replace")[-12_000:]
-    assert child.returncode == 0, diagnostics
-    assert report.is_file(), diagnostics
-    result = cast("dict[str, Any]", json.loads(report.read_text(encoding="utf-8")))
-    assert result.get("verified") is True, json.dumps(result, indent=2) + "\n" + diagnostics
+    result = run_native_report(
+        _NATIVE_ONLINE_TEST,
+        directory,
+        pack_root,
+        mode,
+        str(budget_s),
+        report_name="online-completed.json",
+        log_name="native-online.log",
+    )
+    assert result.get("verified") is True, json.dumps(result, indent=2)
     return result
 
 

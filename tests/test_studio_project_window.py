@@ -15,44 +15,21 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 
-from PySide6.QtCore import QSettings, Signal
 from PySide6.QtWidgets import (
     QApplication,
-    QLineEdit,
     QMessageBox,
-    QPushButton,
     QTreeWidgetItem,
     QWidget,
 )
+from tests.studio_fixtures import ViewportStub as _ViewportStub
+from tests.studio_fixtures import application as application
+from tests.studio_fixtures import discard_window, isolated_window_settings
 
-from modsim_robotics.importers import ImportedRobotAsset
-from modsim_robotics.robot_packs import ModuleType
 from modsim_robotics.runtime.inspector_runner import RuntimeInspectorConfig
 from modsim_robotics.user_data import library_pack_destination
-from modsim_robotics_studio import _window_sizing, main_window
+from modsim_robotics_studio import main_window
 from modsim_robotics_studio.project_file import PROJECT_FILE_NAME, StudioProjectFile
-
-
-class _ViewportStub(QWidget):
-    entity_selected = Signal(str, str)
-
-    def render_module(self, _asset: ImportedRobotAsset, _module: ModuleType) -> None:
-        pass
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
+from modsim_robotics_studio.project_settings_dialog import ProjectSettingsDialog
 
 
 @pytest.fixture
@@ -76,12 +53,8 @@ def windows(
     def second_name(*_args: object, **_kwargs: object) -> tuple[str, bool]:
         return "second", True
 
-    preferences = QSettings(str(tmp_path / "studio-window.ini"), QSettings.Format.IniFormat)
+    isolated_window_settings(monkeypatch, tmp_path / "studio-window.ini")
 
-    def local_settings(*_args: object, **_kwargs: object) -> QSettings:
-        return preferences
-
-    monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
     monkeypatch.setattr(main_window.MainWindow, "_show_error", capture_error)
     monkeypatch.setattr(main_window.QMessageBox, "question", cancel_question)
@@ -99,11 +72,7 @@ def windows(
         yield create
     finally:
         for window in created:
-            window.project = None
-            window.project_file = None
-            window.runtime_workspace.configure_project(None)
-            window.close()
-            window.deleteLater()
+            discard_window(window)
         application.processEvents()
 
 
@@ -650,17 +619,14 @@ def test_switching_pack_preserves_pending_project_metadata_without_a_save_prompt
     window = windows()
     window.open_project(original.path)
     window.project_tree.setCurrentItem(_node(window, "studio_project"))
-    name = next(
-        field
-        for field in window.properties.findChildren(QLineEdit)
-        if field.accessibleName() == "Project name"
-    )
-    name.setText("Pending project metadata")
-    next(
-        button
-        for button in window.properties.findChildren(QPushButton)
-        if button.text() == "Apply project name"
-    ).click()
+
+    def rename(dialog: ProjectSettingsDialog) -> int:
+        dialog.name.setText("Pending project metadata")
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(ProjectSettingsDialog, "exec", rename)
+    window.project_settings_action.trigger()
     assert window.project_file is not None and window.project_file.dirty
     assert not window.runtime_workspace.has_unsaved_runtime_changes
     questions: list[bool] = []

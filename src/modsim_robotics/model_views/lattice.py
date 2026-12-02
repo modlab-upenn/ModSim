@@ -206,7 +206,9 @@ class CubicLatticeBuilder(ModelViewBuilder[CubicLatticeView]):
         conflicts = _occupancy_conflicts(provisional_nodes)
         conflicted_ids = {module_id for conflict in conflicts for module_id in conflict.module_ids}
         nodes = tuple(
-            node.model_copy(update={"occupancy_conflict": node.id in conflicted_ids})
+            node.model_copy(update={"occupancy_conflict": True})
+            if node.id in conflicted_ids
+            else node
             for node in provisional_nodes
         )
         edges = tuple(

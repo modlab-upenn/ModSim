@@ -95,12 +95,12 @@ Inspector or physics readiness.
 
 | Symptom | Check and correction |
 | --- | --- |
-| **Start simulation** is unavailable in a blank Studio | Open or create a pack in **Robot Pack** first. |
+| **Start simulation** is unavailable in a blank Studio | Create or open a project, then import or choose its RobotPack on the Project page. |
 | **Back to setup** is disabled after **Simulation complete** | The MuJoCo companion may still own the finished scene. Click **Stop** or close that companion, then return to setup once execution has released its resources. |
 | Save, Export, Open, or Create is disabled | One execution owner is still active. Stop the run before persisting changes or replacing its source pack. |
 | An authoring edit does not affect the live scene | The run uses the saved pack snapshot loaded at Start. Stop, save the edit, return to setup, validate, and start a new run. |
 | A new model-view recipe disappears after reopening the pack | **Add topology view** is an in-memory edit. Save it explicitly or accept **Save and start**; **Cancel** does not persist it. |
-| Duration or backend choice is not restored after reopening Studio | Launch settings are session choices and are not saved by **File → Save**. Reconfigure the launch, or use the CLI for a repeatable command. |
+| Duration or backend choice is not restored after reopening Studio | Select or create a named run, use the shared **Save Project** action, and reopen that project and run. RobotPack export alone does not save project launch settings. |
 
 Switching workspaces alone does not stop or restart the runtime. A first-frame
 loading panel is expected while the execution owner validates the saved files

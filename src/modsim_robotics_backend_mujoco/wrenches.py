@@ -1,7 +1,7 @@
 """Batched conversion of MuJoCo equality solver rows into connection wrenches.
 
 Every active weld and hinge reports a :class:`ConstraintWrench` each step. The
-per-connection formulas are documented in ``docs/backends.md``; this module
+per-connection formulas are documented in ``docs/reference/backend-contract.md``; this module
 evaluates them for all connections at once with array operations:
 
 * force vectors and their magnitudes are computed when the rows are captured,
@@ -185,10 +185,10 @@ def capture_wrenches(
     origin sum to the moment. A ball's single point force is the force, and
     its moment about the origin is the moment.
     """
-    rows = EqualityRows(data)
     weld_count, hinge_count, ball_count = len(welds), len(hinges), len(balls)
     if weld_count + hinge_count + ball_count == 0:
         return WrenchTable.empty()
+    rows = EqualityRows(data)
 
     weld_ids = np.fromiter((w[1] for w in welds), dtype=np.int64, count=weld_count)
     weld_rows = rows.gather(weld_ids, 6)

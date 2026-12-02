@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from isaacsim_fixtures import adapter as adapter
+from isaacsim_fixtures import run_native_report, stub_application
 from modsim_robotics.backends.base import BackendAdapter, BackendError, ConnectionRequest
 from modsim_robotics.core.ids import (
     ConnectionId,
@@ -34,18 +34,29 @@ from modsim_robotics_backend_isaacsim.application import (
     IsaacSimApplication,
     IsaacSimApplicationError,
 )
-from modsim_robotics_backend_isaacsim.process import ISAAC_SIM_PYTHON_ENV
-
-
-@pytest.fixture
-def adapter(monkeypatch: pytest.MonkeyPatch) -> IsaacSimBackendAdapter:
-    application = IsaacSimApplication()
-    monkeypatch.setattr(application, "require_running", lambda: None)
-    return IsaacSimBackendAdapter(application)
 
 
 def _scene() -> SceneSpec:
     return SceneSpec.grid("generic_cube", 1, spacing_m=0.2)
+
+
+@pytest.mark.parametrize("response_s", [0.0, -0.02, math.inf, math.nan, True])
+def test_constraint_response_requires_a_positive_finite_duration(response_s: float) -> None:
+    with pytest.raises(ValueError, match="constraint_time_constant_s"):
+        IsaacSimBackendAdapter(IsaacSimApplication(), constraint_time_constant_s=response_s)
+
+
+def test_freesn_response_requires_two_resolved_solver_steps_before_native_import(
+    example_pack: RobotPack, example_pack_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application = stub_application(monkeypatch)
+    adapter = IsaacSimBackendAdapter(
+        application, contact_profile="freesn", constraint_time_constant_s=0.001
+    )
+    scene = _scene().with_world(WorldSettings(timestep_s=0.001))
+    with pytest.raises(BackendError, match="at least twice the timestep"):
+        adapter.load(example_pack, scene, root=example_pack_dir)
+    assert not application.is_running()
 
 
 def test_importing_the_adapter_does_not_import_simulator_or_desktop_modules() -> None:
@@ -69,15 +80,20 @@ def test_importing_the_adapter_does_not_import_simulator_or_desktop_modules() ->
     assert child.returncode == 0, child.stderr
 
 
+@pytest.mark.parametrize("feedback", [False, True])
 def test_adapter_matches_the_contract_and_advertises_only_supported_features(
-    adapter: IsaacSimBackendAdapter,
+    adapter: IsaacSimBackendAdapter, monkeypatch: pytest.MonkeyPatch, feedback: bool
 ) -> None:
+    from modsim_robotics_backend_isaacsim import _native_bridge
+
+    monkeypatch.setattr(_native_bridge, "bridge_available", lambda: feedback)
     assert isinstance(adapter, BackendAdapter)
     capabilities = adapter.capabilities()
     assert capabilities.name == "isaacsim"
     assert capabilities.supports_runtime_constraints
     assert capabilities.supports_constraint_removal
-    assert not capabilities.supports_constraint_forces
+    assert capabilities.supports_constraint_forces is feedback
+    assert capabilities.supports_constraint_torques is feedback
     assert not capabilities.supports_contact_forces
     assert capabilities.supports_joint_commands
     assert capabilities.supports_module_pose_write
@@ -109,8 +125,7 @@ def test_load_resolves_scene_world_settings_before_native_imports(
 ) -> None:
     from modsim_robotics_backend_isaacsim import adapter as adapter_module
 
-    application = IsaacSimApplication()
-    monkeypatch.setattr(application, "require_running", lambda: None)
+    application = stub_application(monkeypatch)
     adapter = (
         IsaacSimBackendAdapter(
             application,
@@ -295,8 +310,7 @@ def test_incompatible_contact_profile_is_refused_before_native_import_or_asset_c
 ) -> None:
     from modsim_robotics_backend_isaacsim import adapter as adapter_module
 
-    application = IsaacSimApplication()
-    monkeypatch.setattr(application, "require_running", lambda: None)
+    application = stub_application(monkeypatch)
     adapter = IsaacSimBackendAdapter(application, contact_profile="smores_ep")
     before = {path: path.read_bytes() for path in example_pack_dir.rglob("*") if path.is_file()}
 
@@ -762,36 +776,7 @@ def _run_native_adapter_check(
     tmp_path: Path,
     expected_report: dict[str, object],
 ) -> None:
-    interpreter = os.environ.get(ISAAC_SIM_PYTHON_ENV)
-    if not interpreter:
-        pytest.skip(f"Set {ISAAC_SIM_PYTHON_ENV} to run the real Isaac adapter tests")
-    environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    environment["PYTHONNOUSERSITE"] = "1"
-    environment["PYTHONUNBUFFERED"] = "1"
-    report = tmp_path / "completed.json"
-    native_log = tmp_path / "native.log"
-    with native_log.open("w", encoding="utf-8") as output:
-        child = subprocess.run(
-            [
-                interpreter,
-                "-c",
-                textwrap.dedent(source),
-                str(pack_root),
-                str(report),
-            ],
-            cwd=tmp_path,
-            env=environment,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            timeout=300,
-            check=False,
-        )
-    diagnostics = native_log.read_text(encoding="utf-8", errors="replace")[-8000:]
-    assert child.returncode == 0, diagnostics
-    assert report.is_file(), diagnostics
-    assert json.loads(report.read_text(encoding="utf-8")) == expected_report
+    assert run_native_report(source, tmp_path, pack_root) == expected_report
 
 
 @pytest.mark.isaacsim

@@ -1,7 +1,7 @@
 <mujoco model="freesn_strut">
   <!--
     FreeSN strut for MuJoCo. The Onshape meshes are visual only; contact uses
-    primitives measured from them and from the URDF (docs/freesn.md):
+    primitives measured from them and from the URDF (docs/reference/robot-models/freesn.md):
 
     * four wheels: cylinders of radius 10 mm (20 mm wheels, both papers) and
       half-width 3 mm, centred on the URDF wheel joints at y = +-28 mm,
@@ -12,7 +12,7 @@
       collision bits (contype 5, conaffinity 4) keep them off node shells
       (contype 3, conaffinity 2) while they still touch the floor and other
       struts: fore and aft of the wheels, one always leads a sweep and would
-      otherwise block a free end swinging onto a second node (docs/freesn.md);
+      otherwise block a free end swinging onto a second node (docs/reference/robot-models/freesn.md);
     * the body: a cylinder of radius 36 mm and half-height 15 mm inscribed in
       the 44 mm to 28 mm bicone, for contact between struts. It stays at
       least 26 mm clear of a seated node's shell.
@@ -46,7 +46,7 @@
     Positive lift protrudes the magnets toward their node, so the magnet
     height is h = -q, within the papers' [-15, 10] mm. The Onshape export had
     both the lift and the wheel axes the other way; the pack's URDF and this
-    file are corrected (docs/freesn.md).
+    file are corrected (docs/reference/robot-models/freesn.md).
     The URDF's empty "root" link is left out: strut_body is the root link.
   -->
   <compiler angle="radian" meshdir="../meshes/freesn_strut/meshes" />

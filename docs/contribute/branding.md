@@ -114,7 +114,7 @@ These are production cover illustrations, not screenshots of the Studio.
 | `website/static/theme/tokens.css` | Framework-independent web color roles and light/dark values |
 | `website/src/css/custom.css` | Docusaurus styling that consumes those roles |
 | `website/src/theme/Mermaid/index.tsx` | Diagram colors derived from the same resolved tokens |
-| `website/THEME.md` | Web theme implementation contract and review workflow |
+| `docs/contribute/website-theme.md` | Web theme implementation contract and review workflow |
 
 Replace a theme's selected asset set together, keeping pack-relative filenames
 and its manifest/provenance current. Switch fixed-color artwork alongside its

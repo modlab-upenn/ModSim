@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -107,6 +106,7 @@ class RuntimeWorkspace(QWidget):
     project_file_changed = Signal(object)
     pack_requested = Signal(str)
     runtime_settings_changed = Signal()
+    project_settings_requested = Signal()
     run_selected = Signal(object)
     execution_active_changed = Signal(bool)
 
@@ -121,7 +121,6 @@ class RuntimeWorkspace(QWidget):
         super().__init__(parent)
         self._units = units or units_manager()
         self._studio_settings = load_studio_settings(self._units.home)
-        self._isaacsim_python_error: str | None = None
         self._project_provider = project_provider
         self._save_project = save_project
         self._pack_root: Path | None = None
@@ -202,30 +201,17 @@ class RuntimeWorkspace(QWidget):
         self.isaacsim_python_row = QWidget()
         interpreter_layout = QVBoxLayout(self.isaacsim_python_row)
         interpreter_layout.setContentsMargins(0, 0, 0, 0)
-        interpreter_controls = QHBoxLayout()
-        self.isaacsim_python = QLineEdit()
-        self.isaacsim_python.setAccessibleName("Isaac Sim Python")
-        self.isaacsim_python.setPlaceholderText("Use ModSim default (no project override)")
-        self.isaacsim_python.setToolTip(
-            "Select the Python executable from the separate Isaac Sim environment. "
-            "Saved in this project's manifest and shared by its runs. "
-            "A blank field inherits File > ModSim settings, then MODSIM_ISAACSIM_PYTHON. "
-            "Relative project paths are resolved against the project directory."
-        )
-        self.isaacsim_python.textChanged.connect(self._isaacsim_python_changed)
-        interpreter_controls.addWidget(self.isaacsim_python, 1)
-        self.isaacsim_python_browse = QPushButton("Browse")
-        self.isaacsim_python_browse.clicked.connect(self._select_isaacsim_python)
-        interpreter_controls.addWidget(self.isaacsim_python_browse)
-        self.isaacsim_python_reset = QPushButton("Use default")
-        self.isaacsim_python_reset.clicked.connect(self.isaacsim_python.clear)
-        interpreter_controls.addWidget(self.isaacsim_python_reset)
-        interpreter_layout.addLayout(interpreter_controls)
         self.isaacsim_python_source = QLabel()
         self.isaacsim_python_source.setTextFormat(Qt.TextFormat.PlainText)
         self.isaacsim_python_source.setObjectName("Muted")
         self.isaacsim_python_source.setWordWrap(True)
+        self.isaacsim_python_source.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         interpreter_layout.addWidget(self.isaacsim_python_source)
+        self.project_settings_button = QPushButton("Project settings")
+        self.project_settings_button.clicked.connect(self.project_settings_requested.emit)
+        interpreter_layout.addWidget(self.project_settings_button)
         self._refresh_isaacsim_python_source()
         form.addRow("Isaac Sim Python", self.isaacsim_python_row)
         self._simulation_form = form
@@ -446,7 +432,7 @@ class RuntimeWorkspace(QWidget):
         Returns:
             Whether saving the project must first capture the active form.
         """
-        return self._run_dirty or self._isaacsim_python_error is not None
+        return self._run_dirty
 
     @property
     def selected_run_id(self) -> str | None:
@@ -456,9 +442,15 @@ class RuntimeWorkspace(QWidget):
     def configure_project(self, project_file: StudioProjectFile | None) -> None:
         """Attach a saved project while preserving drafts when its snapshot changes.
 
+        Interpreter override changes invalidate launch readiness; metadata-only
+        updates retain the existing preflight report.
+
         Args:
             project_file: Project manifest snapshot, or None to detach the project.
         """
+        previous_interpreter = (
+            self._project_file.settings.isaacsim_python if self._project_file is not None else None
+        )
         same_project = (
             self._project_file is not None
             and project_file is not None
@@ -475,10 +467,6 @@ class RuntimeWorkspace(QWidget):
         refreshing = self._refreshing
         self._refreshing = True
         try:
-            self.isaacsim_python.setText(
-                project_file.settings.isaacsim_python or "" if project_file is not None else ""
-            )
-            self._isaacsim_python_error = None
             self._refresh_isaacsim_python_source()
             self._refresh_saved_runs()
             self._refresh_scripts()
@@ -487,6 +475,12 @@ class RuntimeWorkspace(QWidget):
             self._execution_mode_changed()
         finally:
             self._refreshing = refreshing
+        if (
+            same_project
+            and project_file is not None
+            and previous_interpreter != project_file.settings.isaacsim_python
+        ):
+            self._invalidate_readiness()
         if project_file is not None and not same_project:
             selected = project_file.default_run or next(iter(project_file.runs), None)
             if selected is not None:
@@ -710,8 +704,6 @@ class RuntimeWorkspace(QWidget):
             ValueError: The form or selected pack/script cannot be saved.
             OSError: A referenced project document cannot be read.
         """
-        if self._isaacsim_python_error is not None:
-            raise ValueError(self._isaacsim_python_error)
         if self._project_file is None or not self._run_dirty:
             return self._project_file
         identifier = self._selected_run_id
@@ -1013,27 +1005,17 @@ class RuntimeWorkspace(QWidget):
             else f"Open {self.backend.currentText()}'s native 3D companion"
         )
 
-    def _select_isaacsim_python(self) -> None:
-        # Reuse the themed dialog and hidden-folder toggle from the Builder.
-        from modsim_robotics_studio.main_window import (
-            _select_path,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        selected = _select_path(
-            self, "Select Isaac Sim Python", self._selected_isaacsim_python() or ""
-        )
-        if selected:
-            self.isaacsim_python.setText(selected)
-
     def _isaacsim_python_override(self) -> str | None:
         if self.backend.currentData() != "isaacsim":
             return None
-        if self._isaacsim_python_error is not None:
-            raise ValueError(self._isaacsim_python_error)
         return self._selected_isaacsim_python()
 
     def _selected_isaacsim_python(self) -> str | None:
-        selected = self.isaacsim_python.text().strip()
+        selected = (
+            self._project_file.settings.isaacsim_python or ""
+            if self._project_file is not None
+            else ""
+        )
         base = self._project_file.root if self._project_file is not None else self._units.home
         if not selected:
             selected = self._studio_settings.isaacsim_python or ""
@@ -1048,11 +1030,10 @@ class RuntimeWorkspace(QWidget):
         return str(path if path.is_absolute() else (base / path).absolute())
 
     def _refresh_isaacsim_python_source(self) -> None:
-        override = self.isaacsim_python.text().strip()
-        self.isaacsim_python_reset.setEnabled(bool(override))
-        if self._isaacsim_python_error is not None:
-            text = self._isaacsim_python_error
-        elif override or self._studio_settings.isaacsim_python:
+        override = (
+            self._project_file.settings.isaacsim_python if self._project_file is not None else None
+        )
+        if override or self._studio_settings.isaacsim_python:
             source = "Project override" if override else "Using ModSim default"
             try:
                 text = f"{source}: {self._selected_isaacsim_python()}"
@@ -1063,22 +1044,6 @@ class RuntimeWorkspace(QWidget):
         else:
             text = "No interpreter configured. Set a project override or File > ModSim settings."
         self.isaacsim_python_source.setText(text)
-
-    def _isaacsim_python_changed(self) -> None:
-        if self._refreshing:
-            return
-        self._isaacsim_python_error = None
-        if self._project_file is not None:
-            try:
-                updated = self._project_file.with_isaacsim_python(self.isaacsim_python.text())
-            except ValueError as error:
-                self._isaacsim_python_error = str(error)
-            else:
-                self._project_file = updated
-                self.project_file_changed.emit(updated)
-        self._refresh_isaacsim_python_source()
-        self._invalidate_readiness()
-        self.runtime_settings_changed.emit()
 
     def refresh_studio_settings(self) -> None:
         """Reload this ModSim home's saved defaults without changing project overrides.

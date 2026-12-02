@@ -10,8 +10,9 @@ JSON, and headless physics. The primary
 and runtime inspection in one window.
 Complete [Installation](installation.md) and keep its Python environment active.
 
-Commands below use the workshop pack at the default ModSim home. Substitute
-its actual absolute path if your home is elsewhere. To check the installed
+Commands below use the managed workshop pack at
+`$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0`. Substitute its actual
+absolute path if your home or configured library is elsewhere. To check the installed
 starter instead, replace the pack selector with `generic_cube`.
 
 ## Select a pack
@@ -28,13 +29,14 @@ A bare ID selects an unambiguous installed pack. `ID@VERSION` requests that
 version; duplicate matches still need an explicit path. `--home PATH` changes
 the library home for a command, and `--pack` can supply a selector instead of
 the positional argument. Pack-reading and runtime commands report missing or
-ambiguous selectors. `modsim-robotics studio` can instead open a blank Builder
-for importing a URDF; supplying a selector opens that pack directly.
+ambiguous selectors. `modsim-robotics studio` instead opens the project landing
+page. Create or open a project, then choose an installed pack or import a URDF
+inside it. A Studio startup path selects a project, not a RobotPack.
 
-Workspace directories are opened explicitly:
+Pack directories are selected explicitly:
 
 ```bash
-modsim-robotics pack inspect "~/.modsim/workspaces/workshop_cube"
+modsim-robotics pack inspect "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0"
 modsim-robotics pack inspect --pack ./my_robot_pack
 ```
 
@@ -45,7 +47,7 @@ library lookup. Configuration locates a library; it does not choose a robot.
 
 | Entry point | Behavior |
 | --- | --- |
-| `modsim-robotics studio PACK` | Open the combined application. Configure and validate in **Runtime**, then click **Start simulation**. Opening the pack does not start physics. |
+| `modsim-robotics studio --project PROJECT` | Open a saved project. Without `--project`, choose New/Open Project on the landing page, then associate a pack. Configure and validate in **Runtime**, then click **Start simulation**. Opening a project does not start physics. |
 | `modsim-robotics runtime PACK` | Open a standalone Runtime Inspector and automatically start its configured demonstration. |
 | `modsim-robotics run PACK --gui` | Use the same standalone Inspector path and demo defaults as `runtime`. |
 | `modsim-robotics run PACK` | Execute the command's scene without an Inspector and report results in the terminal. |
@@ -65,15 +67,20 @@ Save the complete model from [Prepare a URDF](prepare-urdf.md), then create a
 new draft destination. Replace the source path below with your file:
 
 ```bash
-modsim-robotics pack init --from-urdf /absolute/path/to/workshop_cube.urdf --out "$HOME/.modsim/workspaces/workshop_cube"
+modsim-robotics pack init --from-urdf /absolute/path/to/workshop_cube.urdf --out "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0"
 ```
 
 The destination must not already exist. `--from-urdf` and `--out` are filesystem
-arguments, so use expanded or absolute paths. For models with local meshes,
+arguments, so use expanded or absolute paths. This example uses the default
+library; substitute your configured library if it differs. For models with local meshes,
 repeat `--asset-root /path/to/assets` for each required search root.
 
 This imports mechanics and creates the split YAML documents; it does not infer
-connectors, capabilities, or a runtime view. Continue in Studio with
+connectors, capabilities, a runtime view, or a Studio project. To continue in
+Studio, create/open a project and choose **File → Add Installed Pack to Project**
+to associate this pack. For an external `--out` destination, use
+**File → Import Robot Pack** to copy it into the configured library first.
+Continue with
 [Author connectors](author-connectors.md) and [Validate and save](validate-and-save.md),
 or author the same semantic documents directly if that is your intended
 workflow. Do not run import again over an already-created pack.
@@ -83,8 +90,8 @@ workflow. Do not run import again over an already-created pack.
 Run both profiles against the saved directory:
 
 ```bash
-modsim-robotics pack validate "~/.modsim/workspaces/workshop_cube" --profile authoring
-modsim-robotics pack validate "~/.modsim/workspaces/workshop_cube" --profile simulation
+modsim-robotics pack validate "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --profile authoring
+modsim-robotics pack validate "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --profile simulation
 ```
 
 After completing the workshop authoring steps, expect:
@@ -108,8 +115,8 @@ Physical options accept a number followed by a compatible unit. Quote a value
 containing spaces so the shell passes it as one argument:
 
 ```bash
-modsim-robotics dock "~/.modsim/workspaces/workshop_cube" --backend mock --count 3 --spacing "100 mm" --dt "10 ms"
-modsim-robotics runtime "~/.modsim/workspaces/workshop_cube" --backend mock --orientation "90 deg" --duration "6 s" --no-viewer
+modsim-robotics dock "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mock --count 3 --spacing "100 mm" --dt "10 ms"
+modsim-robotics runtime "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mock --orientation "90 deg" --duration "6 s" --no-viewer
 ```
 
 The second command also needs a supported runtime model-view recipe. Quantity
@@ -170,8 +177,8 @@ and the separate orientation convention.
 Place three cube centers one module width apart:
 
 ```bash
-modsim-robotics dock "~/.modsim/workspaces/workshop_cube" --backend mock --count 3 --spacing 0.1
-modsim-robotics dock "~/.modsim/workspaces/workshop_cube" --backend mock --count 3 --spacing 0.1 --undock
+modsim-robotics dock "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mock --count 3 --spacing 0.1
+modsim-robotics dock "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mock --count 3 --spacing 0.1 --undock
 ```
 
 The first run should commit two front-to-rear connections and produce one
@@ -192,7 +199,7 @@ Install [MuJoCo](installation.md#install-mujoco), then run a scripted
 two-module approach, dock, release, and retraction:
 
 ```bash
-modsim-robotics run "~/.modsim/workspaces/workshop_cube" --backend mujoco --fixed-connector front --moving-connector rear --undock-at 2.5 --duration 4 --no-gravity --no-ground
+modsim-robotics run "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mujoco --fixed-connector front --moving-connector rear --undock-at 2.5 --duration 4 --no-gravity --no-ground
 ```
 
 Expect one successful dock, one successful undock, zero failures, zero final
@@ -209,7 +216,7 @@ The headless command above requires no Qt window or display.
 When a terminal command is useful for reproducing a graphical run, use:
 
 ```bash
-modsim-robotics runtime "~/.modsim/workspaces/workshop_cube" --backend mujoco --demo dock_undock --fixed-connector front --moving-connector rear --duration 6 --speed 0.25
+modsim-robotics runtime "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mujoco --demo dock_undock --fixed-connector front --moving-connector rear --duration 6 --speed 0.25
 ```
 
 Replacing `runtime` with `run` and adding `--gui` selects the same Inspector
@@ -225,15 +232,16 @@ MuJoCo opens its companion viewer by default, and `--no-viewer` suppresses it.
 
 This standalone command starts execution when the Inspector appears; it does
 not open Studio's editable setup form. To configure before starting, use
-`modsim-robotics studio` and the **Runtime** workspace instead.
+`modsim-robotics studio`, create/open a project, associate the pack, and use
+the **Runtime** workspace instead.
 
 ## Read JSON and generated views
 
 Add `--output json` when collecting a machine-readable result:
 
 ```bash
-modsim-robotics dock "~/.modsim/workspaces/workshop_cube" --backend mock --count 2 --undock --output json
-modsim-robotics views "~/.modsim/workspaces/workshop_cube" --view module_topology --count 2 --output json
+modsim-robotics dock "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mock --count 2 --undock --output json
+modsim-robotics views "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --view module_topology --count 2 --output json
 ```
 
 The docking result contains `connections`, `assemblies`, `events`, and

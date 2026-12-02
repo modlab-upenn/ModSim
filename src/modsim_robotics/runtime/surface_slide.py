@@ -5,7 +5,7 @@ whose relative pose the runtime retargets each step. The commanded motion is a
 backend-neutral :class:`SurfaceSlideCommand`: a tangential velocity in the
 attachment frame plus a spin rate about the outward normal. The
 :class:`SurfaceSlideDriver` integrates every command on the sphere, enforces
-the surface's minimum separation (docs/continuous_docking.md amendment A2), and
+the surface's minimum separation (docs/reference/continuous-docking.md amendment A2), and
 sends one batched retarget per step. A connection may instead be driven by its
 own wheels: :meth:`SurfaceSlideDriver.set_from_wheels` reads the measured
 wheel rates each step and turns them into a command through the point

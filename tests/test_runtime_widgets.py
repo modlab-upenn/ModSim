@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,10 +13,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyqtgraph")
 
+
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton
+from tests import studio_fixtures
 
 from modsim_robotics.runtime.demos import RuntimeDemo
 from modsim_robotics.runtime.inspection import RuntimeEventRow, RuntimeInspectorFrame
@@ -25,10 +26,6 @@ from modsim_robotics.runtime.inspector_runner import RuntimeInspectorConfig
 from modsim_robotics_studio import runtime_window
 from modsim_robotics_studio._window_sizing import manage_window
 from modsim_robotics_studio.appearance import THEMES, theme_manager
-from modsim_robotics_studio.runtime_events import (
-    RuntimeEventLogWidget,
-    RuntimeEventTableModel,
-)
 from modsim_robotics_studio.runtime_graph import TopologyGraphWidget
 from modsim_robotics_studio.runtime_lattice import CubicLatticeWidget, LatticeViewBox
 from modsim_robotics_studio.runtime_lattice_presenter import (
@@ -50,6 +47,8 @@ from modsim_robotics_studio.runtime_presenter import (
     RuntimePresentation,
 )
 from modsim_robotics_studio.runtime_window import RuntimeInspectorWindow
+
+application = studio_fixtures.application_with_events
 
 
 def test_live_theme_changes_preserve_runtime_selection_camera_and_geometry(
@@ -83,14 +82,6 @@ def test_live_theme_changes_preserve_runtime_selection_camera_and_geometry(
         manager.set_theme(original, persist=False)
         graph.deleteLater()
         lattice.deleteLater()
-
-
-@pytest.fixture(scope="module")
-def application() -> Iterator[QApplication]:
-    existing = QApplication.instance()
-    app = existing if isinstance(existing, QApplication) else QApplication([])
-    yield app
-    app.processEvents()
 
 
 def presentation(
@@ -412,61 +403,6 @@ def test_lattice_widget_reuses_scene_items_and_preserves_manual_view_range(
         assert widget._plot_item.viewRange() == original_range
     finally:
         widget.close()
-
-
-def test_event_table_model_appends_and_resets_rows(application: QApplication) -> None:
-    model = RuntimeEventTableModel()
-    first = RuntimeEventRow(
-        sequence=0,
-        time_s=0.125,
-        kind="DockCandidateDetected",
-        detail="alpha/front <-> beta/rear",
-    )
-    second = RuntimeEventRow(
-        sequence=1,
-        time_s=0.25,
-        kind="DockCommitted",
-        detail="alpha/front <-> beta/rear (index 0)",
-    )
-    model.set_events((first,))
-    model.set_events((first, second))
-    application.processEvents()
-
-    assert model.rowCount() == 2
-    assert model.columnCount() == 4
-    assert model.data(model.index(0, 0)) == "0"
-    assert model.data(model.index(0, 1)) == "0.125"
-    assert model.data(model.index(1, 2)) == "DockCommitted"
-    assert model.data(model.index(1, 3)) == second.detail
-    assert (
-        model.headerData(2, Qt.Orientation.Horizontal, int(Qt.ItemDataRole.DisplayRole)) == "Event"
-    )
-
-    model.set_events((second,))
-    assert model.rowCount() == 1
-    assert model.events == (second,)
-
-
-def test_event_log_widget_exposes_accumulated_model(application: QApplication) -> None:
-    widget = RuntimeEventLogWidget()
-    rows = (
-        RuntimeEventRow(sequence=0, time_s=0.1, kind="DockCandidateDetected"),
-        RuntimeEventRow(sequence=1, time_s=0.2, kind="DockCommitted", detail="docked"),
-    )
-    try:
-        widget.set_events(rows)
-        application.processEvents()
-        assert widget.model.events == rows
-        assert widget.table.model() is widget.model
-    finally:
-        widget.close()
-
-
-def test_event_table_rejects_unsorted_or_duplicate_sequences() -> None:
-    model = RuntimeEventTableModel()
-    duplicate = RuntimeEventRow(sequence=0, time_s=0.1, kind="Duplicate")
-    with pytest.raises(ValueError, match="unique ascending"):
-        model.set_events((duplicate, duplicate))
 
 
 def test_runtime_tables_resize_default_rows_when_the_font_changes(

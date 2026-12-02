@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from modsim_robotics.backends.base import BackendCapabilities
+from modsim_robotics.backends.registry import backend_capabilities
 from modsim_robotics.core.events import (
     AssemblyMerged,
     AssemblySplit,
@@ -33,6 +35,7 @@ from modsim_robotics.runtime.inspector_runner import (
     validate_runtime_inspector_config,
 )
 from modsim_robotics.runtime.reconfiguration import ReconfigurationPhase
+from modsim_robotics.runtime.requirements import DEMO_REQUIREMENTS, BackendRequirements
 from modsim_robotics_studio.runtime_launch import runtime_config_defaults, validate_runtime_launch
 
 _PACK = Path(__file__).resolve().parents[1] / "examples/robot_packs/freesn"
@@ -51,14 +54,60 @@ def test_freesn_presets_define_heterogeneous_scenes_and_safe_physics_defaults(
     assert scene.world is not None and scene.world.timestep_s == 0.001
 
 
-@pytest.mark.parametrize("backend", ["mock", "isaacsim"])
 @pytest.mark.parametrize("demo", sorted(FREESN_DEMOS))
-def test_freesn_physics_refuses_unsupported_backends_before_loading_a_scene(
-    demo: RuntimeDemo, backend: str
+def test_freesn_physics_refuses_mock_before_loading_a_scene(
+    demo: RuntimeDemo,
 ) -> None:
-    config = replace(runtime_config_defaults(_PACK, demo, backend), viewer_enabled=False)
+    config = replace(runtime_config_defaults(_PACK, demo, "mock"), viewer_enabled=False)
     with pytest.raises(RuntimeInspectorSetupError, match=r"contact dynamics|surface sliding"):
         validate_runtime_inspector_config(config)
+
+
+@pytest.mark.parametrize("demo", sorted(FREESN_DEMOS))
+def test_freesn_isaac_preflight_requires_optional_native_feedback_before_loading_a_scene(
+    demo: RuntimeDemo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from modsim_robotics_backend_isaacsim import _native_bridge
+
+    monkeypatch.setattr(_native_bridge, "bridge_available", lambda: False)
+    config = replace(runtime_config_defaults(_PACK, demo, "isaacsim"), viewer_enabled=False)
+    with pytest.raises(
+        RuntimeInspectorSetupError, match=r"connection force feedback, connection moment feedback"
+    ):
+        validate_runtime_inspector_config(config)
+
+
+def test_connection_feedback_is_optional_for_scenarios_without_wrench_requirements() -> None:
+    unmeasured = BackendCapabilities(name="unmeasured")
+    assert BackendRequirements().problems(unmeasured) == ()
+    assert BackendRequirements(constraint_forces=True).problems(unmeasured) == (
+        "connection force feedback",
+    )
+    assert BackendRequirements(constraint_torques=True).problems(unmeasured) == (
+        "connection moment feedback",
+    )
+
+
+@pytest.mark.parametrize("demo", sorted(FREESN_DEMOS))
+@pytest.mark.parametrize(
+    ("force", "moment", "problems"),
+    [
+        (False, False, ("connection force feedback", "connection moment feedback")),
+        (True, False, ("connection moment feedback",)),
+        (True, True, ()),
+    ],
+)
+def test_all_freesn_presets_require_true_force_and_moment_telemetry(
+    demo: RuntimeDemo, force: bool, moment: bool, problems: tuple[str, ...]
+) -> None:
+    requirement = DEMO_REQUIREMENTS[demo]
+    assert requirement.constraint_forces and requirement.constraint_torques
+    declared = replace(
+        backend_capabilities("mujoco"),
+        supports_constraint_forces=force,
+        supports_constraint_torques=moment,
+    )
+    assert requirement.problems(declared) == problems
 
 
 @pytest.mark.parametrize(

@@ -192,7 +192,7 @@ export default function Home(): React.JSX.Element {
             <p>Six cubes reconfigure from a rectangle into a line. The planner generates lattice pivots; the physical controller spins up a flywheel, pivots around an edge hinge, and checks the landing before continuing.</p>
             <Recording file="mblocks_planar_reconf_3x.mp4" label="Recorded M-Blocks planar reconfiguration"
               caption="Six-module planar reconfiguration recording · 3× speed. Generated moves are executed by the physical pivot controller." />
-            <a className={styles.sectionLink} href={`${repository}/blob/main/docs/mblocks_planning.md`}>Reproduce the M-Blocks reference <span aria-hidden="true">↗</span></a>
+            <Link className={styles.sectionLink} to="/docs/how-to/run-mblocks/">Run the M-Blocks examples <span aria-hidden="true">→</span></Link>
           </article>
         </section>
 
@@ -210,8 +210,8 @@ export default function Home(): React.JSX.Element {
         <section className={`${styles.section} ${styles.start}`} id="start" aria-labelledby="start-title">
           <p className={styles.eyebrow}>Your first Robot Pack</p>
           <h2 id="start-title">Open Studio. Start connecting.</h2>
-          <p>The default Python package includes Studio and the mock backend. Setup creates your local library and installs Generic Cube.</p>
-          <CodeBlock language="bash">{'python -m pip install modsim-robotics\nmodsim-robotics setup\nmodsim-robotics studio generic_cube'}</CodeBlock>
+          <p>The default Python package includes Studio and the mock backend. Setup creates your local library and installs Generic Cube. In Studio, create or open a project, then choose the installed starter pack.</p>
+          <CodeBlock language="bash">{'python -m pip install modsim-robotics\nmodsim-robotics setup\nmodsim-robotics studio'}</CodeBlock>
           <p>For physics, add <code>modsim-robotics[mujoco]</code>. In Studio, switch to <strong>Runtime</strong>, choose the backend and model view, validate the launch, and start.</p>
           <div className={styles.heroActions}>
             <Link className="button button--primary" to="/docs/installation/">Installation guide</Link>
@@ -231,7 +231,7 @@ export default function Home(): React.JSX.Element {
   year = {2026},
   howpublished = {\\url{https://github.com/modlab-upenn/ModSim}}
 }`}</CodeBlock>
-          <a className={styles.sectionLink} href={`${repository}/blob/main/docs/technical_report/modsim_technical_report.tex`}>Read the technical report source <span aria-hidden="true">↗</span></a>
+          <Link className={styles.sectionLink} to="/docs/explanation/">Explore the architecture <span aria-hidden="true">→</span></Link>
         </section>
       </div>
     </main>

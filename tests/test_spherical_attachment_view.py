@@ -1,4 +1,4 @@
-"""The spherical_attachment model view (docs/continuous_docking.md 9)."""
+"""The spherical_attachment model view (docs/reference/continuous-docking.md 9)."""
 
 from __future__ import annotations
 

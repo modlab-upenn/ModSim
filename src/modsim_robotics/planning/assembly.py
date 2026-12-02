@@ -253,7 +253,8 @@ def _plan_assembly(
             batch=2 * depths[child] + int(depths[child] == 1 and parent_face in {"pan", "bottom"}),
             orientation_rad=orientation,
         )
-        old = existing_by_key.get(action.edge.key)
+        edge_key = action.edge.key
+        old = existing_by_key.get(edge_key)
         matching_orientation = action.orientation_rad is None
         if (
             old is not None
@@ -268,7 +269,7 @@ def _plan_assembly(
             and matching_orientation
             and (not move_single_modules or parent in anchored)
         ):
-            preserved_keys.add(action.edge.key)
+            preserved_keys.add(edge_key)
             anchored.add(child)
         else:
             if child_face in {"left", "right"}:

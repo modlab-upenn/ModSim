@@ -32,15 +32,10 @@ from PySide6.QtWidgets import (
     QTreeView,
     QWidget,
 )
+from tests.studio_fixtures import application as application
 
 from modsim_robotics_studio import main_window
 from modsim_robotics_studio.appearance import theme_manager
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
 
 
 @pytest.fixture

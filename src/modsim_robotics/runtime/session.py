@@ -676,6 +676,8 @@ class RuntimeSession:
         resolved about connector A's docking axis. The first exceeded
         quantity is reported and the connection is released.
         """
+        if not self.world.connections:
+            return self.record_connection_changes(())
         forces_n = snapshot.constraint_forces_n
         events: list[Event] = []
         for connection in tuple(self.world.connections.values()):
@@ -716,7 +718,7 @@ class RuntimeSession:
 
         This is the interim rule ``docking_policy.magnet_release_height_m``,
         which stands in for the magnet force curve F(h) until Phase 5
-        (docs/continuous_docking.md 8.2). It is reported as
+        (docs/reference/continuous-docking.md 8.2). It is reported as
         ``ConnectorOverloaded(quantity="magnet_height")``, in metres, because
         with F(h) the same release will come from the ordinary overload path.
         It runs after the load checks, so a connection already released by
@@ -822,12 +824,13 @@ class RuntimeSession:
         The weaker connector governs: a joint is only as strong as its weakest
         half.
         """
-        limits = [
-            self.world.connector_type(connector).effective_docking_policy.break_force_n
-            for connector in (connector_a, connector_b)
-        ]
-        declared = [value for value in limits if value is not None]
-        return min(declared) if declared else None
+        first = self.world.connector_type(connector_a).effective_docking_policy.break_force_n
+        second = self.world.connector_type(connector_b).effective_docking_policy.break_force_n
+        if first is None:
+            return second
+        if second is None:
+            return first
+        return min(first, second)
 
     # ------------------------------------------------------------------
     # observation

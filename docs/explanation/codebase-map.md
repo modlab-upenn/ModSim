@@ -4,13 +4,11 @@ sidebar_label: Source map
 ---
 
 Use this map to locate a responsibility after reading the
-[architecture overview](index.md). It inventories **every Python file under
-`src/` in this documentation revision**: 136 files across the core package
-(85), MuJoCo adapter (7), Isaac Sim implementation (9), and Studio (35), grouped by
-their owning subsystem. The
-architecture chapters explain how those files cooperate; the
+[architecture overview](index.md). It groups Python modules in the core package,
+MuJoCo adapter, Isaac Sim adapter, and Studio by subsystem. The architecture
+chapters explain how they cooperate; the
 [API reference](../reference/python-api.mdx) describes individual public objects
-in the currently published API slice.
+in the published API scope.
 
 ## Start with the behavior you are tracing
 
@@ -39,8 +37,7 @@ with that path before reading rendering widgets or large calibrated scenarios.
 ## Understand module boundaries
 
 All paths in the inventory are relative to `src/`. `__init__.py` files define
-package exports and `__main__.py` files define module launch behavior. They are
-included so the inventory has no hidden omissions. The entry-point column names
+package exports and `__main__.py` files define module launch behavior. The entry-point column names
 representative public types or functions; it is a reading aid, not a complete
 symbol index. Private helpers are explained in their subsystem chapter when
 they determine important behavior.
@@ -332,7 +329,7 @@ still belongs to its worker or process controller, independently of loading UI.
 | `runtime_process.py` | Shared Inspector execution controllers: worker threads, MuJoCo viewer children, and isolated Isaac children with or without a native viewer. | `RuntimeViewerLaunchError`<br/>`RuntimeInspectorThreadController`<br/>`RuntimeInspectorProcessController` |
 | `runtime_window.py` | Reusable standalone or embedded Inspector, retained results, and playback/lifecycle signals. | `RuntimeInspectorWindow` |
 | `runtime_worker.py` | Background execution for the Studio Runtime Inspector. | `RuntimeInspectorWorker` |
-| `runtime_workspace.py` | Runtime launch form, session-local Isaac interpreter choice, readiness display, saved-pack handoff, and one embedded Inspector's lifetime. | `RuntimeWorkspace` |
+| `runtime_workspace.py` | Runtime launch form, project-associated settings, readiness display, saved-pack handoff, and one embedded Inspector's lifetime. | `RuntimeWorkspace` |
 | `session_logging.py` | Per-launch file logging for ModSim Studio. | `resolve_session_log_path`<br/>`configure_session_logging`<br/>`shutdown_session_logging` |
 | `user_errors.py` | Readable user and diagnostic formatting for Studio input failures. | `IdentifierInputError` |
 | `unit_preferences.py` | Application-owned display choices and change notification, scoped to the selected ModSim home. | `UnitManager`<br/>`units_manager` |
@@ -359,7 +356,6 @@ surfaces determine how code is installed, exercised, documented, and released.
 | `website/src/` | Docusaurus presentation, shared syntax styling, responsive table transformation, and the theme-aware Mermaid renderer. |
 | `website/static/theme/` | Shared color, typography, and surface tokens used by the site and diagrams. |
 | `docs/` | Authored user tasks, architecture explanation, API guidance, and current contracts. Generated API Markdown is ignored build output. |
-| `docs/archive/`, `docs/technical_report/` | Historical plans and reports. They are not the current architecture inventory. |
 
 ## Use tests to answer a source-reading question
 

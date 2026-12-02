@@ -13,20 +13,16 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
+
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QThread, QTimer
 from PySide6.QtWidgets import QApplication
 from shiboken6 import isValid
+from tests import studio_fixtures
 
 from modsim_robotics.runtime import RuntimeInspectorConfig
 from modsim_robotics_studio.runtime_process import RuntimeInspectorThreadController
 
-
-@pytest.fixture(scope="module")
-def application() -> Iterator[QApplication]:
-    existing = QApplication.instance()
-    app = existing if isinstance(existing, QApplication) else QApplication([])
-    yield app
-    app.processEvents()
+application = studio_fixtures.application_with_events
 
 
 def _run_to_finished(controller: RuntimeInspectorThreadController) -> None:

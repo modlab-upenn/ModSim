@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import math
-import os
-import subprocess
-import textwrap
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from isaacsim_fixtures import run_native_report, stub_adapter
 from modsim_robotics.backends.base import BackendError, ConnectionRequest
 from modsim_robotics.core.ids import (
     ConnectionId,
@@ -29,16 +26,11 @@ from modsim_robotics.robot_packs.schema import (
     PhysicalConstraintType,
 )
 from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
-from modsim_robotics_backend_isaacsim.application import IsaacSimApplication
-from modsim_robotics_backend_isaacsim.process import ISAAC_SIM_PYTHON_ENV
 
 
 @pytest.fixture
 def adapter(monkeypatch: pytest.MonkeyPatch) -> IsaacSimBackendAdapter:
-    application = IsaacSimApplication()
-    monkeypatch.setattr(application, "require_running", lambda: None)
-    result = IsaacSimBackendAdapter(application)
-    monkeypatch.setattr(result, "_loaded", True)
+    result = stub_adapter(monkeypatch, loaded=True)
     monkeypatch.setattr(
         result,
         "_bodies",
@@ -79,7 +71,10 @@ def test_fixed_connections_and_removal_are_the_only_advertised_constraint_featur
     capabilities = adapter.capabilities()
     assert capabilities.supports_runtime_constraints
     assert capabilities.supports_constraint_removal
-    assert not capabilities.supports_constraint_forces
+    from modsim_robotics_backend_isaacsim._native_bridge import bridge_available
+
+    assert capabilities.supports_constraint_forces == bridge_available()
+    assert capabilities.supports_constraint_torques == bridge_available()
     assert not capabilities.supports_contact_forces
     assert capabilities.supports_joint_commands
 
@@ -113,13 +108,37 @@ def test_unsupported_connection_kinds_are_refused_without_loading_native_apis(
     assert outcome.detail and "fixed" in outcome.detail.lower()
 
 
-def test_nominal_snapping_is_refused_without_repositioning_modules(
-    adapter: IsaacSimBackendAdapter, connection_request: ConnectionRequest
+@pytest.mark.parametrize("guard", ["fixed", "loop"])
+def test_nominal_snap_refuses_fixed_or_already_connected_components_before_native_edits(
+    adapter: IsaacSimBackendAdapter,
+    connection_request: ConnectionRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    guard: str,
 ) -> None:
+    from modsim_robotics_backend_isaacsim import adapter as implementation
+
+    if guard == "fixed":
+        monkeypatch.setattr(adapter, "_fixed_modules", frozenset({connection_request.module_b}))
+    else:
+        monkeypatch.setattr(
+            adapter,
+            "_connection_requests",
+            {ConstraintHandle("fixed:existing"): connection_request},
+        )
+        connection_request = replace(connection_request, snap_side="a")
+
+    def forbidden_native(_name: str) -> None:
+        raise AssertionError("A refused nominal snap must not edit native state")
+
+    monkeypatch.setattr(
+        implementation, "importlib", SimpleNamespace(import_module=forbidden_native)
+    )
     outcome = adapter.create_physical_connection(replace(connection_request, snap_to_nominal=True))
     assert not outcome.success
     assert outcome.handle is None
-    assert outcome.detail and "measured" in outcome.detail.lower()
+    assert outcome.detail and guard in outcome.detail.lower()
+    assert not adapter._constraints  # pyright: ignore[reportPrivateUsage]
+    assert adapter._next_constraint == 0  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize("unknown", ["module", "link"])
@@ -430,20 +449,36 @@ try:
     session.shutdown()
     session = None
 
-    # Unsupported nominal snapping is also a backend refusal in the full core
-    # transaction, with no authored joint and no body movement.
+    # A nominal commit removes the accepted 4 mm gap without advancing time.
+    # The confirmed native joint then retains its identity through a solver step.
     session, adapter = new_session(nominal=True)
     initial = {module_id: module.pose for module_id, module in session.world.modules.items()}
     cursor = len(native_events)
-    session.request_dock(connector_a, connector_b)
-    events = session.step(0.0)
-    failures = [event for event in events if isinstance(event, DockFailed)]
-    assert len(failures) == 1 and failures[0].reason.value == "backend_refused", events
-    assert "measured" in failures[0].detail.lower()
-    assert not session.world.connections and not joint_prims()
-    assert len(native_events) == cursor
-    for module_id, pose in initial.items():
-        assert session.world.modules[module_id].pose.is_close(pose)
+    connection, joint = commit_pair()
+    assert session.world.time_s == 0.0
+    assert session.world.modules[ids[0]].pose.is_close(initial[ids[0]])
+    # The commit follows ingestion in RuntimeSession.step. Observe the native
+    # snap now, then ingest a fresh snapshot without taking a physics step.
+    native = adapter.snapshot()
+    near_vector(native.link_states[ids[1]]["base_link"].pose.translation, (0.1, 0.0, 0.0))
+    session.step(0.0)
+    assert session.world.time_s == 0.0
+    near_vector(session.world.modules[ids[1]].pose.translation, (0.1, 0.0, 0.0))
+    assert not session.world.modules[ids[1]].pose.is_close(initial[ids[1]])
+    nominal = Transform.from_rpy((0.0, 0.0, 0.0), (0.0, 0.0, math.pi))
+    assert relative_pose(connection).is_close(
+        nominal, position_tolerance_m=1e-6, orientation_tolerance_rad=1e-5)
+    assert connection.relative_transform.is_close(nominal)
+    path = str(joint.GetPath())
+    native_id = native_joints[path]
+    assert [event[0] for event in native_events[cursor:]] == ["created"]
+    session.step(dt, process_connectors=False)
+    assert session.world.time_s == dt
+    assert native_joints[path] == native_id and len(joint_prims()) == 1
+    assert relative_pose(connection).is_close(
+        nominal, position_tolerance_m=1e-5, orientation_tolerance_rad=1e-5)
+    assert fingerprint() == before, "Nominal docking changed the source Robot Pack"
+    release_pair(connection)
     session.shutdown()
     session = None
     assert not native_joints and not stage.GetPrimAtPath("/World/ModSim")
@@ -473,33 +508,10 @@ finally:
 def test_real_fixed_docking_is_confirmed_holds_releases_and_restores_collisions(
     example_pack_dir: Path, tmp_path: Path
 ) -> None:
-    interpreter = os.environ.get(ISAAC_SIM_PYTHON_ENV)
-    if not interpreter:
-        pytest.skip(f"Set {ISAAC_SIM_PYTHON_ENV} to run native Isaac docking tests")
-    environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    environment["PYTHONNOUSERSITE"] = "1"
-    environment["PYTHONUNBUFFERED"] = "1"
-    report = tmp_path / "docking-completed.json"
-    log = tmp_path / "native-docking.log"
-    with log.open("w", encoding="utf-8") as output:
-        child = subprocess.run(
-            [
-                interpreter,
-                "-c",
-                textwrap.dedent(_NATIVE_DOCKING_TEST),
-                str(example_pack_dir),
-                str(report),
-            ],
-            cwd=tmp_path,
-            env=environment,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            timeout=300,
-            check=False,
-        )
-    diagnostics = log.read_text(encoding="utf-8", errors="replace")[-8000:]
-    assert child.returncode == 0, diagnostics
-    assert report.is_file(), diagnostics
-    assert json.loads(report.read_text(encoding="utf-8")) == {"verified": True, "scenarios": 4}
+    assert run_native_report(
+        _NATIVE_DOCKING_TEST,
+        tmp_path,
+        example_pack_dir,
+        report_name="docking-completed.json",
+        log_name="native-docking.log",
+    ) == {"verified": True, "scenarios": 4}

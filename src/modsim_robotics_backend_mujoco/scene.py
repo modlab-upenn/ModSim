@@ -115,7 +115,7 @@ class CompiledScene:
 
     ``exclusions_per_weld`` entries are reserved for every weld slot: one for
     the weld's own two bodies and one for each extra pair a ``driven_fixed``
-    surface request can name (docs/continuous_docking.md 7.4).
+    surface request can name (docs/reference/continuous-docking.md 7.4).
     """
     exclusions_per_weld: int = 1
     """Reserved exclusion entries per weld slot."""

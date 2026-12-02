@@ -28,36 +28,26 @@ from PySide6.QtWidgets import (
     QStyleOptionButton,
     QWidget,
 )
+from tests.studio_fixtures import ViewportStub, discard_window
+from tests.studio_fixtures import application as application
+from tests.studio_fixtures import edit_project_interpreter as _edit_project_interpreter
+from tests.studio_fixtures import local_settings as local_settings
 
-from modsim_robotics.importers import ImportedRobotAsset
-from modsim_robotics.robot_packs import ModuleType, RobotPackLoader
+from modsim_robotics.robot_packs import RobotPackLoader
 from modsim_robotics.runtime import RuntimeInspectorConfig
 from modsim_robotics_studio import _window_sizing, main_window, runtime_window
 from modsim_robotics_studio.appearance import theme_manager
 from modsim_robotics_studio.project import StudioProject
 from modsim_robotics_studio.project_file import PROJECT_FILE_NAME, StudioProjectFile
+from modsim_robotics_studio.project_settings_dialog import ProjectSettingsDialog
 
 _EXAMPLE = Path(__file__).resolve().parents[1] / "examples/robot_packs/generic_cube"
 
 
-class _ViewportStub(QWidget):
-    entity_selected = Signal(str, str)
-
+class _ViewportStub(ViewportStub):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.on_close: Callable[[], None] | None = None
-
-    def render_module(self, _asset: ImportedRobotAsset, _module: ModuleType) -> None:
-        pass
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
 
     def close(self) -> bool:
         if self.on_close is not None:
@@ -101,26 +91,6 @@ class _ControllerStub(QObject):
         return True
 
 
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
-
-
-@pytest.fixture(autouse=True)
-def local_settings(
-    application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    settings = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
-
-    def selected_settings(*_args: object, **_kwargs: object) -> QSettings:
-        return settings
-
-    monkeypatch.setattr(_window_sizing, "QSettings", selected_settings)
-    monkeypatch.setattr(main_window, "QSettings", selected_settings)
-    monkeypatch.setattr(theme_manager(), "_settings", settings)
-
-
 @pytest.fixture
 def pack_path(tmp_path: Path) -> Path:
     return Path(shutil.copytree(_EXAMPLE, tmp_path / "generic_cube"))
@@ -143,11 +113,7 @@ def builder(
         yield window
     finally:
         window.runtime_workspace.stop_and_wait()
-        window.project = None
-        window.project_file = None
-        window.runtime_workspace.configure_project(None)
-        window.close()
-        window.deleteLater()
+        discard_window(window)
         application.processEvents()
 
 
@@ -336,10 +302,11 @@ def test_isaac_workspace_passes_session_local_interpreter_to_a_headless_process(
     assert not workspace.isaacsim_python_row.isHidden()
     assert workspace.viewer.isEnabled() and workspace.viewer.isChecked()
     assert "Isaac Sim" in workspace.viewer.text()
-    workspace.isaacsim_python.setText(sys.executable)
+    _edit_project_interpreter(builder, sys.executable)
     workspace.backend.setCurrentIndex(workspace.backend.findData("mock"))
     workspace.backend.setCurrentIndex(workspace.backend.findData("isaacsim"))
-    assert workspace.isaacsim_python.text() == sys.executable
+    assert builder.project_file is not None
+    assert builder.project_file.settings.isaacsim_python == sys.executable
     workspace.viewer.setChecked(False)
     report = workspace.validate_runtime()
     assert report is not None and report.valid, None if report is None else report.errors
@@ -363,10 +330,18 @@ def test_isaac_interpreter_browse_reuses_the_themed_hidden_folder_dialog(
         return selected_path
 
     monkeypatch.setattr(main_window, "_select_path", choose)
+
+    def browse(dialog: ProjectSettingsDialog) -> int:
+        dialog.browse_button.click()
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(ProjectSettingsDialog, "exec", browse)
     workspace.backend.setCurrentIndex(workspace.backend.findData("isaacsim"))
-    workspace.isaacsim_python_browse.click()
-    assert workspace.isaacsim_python.text() == selected_path
-    assert calls == ["Select Isaac Sim Python"]
+    workspace.project_settings_button.click()
+    assert builder.project_file is not None
+    assert builder.project_file.settings.isaacsim_python == selected_path
+    assert calls == ["Select project Isaac Sim Python"]
 
 
 @pytest.mark.parametrize("point_size", [9, 14, 18])

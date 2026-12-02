@@ -25,12 +25,18 @@ from modsim_robotics.robot_packs import (
 )
 
 
+def _file_bytes(root: Path) -> dict[Path, bytes]:
+    return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
 def test_split_yaml_semantic_round_trip(example_pack_dir: Path, tmp_path: Path) -> None:
+    source_documents = _file_bytes(example_pack_dir)
     loader = RobotPackLoader()
     original = loader.load(example_pack_dir)
     destination = tmp_path / "round_trip"
 
     written = RobotPackWriter().write(original, destination)
+    assert _file_bytes(example_pack_dir) == source_documents
     reloaded = loader.load(written.root)
 
     assert reloaded.pack == original.pack
@@ -39,16 +45,8 @@ def test_split_yaml_semantic_round_trip(example_pack_dir: Path, tmp_path: Path) 
     module_yaml = (destination / "specs" / "module_types.yaml").read_text(encoding="utf-8")
     assert "\n    id: generic_cube\n" not in module_yaml
     assert module_yaml.index("- id: front") < module_yaml.index("- id: rear")
-
-
-def test_writer_output_is_deterministic(example_pack_dir: Path, tmp_path: Path) -> None:
-    loaded = RobotPackLoader().load(example_pack_dir)
-    first = tmp_path / "first"
     second = tmp_path / "second"
-
-    RobotPackWriter().write(loaded, first)
-    RobotPackWriter().write(loaded, second)
-
+    RobotPackWriter().write(original, second)
     relative_documents = (
         "robot_pack.yaml",
         "specs/module_types.yaml",
@@ -57,7 +55,7 @@ def test_writer_output_is_deterministic(example_pack_dir: Path, tmp_path: Path) 
         "mappings/urdf_mapping.yaml",
     )
     for relative_path in relative_documents:
-        assert (first / relative_path).read_bytes() == (second / relative_path).read_bytes()
+        assert (destination / relative_path).read_bytes() == (second / relative_path).read_bytes()
 
 
 def test_writer_refuses_to_overwrite_by_default(example_pack_dir: Path, tmp_path: Path) -> None:
@@ -68,23 +66,6 @@ def test_writer_refuses_to_overwrite_by_default(example_pack_dir: Path, tmp_path
 
     with pytest.raises(RobotPackWriteError, match="refusing existing destination"):
         writer.write(loaded, destination)
-
-
-def test_writer_does_not_mutate_source_pack(example_pack_dir: Path, tmp_path: Path) -> None:
-    source_documents = {
-        path.relative_to(example_pack_dir): path.read_bytes()
-        for path in example_pack_dir.rglob("*")
-        if path.is_file()
-    }
-    loaded = RobotPackLoader().load(example_pack_dir)
-
-    RobotPackWriter().write(loaded, tmp_path / "copy")
-
-    assert source_documents == {
-        path.relative_to(example_pack_dir): path.read_bytes()
-        for path in example_pack_dir.rglob("*")
-        if path.is_file()
-    }
 
 
 def test_writer_with_missing_aggregate_mapping_fails_before_writing(

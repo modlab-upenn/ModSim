@@ -1,4 +1,4 @@
-"""Sliding point connectors over a surface (docs/continuous_docking.md 11, A2, A3)."""
+"""Sliding point connectors over a surface (docs/reference/continuous-docking.md 11, A2, A3)."""
 
 from __future__ import annotations
 

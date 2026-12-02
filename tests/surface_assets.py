@@ -2,7 +2,7 @@
 
 ``surface_fixtures.surface_pack`` reuses the generic cube asset for both module
 types, so a MuJoCo strut there is a single body. Phase 3 needs more than that
-(docs/continuous_docking.md 14.5): a strut whose surface contact links are on
+(docs/reference/continuous-docking.md 7.4): a strut whose surface contact links are on
 several bodies, and wheel joints whose measured rates drive a slide. This
 module writes a minimal pair of URDFs into a temporary pack directory:
 

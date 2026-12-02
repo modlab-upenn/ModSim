@@ -108,7 +108,7 @@ def magnet_release_exceeded(
 
     This is the interim release rule (``docking_policy.magnet_release_height_m``)
     that stands in for the magnet force curve F(h) until Phase 5
-    (docs/continuous_docking.md 8.2): above the threshold the magnets hold
+    (docs/reference/continuous-docking.md 8.2): above the threshold the magnets hold
     nothing. ``None`` when the type declares no threshold, the connector has
     no magnet-height joint, or the backend has not reported the joint.
     """

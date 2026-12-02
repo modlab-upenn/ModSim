@@ -9,8 +9,8 @@ scene, a simulator process, or a Studio window. This separation lets the same
 pack support visual authoring, deterministic semantic tests, and physical
 simulation.
 
-The format and persistence contract is `docs/robot_pack_spec.md` in the
-repository. This page explains how the implementation carries that contract
+The [RobotPack format reference](../reference/robot-pack-format.md) defines
+the format and persistence contract. This page explains how the implementation carries it
 through loading, validation, editing, and saving. Start with the
 [architecture overview](index.md) for the surrounding system.
 

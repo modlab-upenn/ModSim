@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QApplication
+from tests.studio_fixtures import application as application
 
 from modsim_robotics.units import QuantityKind, UnitError
 from modsim_robotics_studio.quantity_widgets import (
@@ -19,12 +20,6 @@ from modsim_robotics_studio.quantity_widgets import (
     QuantityListEdit,
     QuantityVectorEdit,
 )
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
 
 
 def test_scalar_converts_explicit_input_and_displays_unit(application: QApplication) -> None:

@@ -101,7 +101,20 @@ from modsim_robotics.robot_packs import (
     ValidationReport,
 )
 from modsim_robotics.runtime import RuntimeDemo, RuntimeInspectorConfig
-from modsim_robotics.runtime.freesn import FREESN_DEMOS, freesn_demo_duration_s
+from modsim_robotics.runtime._presets import (
+    KINEMATIC_MBLOCKS as _RUNTIME_KINEMATIC_MBLOCKS,
+)
+from modsim_robotics.runtime._presets import (
+    PHYSICAL_MBLOCKS_SEQUENCES as _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES,
+)
+from modsim_robotics.runtime._presets import (
+    PHYSICAL_SMORES_ROUTES as _RUNTIME_PHYSICAL_SMORES_ROUTES,
+)
+from modsim_robotics.runtime._presets import (
+    runtime_demo_defaults,
+    scene_owns_connector_gap,
+)
+from modsim_robotics.runtime.freesn import FREESN_DEMOS
 from modsim_robotics.runtime.momentum_pivot import MAX_MOMENTUM_TIMESTEP_S
 from modsim_robotics.runtime.physics_docking import MAX_PHYSICAL_TIMESTEP_S
 from modsim_robotics.runtime.reconfiguration import (
@@ -447,50 +460,6 @@ def studio_command(
     raise typer.Exit(code=studio_main(resolved_pack, home=home))
 
 
-_RUNTIME_KINEMATIC_MBLOCKS = {
-    RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT,
-    RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE,
-    RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE,
-}
-_RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES = {
-    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE,
-    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW,
-}
-_RUNTIME_PHYSICAL_SMORES_ROUTES = {
-    RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE,
-    RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
-    RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
-}
-_RUNTIME_PHYSICAL_MBLOCKS = _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES | {
-    RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT,
-}
-_RUNTIME_PHYSICAL_SMORES = _RUNTIME_PHYSICAL_SMORES_ROUTES | {
-    RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK,
-}
-_RUNTIME_DEFAULT_DURATION_S = {
-    **{demo: freesn_demo_duration_s(demo) for demo in FREESN_DEMOS},
-    RuntimeDemo.DOCK: 4.0,
-    RuntimeDemo.DOCK_UNDOCK: 6.0,
-    RuntimeDemo.SMORES_DIFF_DRIVE_DOCK_UNDOCK: 12.0,
-    RuntimeDemo.SMORES_DRIVER_TO_SNAKE: 14.0,
-    RuntimeDemo.SMORES_PHYSICAL_DRIVER_TO_SNAKE: 270.0,
-    RuntimeDemo.SMORES_ONLINE_ASSEMBLY: 360.0,
-    RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE: 360.0,
-    RuntimeDemo.MBLOCKS_FIVE_MODULE_PIVOT: 8.0,
-    RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT: 5.0,
-    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_LINE: 12.0,
-    RuntimeDemo.MBLOCKS_PHYSICAL_TWELVE_MODULE_STAIRCASE: 12.0,
-    RuntimeDemo.MBLOCKS_TWELVE_MODULE_LINE: 24.0,
-    RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE: 28.0,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE: 120.0,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_LARGE: 180.0,
-    RuntimeDemo.MBLOCKS_ONLINE_LATTICE_ELBOW: 240.0,
-}
-
-
 def _runtime_cli_defaults(demo: RuntimeDemo) -> tuple[float, float, bool, float]:
     """Resolve the selected demo's duration, timestep, gravity and root height.
 
@@ -501,22 +470,7 @@ def _runtime_cli_defaults(demo: RuntimeDemo) -> tuple[float, float, bool, float]
         Duration in seconds, timestep in seconds, gravity/ground default and
         root height in metres. Explicit CLI options override these defaults.
     """
-    if demo in FREESN_DEMOS:
-        dt_s = 0.001
-    elif demo in _RUNTIME_PHYSICAL_MBLOCKS_SEQUENCES:
-        dt_s = MAX_MOMENTUM_TIMESTEP_S
-    elif demo is RuntimeDemo.MBLOCKS_MOMENTUM_PIVOT:
-        dt_s = 0.00025
-    else:
-        dt_s = 0.002
-    if demo in _RUNTIME_PHYSICAL_MBLOCKS or demo is RuntimeDemo.MBLOCKS_TWELVE_MODULE_STAIRCASE:
-        height_m = 0.025
-    elif demo in _RUNTIME_PHYSICAL_SMORES:
-        height_m = 0.05
-    else:
-        height_m = 0.0
-    physical = demo in _RUNTIME_PHYSICAL_MBLOCKS or demo in _RUNTIME_PHYSICAL_SMORES
-    return _RUNTIME_DEFAULT_DURATION_S[demo], dt_s, physical, height_m
+    return runtime_demo_defaults(demo)
 
 
 def _runtime_cli_connector_gap(config: RuntimeInspectorConfig) -> float | None:
@@ -528,12 +482,7 @@ def _runtime_cli_connector_gap(config: RuntimeInspectorConfig) -> float | None:
     Returns:
         None for a scenario-owned route; otherwise the supplied gap or 0.02 m.
     """
-    if (
-        config.demo in FREESN_DEMOS
-        or config.demo in _RUNTIME_PHYSICAL_SMORES_ROUTES
-        or config.demo in _RUNTIME_KINEMATIC_MBLOCKS
-        or config.demo in _RUNTIME_PHYSICAL_MBLOCKS
-    ):
+    if scene_owns_connector_gap(config.demo):
         return None
     return 0.02 if config.connector_gap_m is None else config.connector_gap_m
 

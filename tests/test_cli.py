@@ -13,7 +13,6 @@ from typing import cast
 import pytest
 from typer.testing import CliRunner
 
-from modsim_robotics import __version__
 from modsim_robotics.backends import registry as backend_registry
 from modsim_robotics.backends.registry import BACKEND_ENV_VAR
 from modsim_robotics.cli import app
@@ -27,9 +26,30 @@ from modsim_robotics.units import UnitPreferences
 runner = CliRunner()
 
 
+@pytest.fixture
+def runtime_configs(monkeypatch: pytest.MonkeyPatch) -> list[RuntimeInspectorConfig]:
+    """Capture the real CLI request without importing or launching Studio."""
+    captured: list[RuntimeInspectorConfig] = []
+    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
+
+    def main(
+        config: object, *, home: Path | None = None, preferences: UnitPreferences | None = None
+    ) -> int:
+        assert isinstance(config, RuntimeInspectorConfig)
+        captured.append(config)
+        return 0
+
+    runtime_app.__dict__["main"] = main
+    monkeypatch.setitem(sys.modules, runtime_app.__name__, runtime_app)
+    return captured
+
+
 @pytest.mark.parametrize("command", (("runtime",), ("run", "--gui")))
 def test_runtime_accepts_a_capable_registered_engine_without_constructing_it(
-    smores_pack_dir: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
+    smores_pack_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+    runtime_configs: list[RuntimeInspectorConfig],
 ) -> None:
     """The CLI refactor must retain main's capability-based engine selection."""
     capabilities = replace(backend_registry.backend_capabilities("mujoco"), name="review_engine")
@@ -47,20 +67,6 @@ def test_runtime_accepts_a_capable_registered_engine_without_constructing_it(
             capabilities=capabilities,
         ),
     )
-    launches: list[RuntimeInspectorConfig] = []
-    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
-
-    def main(
-        config: RuntimeInspectorConfig,
-        *,
-        home: Path | None = None,
-        preferences: UnitPreferences | None = None,
-    ) -> int:
-        launches.append(config)
-        return 0
-
-    runtime_app.__dict__["main"] = main
-    monkeypatch.setitem(sys.modules, runtime_app.__name__, runtime_app)
     result = runner.invoke(
         app,
         [
@@ -73,24 +79,10 @@ def test_runtime_accepts_a_capable_registered_engine_without_constructing_it(
         ],
     )
     assert result.exit_code == 0, result.output
-    (config,) = launches
+    (config,) = runtime_configs
     assert config.backend == "review_engine"
     assert config.viewer_enabled
     assert config.duration_s == 270.0
-
-
-def test_cli_help_succeeds() -> None:
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
-    assert "Robot Packs" in result.stdout
-    assert "studio" in result.stdout
-    assert "run" in result.stdout
-
-
-def test_cli_version_succeeds() -> None:
-    result = runner.invoke(app, ["--version"])
-    assert result.exit_code == 0
-    assert result.stdout.strip() == f"modsim-robotics {__version__}"
 
 
 def test_cli_validate_valid_pack_exits_zero(example_pack_dir: Path) -> None:
@@ -426,24 +418,12 @@ def test_cli_runtime_requires_both_selected_connectors(example_pack_dir: Path) -
 )
 def test_cli_runtime_launches_the_standalone_inspector_with_resolved_viewer_mode(
     example_pack_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    runtime_configs: list[RuntimeInspectorConfig],
     command: tuple[str, ...],
     backend: str | None,
     viewer_arguments: tuple[str, ...],
     expected_viewer_enabled: bool,
 ) -> None:
-    captured: dict[str, object] = {}
-
-    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
-
-    def fake_main(
-        config: object, *, home: Path | None = None, preferences: UnitPreferences | None = None
-    ) -> int:
-        captured["config"] = config
-        return 0
-
-    runtime_app.main = fake_main  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "modsim_robotics_studio.runtime_app", runtime_app)
 
     arguments = [
         *command,
@@ -463,8 +443,7 @@ def test_cli_runtime_launches_the_standalone_inspector_with_resolved_viewer_mode
     result = runner.invoke(app, arguments)
 
     assert result.exit_code == 0, result.output
-    config = captured["config"]
-    assert isinstance(config, RuntimeInspectorConfig)
+    (config,) = runtime_configs
     assert config.pack_path == example_pack_dir
     assert config.backend == ("mujoco" if backend is None else backend)
     assert config.fixed_connector == "front"
@@ -477,20 +456,9 @@ def test_cli_runtime_launches_the_standalone_inspector_with_resolved_viewer_mode
 @pytest.mark.parametrize("command", (("runtime",), ("run", "--gui")))
 def test_cli_runtime_accepts_the_descriptive_real_time_factor_alias(
     example_pack_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    runtime_configs: list[RuntimeInspectorConfig],
     command: tuple[str, ...],
 ) -> None:
-    captured: dict[str, object] = {}
-    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
-
-    def fake_main(
-        config: object, *, home: Path | None = None, preferences: UnitPreferences | None = None
-    ) -> int:
-        captured["config"] = config
-        return 0
-
-    runtime_app.main = fake_main  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "modsim_robotics_studio.runtime_app", runtime_app)
 
     result = runner.invoke(
         app,
@@ -506,8 +474,7 @@ def test_cli_runtime_accepts_the_descriptive_real_time_factor_alias(
     )
 
     assert result.exit_code == 0, result.output
-    config = captured["config"]
-    assert isinstance(config, RuntimeInspectorConfig)
+    (config,) = runtime_configs
     assert config.real_time_factor == pytest.approx(0.5)
 
 
@@ -522,22 +489,11 @@ def test_cli_runtime_accepts_the_descriptive_real_time_factor_alias(
 )
 def test_cli_runtime_demo_selects_a_reproducible_default_duration(
     example_pack_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    runtime_configs: list[RuntimeInspectorConfig],
     command: tuple[str, ...],
     demo: RuntimeDemo,
     expected_duration_s: float,
 ) -> None:
-    captured: dict[str, object] = {}
-    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
-
-    def fake_main(
-        config: object, *, home: Path | None = None, preferences: UnitPreferences | None = None
-    ) -> int:
-        captured["config"] = config
-        return 0
-
-    runtime_app.main = fake_main  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "modsim_robotics_studio.runtime_app", runtime_app)
 
     result = runner.invoke(
         app,
@@ -552,8 +508,7 @@ def test_cli_runtime_demo_selects_a_reproducible_default_duration(
     )
 
     assert result.exit_code == 0, result.output
-    config = captured["config"]
-    assert isinstance(config, RuntimeInspectorConfig)
+    (config,) = runtime_configs
     assert config.demo is demo
     assert config.duration_s == expected_duration_s
     assert config.connector_gap_m == pytest.approx(0.02)
@@ -571,22 +526,11 @@ def test_cli_runtime_demo_selects_a_reproducible_default_duration(
 )
 def test_cli_runtime_physical_smores_demos_supply_physics_defaults(
     smores_pack_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    runtime_configs: list[RuntimeInspectorConfig],
     command: tuple[str, ...],
     demo: RuntimeDemo,
     expected_duration_s: float,
 ) -> None:
-    captured: dict[str, object] = {}
-    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
-
-    def fake_main(
-        config: object, *, home: Path | None = None, preferences: UnitPreferences | None = None
-    ) -> int:
-        captured["config"] = config
-        return 0
-
-    runtime_app.main = fake_main  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "modsim_robotics_studio.runtime_app", runtime_app)
 
     result = runner.invoke(
         app,
@@ -600,8 +544,7 @@ def test_cli_runtime_physical_smores_demos_supply_physics_defaults(
     )
 
     assert result.exit_code == 0, result.output
-    config = captured["config"]
-    assert isinstance(config, RuntimeInspectorConfig)
+    (config,) = runtime_configs
     assert config.demo is demo
     assert config.duration_s == pytest.approx(expected_duration_s)
     assert config.gravity
@@ -783,24 +726,10 @@ def test_cli_isaac_runtime_passes_interpreter_override_without_changing_environm
 )
 def test_cli_isaac_online_demos_keep_physical_presets(
     example_pack_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    runtime_configs: list[RuntimeInspectorConfig],
     command: tuple[str, ...],
     demo: RuntimeDemo,
 ) -> None:
-    captured: list[RuntimeInspectorConfig] = []
-    runtime_app = ModuleType("modsim_robotics_studio.runtime_app")
-
-    def fake_main(
-        config: RuntimeInspectorConfig,
-        *,
-        home: Path | None = None,
-        preferences: UnitPreferences | None = None,
-    ) -> int:
-        captured.append(config)
-        return 0
-
-    runtime_app.main = fake_main  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "modsim_robotics_studio.runtime_app", runtime_app)
     result = runner.invoke(
         app,
         [
@@ -814,8 +743,7 @@ def test_cli_isaac_online_demos_keep_physical_presets(
         ],
     )
     assert result.exit_code == 0, result.output
-    assert len(captured) == 1
-    config = captured[0]
+    (config,) = runtime_configs
     assert config.demo is demo and config.backend == "isaacsim"
     assert config.gravity and config.ground
     assert config.height_m == 0.05 and config.dt_s == 0.002 and config.duration_s == 360.0

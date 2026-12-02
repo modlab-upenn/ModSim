@@ -15,8 +15,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QTreeWidgetItem, QWidget
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QTreeWidgetItem
+from tests.studio_fixtures import CountingViewportStub as _ViewportStub
+from tests.studio_fixtures import application as application
+from tests.studio_fixtures import discard_window, isolated_window_settings
 
 from modsim_robotics.user_data import library_pack_destination
 from modsim_robotics_studio import _window_sizing, main_window
@@ -26,23 +29,13 @@ from modsim_robotics_studio.project_file import StudioProjectFile
 from modsim_robotics_studio.quantity_widgets import QuantityVectorEdit
 
 
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
-
-
 @pytest.fixture(autouse=True)
 def local_settings(
     application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    settings = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
+    isolated_window_settings(monkeypatch, tmp_path / "studio.ini")
 
-    def selected_settings(*_args: object, **_kwargs: object) -> QSettings:
-        return settings
-
-    monkeypatch.setattr(_window_sizing, "QSettings", selected_settings)
-    monkeypatch.setattr(main_window, "QSettings", selected_settings)
+    monkeypatch.setattr(main_window, "QSettings", _window_sizing.QSettings)
 
 
 @pytest.fixture
@@ -90,28 +83,6 @@ def test_unknown_saved_theme_falls_back_without_rewriting_settings(
     restored.deleteLater()
 
 
-class _ViewportStub(QWidget):
-    """Keep these tests about UI state; real VTK is exercised by the launch smoke test."""
-
-    entity_selected = Signal(str, str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.render_count = 0
-
-    def render_module(self, *_args: object) -> None:
-        self.render_count += 1
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
-
-
 @pytest.fixture
 def builder(
     application: QApplication,
@@ -127,11 +98,7 @@ def builder(
     window.show()
     application.processEvents()
     yield window
-    window.project = None  # Edits deliberately remain in memory; no save dialog in teardown.
-    window.project_file = None
-    window.runtime_workspace.configure_project(None)
-    window.close()
-    window.deleteLater()
+    discard_window(window)
 
 
 def test_builder_theme_switch_keeps_pending_edits_selection_and_document(

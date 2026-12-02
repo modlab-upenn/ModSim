@@ -310,18 +310,6 @@ the client does not rewrite strings by guessing which numbers denote physics.
 | `modsim_robotics/cli_options.py` | Compatible quantity input and unchanged bare-number defaults. |
 | `modsim_robotics/runtime/inspection_protocol.py` | Canonical transport and declared legacy telemetry migration. |
 
-## Implementation checklist
-
-- [x] Fixed SI and quaternion runtime contract, with existing RPY persistence.
-- [x] Shared quantity definitions, conversion, parsing, formatting, and field metadata.
-- [x] Context-aware joint quantities and readable Python pose constructors.
-- [x] Shared fifteen-quantity user profile with local atomic persistence.
-- [x] Authoring controls for module, joint, connector, and built-in lattice data.
-- [x] Runtime setup and integrated/standalone Inspector presentation.
-- [x] CLI quantity suffixes, persistent profile commands, and temporary output choices.
-- [x] Canonical planning telemetry with explicit transport migration.
-- [x] Automated coverage for conversion, precision, drafts, persistence, and runtime invariants.
-
 Robot Pack format 0.1, the URDF format, and mechanical asset scaling remain
 unchanged. Displaying millimeters never scales geometry by 1000. Alternate-unit
 YAML and arbitrary unit algebra are separate format/API proposals, not required

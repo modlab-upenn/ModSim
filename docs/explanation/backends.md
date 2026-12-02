@@ -9,8 +9,8 @@ connections, and assemblies. This boundary lets the mock, MuJoCo, and Isaac Sim 
 exercise the same connection lifecycle while providing very different levels
 of mechanical fidelity.
 
-The implemented interface contract remains `docs/backends.md` in the
-repository. This explanation follows `src/modsim_robotics/backends/` and
+The [backend contract](../reference/backend-contract.md) defines the implemented
+interface. This explanation follows `src/modsim_robotics/backends/` and
 `src/modsim_robotics_backend_mujoco/` and `src/modsim_robotics_backend_isaacsim/`; it complements the
 [runtime orchestration](runtime-model.mdx) and
 [docking lifecycle](docking-lifecycle.md) pages.
@@ -142,8 +142,8 @@ and executes the selected backend.
 Isaac's registered factory needs a live, host-owned `IsaacSimApplication`.
 The Runtime Inspector's dedicated child constructs that application and
 injects a configured adapter into the runner; the Qt process does not start
-Kit. Studio's **Isaac Sim Python** executable choice is session-local, with an
-optional `MODSIM_ISAACSIM_PYTHON` default. **Native 3D viewer** controls the
+Kit. Studio saves its **Isaac Sim Python** choice in project settings and can
+use a local default or `MODSIM_ISAACSIM_PYTHON`. **Native 3D viewer** controls the
 Isaac window, while the dedicated process is used in both display modes.
 
 Capabilities affect behavior: docking refuses before creation when runtime
@@ -341,8 +341,13 @@ and no root steering wrench or state write. This differs from native material
 anisotropy and MuJoCo's tire-pair model. The internal contact buffers are not
 public contact-force feedback. Neither the source URDF nor semantic pack data is rewritten,
 and implicit PD drives are disabled. The authored physical SMORES presets
-use capability checks; their physical execution under Isaac Sim remains unverified. Nominal snapping, hinges, compliance,
-position/velocity commands, and constraint-force reporting remain unsupported. See the
+use capability checks; their physical execution under Isaac Sim remains unverified.
+The adapter also supports guarded nominal snapping, transactional fixed-joint
+retargeting, and FreeSN fixed connections. Reaction-wrench feedback depends on
+the native bridge and selected profile; the SMORES contact profile does not
+advertise it. Hinges, ball joints, compliance, and position/velocity commands
+remain unsupported. Consult the [backend contract](../reference/backend-contract.md)
+for these capability boundaries. See the
 [Isaac implementation guide](../contribute/isaacsim-backend.md) for the host
 sequence, setup, and native acceptance tests.
 

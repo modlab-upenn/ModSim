@@ -4,10 +4,10 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -38,6 +38,8 @@ def isaac(monkeypatch: pytest.MonkeyPatch) -> IsaacSimBackendAdapter:
 def test_registry_capabilities_remain_static_and_match_conservative_adapters(
     isaac: IsaacSimBackendAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from modsim_robotics_backend_isaacsim._native_bridge import bridge_available
+
     def forbidden_factory(_entry: BackendEntry) -> None:
         raise AssertionError("Static discovery must not construct a backend")
 
@@ -51,8 +53,10 @@ def test_registry_capabilities_remain_static_and_match_conservative_adapters(
     assert native.supported_constraint_types == {PhysicalConstraintType.FIXED}
     assert native.supports_joint_commands
     assert native.supported_joint_control_modes == {ControlMode.EFFORT}
-    assert not native.supports_connection_retarget and not native.supports_external_viewer
-    assert not native.supports_constraint_forces and not native.supports_constraint_torques
+    assert not native.supports_external_viewer
+    feedback = bridge_available()
+    assert native.supports_constraint_forces is feedback
+    assert native.supports_constraint_torques is feedback
     mujoco = backend_capabilities("mujoco")
     assert mujoco.supports_connection_retarget
     assert mujoco.supported_constraint_types == {
@@ -127,10 +131,22 @@ def _request() -> ConnectionRequest:
     )
 
 
-def test_isaac_refuses_binding_extra_contact_exclusions_without_claiming_a_joint(
+def test_isaac_refuses_unknown_extra_contact_links_without_claiming_a_joint(
     isaac: IsaacSimBackendAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(isaac, "_loaded", True)
+    monkeypatch.setattr(
+        isaac,
+        "_bodies",
+        {
+            (ModuleInstanceId("point"), "root"): SimpleNamespace(
+                IsValid=lambda: True, GetPath=lambda: "/point/root"
+            ),
+            (ModuleInstanceId("node"), "shell"): SimpleNamespace(
+                IsValid=lambda: True, GetPath=lambda: "/node/shell"
+            ),
+        },
+    )
     request = replace(_request(), extra_contact_exclusions=(("wheel", "shell"),))
     result = isaac.create_physical_connection(request)
     assert not result.success and result.handle is None
@@ -151,21 +167,36 @@ def test_isaac_reports_the_actual_loaded_step_and_refuses_unloaded_queries(
         _ = isaac.physics_timestep_s
 
 
-def test_actual_freesn_prismatic_lifts_are_explicitly_refused_before_native_import(
-    isaac: IsaacSimBackendAdapter, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("module_id", ["freesn_node", "freesn_strut"])
+def test_actual_freesn_assets_pass_staging_and_reach_the_native_import_boundary(
+    isaac: IsaacSimBackendAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    module_id: str,
 ) -> None:
     from modsim_robotics_backend_isaacsim import adapter as implementation
 
     root = Path(__file__).resolve().parents[1] / "examples/robot_packs/freesn"
     loaded = RobotPackLoader().load(root)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    scene = SceneSpec.grid(module_id, 1, spacing_m=0.2)
+    prepared = isaac._prepare_assets(loaded.pack, scene, root, directory=tmp_path / "urdf")
+    assert len(prepared) == 1
+    placement, source, links, joints = prepared[0]
+    assert placement == scene.placements[0]
+    assert source.is_relative_to(tmp_path) and source.is_file()
+    robot = ET.parse(source).getroot()
+    assert {link.get("name") for link in robot.findall("link")} == set(links.values())
+    assert {joint.get("name") for joint in robot.findall("joint")} == set(joints.values())
+    calls: list[str] = []
 
-    def forbidden_native(_name: str) -> Any:
-        raise AssertionError("Unsupported FreeSN prismatic joints must fail before SDK import")
+    def stop_at_native(name: str) -> None:
+        calls.append(name)
+        raise ImportError("test reached native loading")
 
-    monkeypatch.setattr(
-        implementation, "importlib", SimpleNamespace(import_module=forbidden_native)
-    )
-    with pytest.raises(BackendError, match="fixed, revolute, and continuous"):
-        isaac.load(loaded.pack, SceneSpec.grid("freesn_strut", 1, spacing_m=0.2), root=root)
+    monkeypatch.setattr(implementation, "importlib", SimpleNamespace(import_module=stop_at_native))
+    with pytest.raises(BackendError, match="test reached native loading"):
+        isaac.load(loaded.pack, scene, root=root)
+    assert calls == ["omni.usd"]
+    assert isaac._assets is None and isaac._closed
     assert before == {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}

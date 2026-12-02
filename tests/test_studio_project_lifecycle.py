@@ -17,7 +17,7 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 pytest.importorskip("pyqtgraph")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Signal
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,43 +29,30 @@ from PySide6.QtWidgets import (
     QToolButton,
     QWidget,
 )
+from tests.studio_fixtures import RenderedViewportStub, discard_window, isolated_window_settings
+from tests.studio_fixtures import application as application
 
-from modsim_robotics.importers import ImportedRobotAsset
-from modsim_robotics.robot_packs import ModuleType, RobotPackLoader
+from modsim_robotics.robot_packs import RobotPackLoader
 from modsim_robotics.runtime import RuntimeInspectorConfig
 from modsim_robotics_studio import _window_sizing, main_window
 from modsim_robotics_studio.appearance import theme_manager
 from modsim_robotics_studio.project_file import StudioProjectFile
+from modsim_robotics_studio.project_settings_dialog import ProjectSettingsDialog
 
 _Answer = QMessageBox.StandardButton
 
 
-class _ViewportStub(QWidget):
-    entity_selected = Signal(str, str)
-
+class _ViewportStub(RenderedViewportStub):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.rendered: tuple[ImportedRobotAsset, ModuleType] | None = None
         self.clear_count = 0
         self.on_clear: Callable[[], None] | None = None
-
-    def render_module(self, asset: ImportedRobotAsset, module: ModuleType) -> None:
-        self.rendered = asset, module
 
     def clear_scene(self) -> None:
         if self.on_clear is not None:
             self.on_clear()
         self.rendered = None
         self.clear_count += 1
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
 
 
 @dataclass
@@ -89,12 +76,6 @@ class _Harness:
         return window
 
 
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
-
-
 @pytest.fixture
 def harness(
     application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -102,10 +83,7 @@ def harness(
     selected = _Harness(application, tmp_path / "modsim-home")
     monkeypatch.setenv("MODSIM_PATH", str(selected.home))
     monkeypatch.delenv("MODSIM_HOME", raising=False)
-    preferences = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
-
-    def local_settings(*_args: object, **_kwargs: object) -> QSettings:
-        return preferences
+    preferences = isolated_window_settings(monkeypatch, tmp_path / "studio.ini")
 
     def show_error(_self: main_window.MainWindow, title: str, error: BaseException) -> None:
         selected.errors.append({"title": title, "message": str(error)})
@@ -121,8 +99,7 @@ def harness(
     def forbidden_dialog(*_args: object, **_kwargs: object) -> str:
         pytest.fail("This lifecycle callback should not open a file/name picker")
 
-    monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
-    monkeypatch.setattr(main_window, "QSettings", local_settings)
+    monkeypatch.setattr(main_window, "QSettings", _window_sizing.QSettings)
     monkeypatch.setattr(theme_manager(), "_settings", preferences)
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
     monkeypatch.setattr(main_window.MainWindow, "_show_error", show_error)
@@ -134,11 +111,7 @@ def harness(
     finally:
         for window in selected.windows:
             window.runtime_workspace.stop_and_wait()
-            window.project = None
-            window.project_file = None
-            window.runtime_workspace.configure_project(None)
-            window.close()
-            window.deleteLater()
+            discard_window(window)
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         application.processEvents()
 
@@ -193,6 +166,17 @@ def _wait_until(application: QApplication, predicate: Callable[[], bool]) -> Non
     assert predicate(), "Mock runtime did not reach the expected state"
 
 
+def _edit_project_name(window: main_window.MainWindow, value: str) -> None:
+    def edit(dialog: ProjectSettingsDialog) -> int:
+        dialog.name.setText(value)
+        dialog.accept()
+        return dialog.result()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ProjectSettingsDialog, "exec", edit)
+        window.project_settings_action.trigger()
+
+
 @pytest.mark.parametrize("no_arguments", [False, True])
 def test_blank_window_has_only_project_entry_routes_and_no_storage_writes(
     harness: _Harness, no_arguments: bool
@@ -200,6 +184,12 @@ def test_blank_window_has_only_project_entry_routes_and_no_storage_writes(
     window = harness.window(no_arguments=no_arguments)
     assert window.workspaces.currentWidget() is window.landing_page
     assert window.project is None and window.project_file is None
+    assert window.project_toolbar.isHidden()
+    assert not window.project_settings_action.isEnabled()
+    assert {button.text() for button in window.landing_page.findChildren(QPushButton)} == {
+        "New Project",
+        "Open Project",
+    }
     assert not window.close_project_action.isEnabled()
     assert window.close_project_action.shortcut().toString() == "Ctrl+W"
     assert window.new_project_action.shortcut().toString() == "Ctrl+N"
@@ -289,7 +279,7 @@ def test_saved_project_name_updates_history_and_survives_close(
     window = harness.window()
     assert window.create_project(tmp_path / "study", "Original name")
     window._select_tree_entity(("studio_project", "", ""))
-    _inspector_line(window, "Name").setText("Renamed study")
+    _edit_project_name(window, "Renamed study")
     assert window.save_project()
     assert window._recent_projects.entries()[0].name == "Renamed study"
     assert window.close_project()
@@ -389,12 +379,7 @@ def test_close_protects_applied_project_metadata_without_deleting_the_manifest(
     project = window.project_file
     assert project is not None
     window._select_tree_entity(("studio_project", "", ""))
-    _inspector_line(window, "Name").setText("Pending project name")
-    panel = window._inspector_widget
-    assert panel is not None
-    next(
-        button for button in panel.findChildren(QPushButton) if button.text().startswith("Apply")
-    ).click()
+    _edit_project_name(window, "Pending project name")
     assert window.project_file is not None and window.project_file.dirty
     harness.answers.append(answer)
     assert window.close_project() is (answer != _Answer.Cancel)

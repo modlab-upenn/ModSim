@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,12 +23,14 @@ pytest.importorskip("pyvistaqt")
 from PySide6.QtCore import QObject, QPointF, QSettings, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox
+from tests.studio_fixtures import ClearingViewportStub as _Viewport
+from tests.studio_fixtures import application as application
 
 from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.core.ids import ConnectionId, ConnectorInstanceId
 from modsim_robotics.model_views import ModelViewFactory, SphericalAttachmentView
-from modsim_robotics.robot_packs import ModelViewSpec, RobotPack
+from modsim_robotics.robot_packs import ModelViewSpec, RobotPack, RobotPackLoader
 from modsim_robotics.runtime import ReconfigurationPhase, RuntimeDemo, RuntimeInspectorConfig
 from modsim_robotics.runtime.freesn import FREESN_DEMOS
 from modsim_robotics.runtime.inspection import RuntimeInspectorFrame, build_runtime_inspector_frame
@@ -36,6 +40,7 @@ from modsim_robotics_studio import _window_sizing, main_window, runtime_window
 from modsim_robotics_studio.appearance import theme_manager
 from modsim_robotics_studio.project_file import StudioProjectFile
 from modsim_robotics_studio.runtime_graph import TopologyGraphWidget
+from modsim_robotics_studio.runtime_launch import runtime_config_defaults, validate_runtime_launch
 from modsim_robotics_studio.runtime_presenter import (
     RuntimeInspectorPresenter,
     SphericalAttachmentPresentation,
@@ -45,10 +50,79 @@ from modsim_robotics_studio.unit_preferences import UnitManager
 from surface_fixtures import strut_pose, surface_pack, surface_scene
 
 
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    current = QApplication.instance()
-    return current if isinstance(current, QApplication) else QApplication([])
+@pytest.mark.parametrize("demo", sorted(FREESN_DEMOS))
+@pytest.mark.parametrize("valid_interpreter", [True, False])
+def test_isaac_freesn_preflight_explains_missing_bridge_separately_from_interpreter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    demo: RuntimeDemo,
+    valid_interpreter: bool,
+) -> None:
+    bridge = tmp_path / "unbuilt-backend/libmodsim_isaac_joint_wrench.so"
+    monkeypatch.setenv("MODSIM_ISAACSIM_NATIVE_BRIDGE", str(bridge))
+    source = Path(__file__).resolve().parents[1] / "examples/robot_packs/freesn"
+    loaded = RobotPackLoader().load(source)
+    config = runtime_config_defaults(source, demo, "isaacsim")
+    report = validate_runtime_launch(
+        loaded,
+        config,
+        isaacsim_python=sys.executable if valid_interpreter else tmp_path / "missing-sdk/python",
+    )
+    assert not report.valid
+    issue = next(issue for issue in report.errors if issue.code == "runtime.native_bridge")
+    assert str(bridge) in issue.message
+    assert issue.suggested_fix is not None
+    assert "python -m modsim_robotics_backend_isaacsim._native_bridge" in issue.suggested_fix
+    assert "--kit-root" in issue.suggested_fix and "--physx-include" in issue.suggested_fix
+    assert "MODSIM_ISAACSIM_NATIVE_BRIDGE" in issue.suggested_fix
+    assert "Linux developer build" in issue.suggested_fix
+    interpreter_errors = [issue for issue in report.errors if issue.code == "runtime.backend"]
+    assert bool(interpreter_errors) is not valid_interpreter
+    assert not bridge.parent.exists(), "Preflight must not build or create the backend cache"
+
+
+def test_isaac_freesn_preflight_discovers_present_bridge_without_loading_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+
+    bridge = tmp_path / "explicit-bridge.so"
+    bridge.write_bytes(b"File discovery only; ABI check belongs to the native host")
+    monkeypatch.setenv("MODSIM_ISAACSIM_NATIVE_BRIDGE", str(bridge))
+
+    def forbidden_load(_path: str) -> None:
+        raise AssertionError("Preflight must not load a native shared library")
+
+    monkeypatch.setattr(ctypes, "CDLL", forbidden_load)
+    source = Path(__file__).resolve().parents[1] / "examples/robot_packs/freesn"
+    loaded = RobotPackLoader().load(source)
+    report = validate_runtime_launch(
+        loaded,
+        runtime_config_defaults(source, RuntimeDemo.FREESN_NODE, "isaacsim"),
+        isaacsim_python=sys.executable,
+    )
+    assert report.valid, report.errors
+    assert not any(issue.code == "runtime.native_bridge" for issue in report.issues)
+
+
+def test_native_bridge_help_does_not_apply_to_mock_or_custom_script_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODSIM_ISAACSIM_NATIVE_BRIDGE", str(tmp_path / "missing.so"))
+    source = Path(__file__).resolve().parents[1] / "examples/robot_packs/freesn"
+    loaded = RobotPackLoader().load(source)
+    mock = runtime_config_defaults(source, RuntimeDemo.FREESN_NODE, "mock")
+    mock_report = validate_runtime_launch(loaded, mock)
+    assert not mock_report.valid
+    assert not any(issue.code == "runtime.native_bridge" for issue in mock_report.issues)
+    script = tmp_path / "project_script.py"
+    script.write_text("raise AssertionError('Preflight must not import this file')\n")
+    scripted = replace(mock, backend="isaacsim", script_path=script)
+    script_report = validate_runtime_launch(loaded, scripted, isaacsim_python=sys.executable)
+    assert script_report.valid, script_report.errors
+    assert not any(issue.code == "runtime.native_bridge" for issue in script_report.issues)
 
 
 @pytest.fixture
@@ -259,25 +333,6 @@ def test_runtime_window_switches_spherical_and_topology_frames_and_routes_select
         window.close()
         window.deleteLater()
         application.processEvents()
-
-
-class _Viewport(QWidget):
-    entity_selected = Signal(str, str)
-
-    def render_module(self, *_args: object) -> None:
-        pass
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
-
-    def clear_scene(self) -> None:
-        pass
 
 
 def test_project_import_selects_freesn_scene_and_saved_presets_remain_literal(

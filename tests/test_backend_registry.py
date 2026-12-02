@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from modsim_robotics.backends.base import BackendAdapter, BackendError
+from modsim_robotics.backends.base import BackendAdapter, BackendCapabilities, BackendError
 from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.backends.registry import (
     BACKEND_ENV_VAR,
@@ -18,6 +18,7 @@ from modsim_robotics.backends.registry import (
     BackendUnavailableError,
     UnknownBackendError,
     available_backends,
+    backend_capabilities,
     backend_entry,
     create_backend,
     describe_backends,
@@ -144,3 +145,61 @@ assert not any(name.split('.')[0] in {'isaacsim','omni','pxr','PySide6','mujoco'
 def test_isaac_registry_construction_requires_an_explicit_host_application() -> None:
     with pytest.raises(BackendError, match=r"required.*application"):
         create_backend("isaacsim")
+
+
+def test_lazy_capabilities_metadata_takes_precedence_and_rechecks_local_availability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modsim_robotics.backends import registry
+
+    monkeypatch.setattr(
+        registry, "_REGISTRY", {name: backend_entry(name) for name in available_backends()}
+    )
+    available = False
+    queries: list[bool] = []
+
+    def forbidden_loader() -> None:
+        raise AssertionError("Metadata discovery must not import or construct an adapter")
+
+    def capabilities() -> BackendCapabilities:
+        queries.append(available)
+        return BackendCapabilities(
+            name="optional-feedback",
+            supports_constraint_forces=available,
+            supports_constraint_torques=available,
+        )
+
+    register_backend(
+        BackendEntry(
+            name="optional-feedback",
+            summary="Test-only optional native component.",
+            loader=forbidden_loader,  # pyright: ignore[reportArgumentType]
+            capabilities=BackendCapabilities(name="stale-declaration"),
+            capabilities_loader=capabilities,
+        )
+    )
+    for available in (False, True, False):
+        reported = backend_capabilities("optional-feedback")
+        assert reported.name == "optional-feedback"
+        assert reported.supports_constraint_forces is available
+        assert reported.supports_constraint_torques is available
+    assert queries == [False, True, False]
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_isaac_metadata_tracks_optional_bridge_without_importing_an_engine_or_factory(
+    monkeypatch: pytest.MonkeyPatch, available: bool
+) -> None:
+    from modsim_robotics_backend_isaacsim import _native_bridge
+    from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
+    from modsim_robotics_backend_isaacsim.application import IsaacSimApplication
+
+    def forbidden_factory(_entry: BackendEntry) -> None:
+        raise AssertionError("Isaac metadata must not construct an adapter")
+
+    monkeypatch.setattr(BackendEntry, "factory", forbidden_factory)
+    monkeypatch.setattr(_native_bridge, "bridge_available", lambda: available)
+    reported = backend_capabilities("isaacsim")
+    assert reported.supports_constraint_forces is available
+    assert reported.supports_constraint_torques is available
+    assert reported == IsaacSimBackendAdapter(IsaacSimApplication()).capabilities()

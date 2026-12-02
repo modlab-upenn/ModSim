@@ -87,11 +87,11 @@ then use **Runtime → Validate runtime** to check the selected backend,
 demonstration, and Inspector recipe before starting. **Validate → Runtime Launch**
 (`F8`) opens Runtime and runs that same preflight check.
 
-## Save the current workspace pack
+## Save the project and associated pack
 
-Choose **File → Save** (`Ctrl+S`). The state indicator should change from
-**Unsaved changes** to **Saved**, and the status bar reports **Saved** followed
-by the pack directory.
+Choose the shared **Save Project** action (`Ctrl+S`). It captures pending
+authoring edits and project/run settings from any workspace. Resolve any save
+or naming prompts before closing the project.
 
 Save writes canonical YAML through a staged, verified directory replacement.
 It preserves the pack's mechanical assets while persisting semantic edits.
@@ -100,8 +100,8 @@ preserved as an editing format.
 
 Save and Export are unavailable while execution is active. Use **Stop** in
 Runtime, or close an active MuJoCo companion, before saving later edits.
-Backend, duration, and other Runtime launch settings are session choices and
-are not part of the YAML saved by this action.
+Backend, duration, and other Runtime launch settings are saved in the project's
+named run rather than in RobotPack YAML.
 
 Use **YAML Preview** to confirm that the current documents contain:
 
@@ -110,16 +110,19 @@ Use **YAML Preview** to confirm that the current documents contain:
 - `front` and `rear` on `base_link` with opposite docking and approach axes.
 - The runtime-enabled, default `module_topology` recipe.
 
-You can reopen the saved directory with **File → Open Robot Pack** (`Ctrl+O`)
-to verify the persisted project. Reopening replaces the current document, so
-save pending changes first. A restarted runtime will read these same files.
+Reopen the saved project with **Open Project** (`Ctrl+O`) and select its
+associated pack to verify persistence. Save pending changes first. A restarted
+runtime reads that pack's saved library files. See the
+[Studio reference](../reference/studio-workspace.md#documents-and-storage)
+for the separate project, pack, and run documents.
 
 ## Export another copy when needed
 
 Use **File → Export As** (`Ctrl+Shift+S`) to create a new self-contained
 directory. In **Export to a new Robot Pack folder**, choose a new workspace
 folder name, such as `workshop_cube_copy`; it must not already exist.
-Successful export opens that copy as the current project.
+Export preserves the active project's pack association. To work on the exported
+copy, import it through the Project page and save the new association explicitly.
 
 Export preserves the pack's ID and version. A copied directory is not a newly
 identified robot or a newly installed library entry. Keep experimental copies

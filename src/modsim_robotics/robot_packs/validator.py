@@ -759,7 +759,7 @@ class RobotPackValidator:
         completeness_severity: Severity,
         issues: list[ValidationIssue],
     ) -> None:
-        """Check the continuous-docking rules of docs/continuous_docking.md section 3.2."""
+        """Validate section 3.2 of docs/reference/continuous-docking.md."""
         connector_types = pack.hardware_catalog.connector_types
 
         def surface_partners(type_id: str) -> tuple[str, ...]:

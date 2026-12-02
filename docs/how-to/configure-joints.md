@@ -70,7 +70,7 @@ metadata value does not turn an effort command into a speed controller.
 
 Run **Authoring Profile** (`F6`) and **Simulation Metadata (Structural)** (`F7`). Fix missing
 mode-specific limit metadata, click **Apply joint metadata**, and rerun the
-profile. Then **Save** (`Ctrl+S`). Follow
+profile. Then choose **Save Project** (`Ctrl+S`). Follow
 [Validate and save](validate-and-save.md) for the complete handoff.
 
 A backend reads the declaration when constructing its model. Stop an existing

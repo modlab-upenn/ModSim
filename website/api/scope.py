@@ -53,4 +53,8 @@ EXTRA_API_MODULES = {
         "runtime_inspector_process.py",
     },
 }
-EXTRA_PARSED_MODULES = EXTRA_API_MODULES
+EXTRA_PARSED_MODULES = {
+    **EXTRA_API_MODULES,
+    "modsim_robotics_backend_isaacsim": EXTRA_API_MODULES["modsim_robotics_backend_isaacsim"]
+    | {"_camera.py"},
+}

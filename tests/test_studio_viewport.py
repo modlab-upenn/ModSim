@@ -16,6 +16,7 @@ pytest.importorskip("pyvistaqt")
 
 import pyvista as pv
 from PySide6.QtWidgets import QApplication, QWidget
+from tests.studio_fixtures import application as application
 
 from modsim_robotics.importers import ImportedGeometry
 from modsim_robotics.importers.urdf import GeometryKind
@@ -35,12 +36,6 @@ class _HeadlessInteractor(pv.Plotter):
     def render(self) -> None:
         if not self.suppress_rendering:
             self.draws += 1
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
 
 
 @pytest.fixture(scope="module")

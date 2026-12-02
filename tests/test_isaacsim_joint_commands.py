@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,14 +10,13 @@ from typing import Any
 import numpy as np
 import pytest
 
+from isaacsim_fixtures import run_native_report, stub_adapter
 from modsim_robotics.backends.base import BackendError, SupportsJointCommands
 from modsim_robotics.core.entities import JointCommand
 from modsim_robotics.core.ids import JointInstanceId, ModuleInstanceId
 from modsim_robotics.core.scene import SceneSpec
 from modsim_robotics.robot_packs.schema import ControlMode
 from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
-from modsim_robotics_backend_isaacsim.application import IsaacSimApplication
-from modsim_robotics_backend_isaacsim.process import ISAAC_SIM_PYTHON_ENV
 
 
 class _Articulation:
@@ -79,9 +74,7 @@ class _Simulation:
 def effort_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[IsaacSimBackendAdapter, _Articulation, _Simulation]:
-    application = IsaacSimApplication()
-    monkeypatch.setattr(application, "require_running", lambda: None)
-    adapter = IsaacSimBackendAdapter(application)
+    adapter = stub_adapter(monkeypatch)
     module = ModuleInstanceId("robot")
     view = _Articulation()
     simulation = _Simulation(view)
@@ -204,9 +197,7 @@ def test_effort_declarations_need_a_finite_positive_semantic_torque_limit(
     maximum: float | None,
 ) -> None:
 
-    application = IsaacSimApplication()
-    monkeypatch.setattr(application, "require_running", lambda: None)
-    adapter = IsaacSimBackendAdapter(application)
+    adapter = stub_adapter(monkeypatch)
     pack = smores_loaded_pack.pack
     module = pack.hardware_catalog.module_types["smores_ep"]
     joints = list(module.joints)
@@ -315,36 +306,7 @@ def test_real_smores_effort_commands_drive_joints_and_clear_without_resetting_st
     smores_pack_dir: Path,
     tmp_path: Path,
 ) -> None:
-    interpreter = os.environ.get(ISAAC_SIM_PYTHON_ENV)
-    if not interpreter:
-        pytest.skip(f"Set {ISAAC_SIM_PYTHON_ENV} to run native effort commands")
-    environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    environment["PYTHONNOUSERSITE"] = "1"
-    environment["PYTHONUNBUFFERED"] = "1"
-    report = tmp_path / "completed.json"
-    native_log = tmp_path / "native.log"
-    with native_log.open("w", encoding="utf-8") as output:
-        child = subprocess.run(
-            [
-                interpreter,
-                "-c",
-                textwrap.dedent(_NATIVE_EFFORT_TEST),
-                str(smores_pack_dir),
-                str(report),
-            ],
-            cwd=tmp_path,
-            env=environment,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            timeout=300,
-            check=False,
-        )
-    diagnostics = native_log.read_text(encoding="utf-8", errors="replace")[-8000:]
-    assert child.returncode == 0, diagnostics
-    assert report.is_file(), diagnostics
-    result = json.loads(report.read_text(encoding="utf-8"))
+    result = run_native_report(_NATIVE_EFFORT_TEST, tmp_path, smores_pack_dir)
     assert result["verified"] is True
     assert result["left_position_rad"] > 1e-5
     assert result["left_velocity_rad_s"] > 1e-4

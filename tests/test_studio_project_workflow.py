@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 
-from PySide6.QtCore import QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -27,42 +27,17 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QWidget,
 )
+from tests.studio_fixtures import RenderedViewportStub as _ViewportStub
+from tests.studio_fixtures import application as application
+from tests.studio_fixtures import discard_window, isolated_window_settings
 
-from modsim_robotics.importers import ImportedRobotAsset
-from modsim_robotics.robot_packs import ModuleType, RobotPackLoader
+from modsim_robotics.robot_packs import RobotPackLoader
 from modsim_robotics.runtime.inspector_runner import RuntimeInspectorConfig
 from modsim_robotics.runtime.reconfiguration import ReconfigurationPhase
 from modsim_robotics.user_data import install_robot_pack
-from modsim_robotics_studio import _window_sizing, main_window
+from modsim_robotics_studio import main_window
 from modsim_robotics_studio.project_file import PROJECT_FILE_NAME, StudioProjectFile
-
-
-class _ViewportStub(QWidget):
-    entity_selected = Signal(str, str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.rendered: tuple[ImportedRobotAsset, ModuleType] | None = None
-
-    def render_module(self, asset: ImportedRobotAsset, module: ModuleType) -> None:
-        self.rendered = asset, module
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
 
 
 @pytest.fixture
@@ -89,12 +64,8 @@ def reported_errors() -> list[tuple[str, str]]:
 
 @pytest.fixture
 def clean_window_preferences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> QSettings:
-    preferences = QSettings(str(tmp_path / "studio-ui.ini"), QSettings.Format.IniFormat)
+    preferences = isolated_window_settings(monkeypatch, tmp_path / "studio-ui.ini")
 
-    def local_settings(*_args: object, **_kwargs: object) -> QSettings:
-        return preferences
-
-    monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
     return preferences
 
 
@@ -133,11 +104,7 @@ def windows(
         yield create
     finally:
         for window in created:
-            window.project = None
-            window.project_file = None
-            window.runtime_workspace.configure_project(None)
-            window.close()
-            window.deleteLater()
+            discard_window(window)
         application.processEvents()
 
 
@@ -600,7 +567,7 @@ def test_project_import_edit_run_and_reopen_through_the_actual_ui(
         QTest.mouseClick(metadata_button, Qt.MouseButton.LeftButton)
         assert window.project.dirty
         assert window.project.pack.manifest.name == "Edited through the Inspector"
-        save_button = window.document_toolbar.widgetForAction(window.save_action)
+        save_button = window.project_toolbar.widgetForAction(window.save_action)
         assert save_button is not None and save_button.isVisible() and save_button.isEnabled()
         QTest.mouseClick(save_button, Qt.MouseButton.LeftButton)
         assert not window.project.dirty
@@ -665,8 +632,9 @@ def test_project_import_edit_run_and_reopen_through_the_actual_ui(
         assert second._latest_frame.scenario.phase is ReconfigurationPhase.COMPLETE
         assert second.events.model.events
         assert not second.stop_button.isEnabled()
-        click_navigation(window, window.robot_pack_workspace_action, 0)
-        assert {dock: not dock.isHidden() for dock in window._authoring_docks} == dock_preferences
+        assert window.workspaces.currentIndex() == 1
+        assert window.document_toolbar.isHidden() and window.project_toolbar.isVisible()
+        assert save_button.isVisible() and save_button.isEnabled()
         QTest.mouseClick(save_button, Qt.MouseButton.LeftButton)
         saved = StudioProjectFile.open(project_root, home=home)
         run = saved.load_run("default")

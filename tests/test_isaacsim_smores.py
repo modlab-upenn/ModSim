@@ -2,31 +2,20 @@
 
 from __future__ import annotations
 
-import json
-import os
 import shutil
-import subprocess
-import textwrap
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from isaacsim_fixtures import adapter as adapter
+from isaacsim_fixtures import run_native_report
 from modsim_robotics.backends.base import BackendError
 from modsim_robotics.core.scene import SceneSpec
 from modsim_robotics.robot_packs import LoadedRobotPack, RobotPack
 from modsim_robotics.robot_packs.schema import JointType
 from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
-from modsim_robotics_backend_isaacsim.application import IsaacSimApplication
-from modsim_robotics_backend_isaacsim.process import ISAAC_SIM_PYTHON_ENV
-
-
-@pytest.fixture
-def adapter(monkeypatch: pytest.MonkeyPatch) -> IsaacSimBackendAdapter:
-    application = IsaacSimApplication()
-    monkeypatch.setattr(application, "require_running", lambda: None)
-    return IsaacSimBackendAdapter(application)
 
 
 def _with_module(pack: RobotPack, **updates: Any) -> RobotPack:
@@ -53,7 +42,7 @@ def test_smores_preparation_preserves_all_mechanical_links_and_joints(
         assert links["base_link"] == "base_link"
 
 
-@pytest.mark.parametrize("joint_type", [JointType.PRISMATIC, JointType.PLANAR, JointType.FLOATING])
+@pytest.mark.parametrize("joint_type", [JointType.PLANAR, JointType.FLOATING])
 def test_unsupported_mechanical_joint_types_are_refused_before_native_loading(
     adapter: IsaacSimBackendAdapter, smores_loaded_pack: LoadedRobotPack, joint_type: JointType
 ) -> None:
@@ -61,7 +50,25 @@ def test_unsupported_mechanical_joint_types_are_refused_before_native_loading(
     joints = list(loaded.pack.hardware_catalog.module_types["smores_ep"].joints)
     joints[0] = joints[0].model_copy(update={"type": joint_type})
     pack = _with_module(loaded.pack, joints=tuple(joints))
-    with pytest.raises(BackendError, match="fixed, revolute, and continuous"):
+    with pytest.raises(BackendError, match="fixed, revolute, continuous, and prismatic"):
+        adapter.load(pack, SceneSpec.grid("smores_ep", 1, spacing_m=0.3), root=loaded.root)
+
+
+def test_a_supported_prismatic_joint_cannot_replace_an_authored_rotational_joint(
+    adapter: IsaacSimBackendAdapter, smores_loaded_pack: LoadedRobotPack
+) -> None:
+    loaded = smores_loaded_pack
+    joints = list(loaded.pack.hardware_catalog.module_types["smores_ep"].joints)
+    joint = joints[0]
+    assert joint.limits is not None
+    joints[0] = joint.model_copy(
+        update={
+            "type": JointType.PRISMATIC,
+            "limits": joint.limits.model_copy(update={"max_effort_n": 0.04}),
+        }
+    )
+    pack = _with_module(loaded.pack, joints=tuple(joints))
+    with pytest.raises(BackendError, match="joint types and endpoints must match"):
         adapter.load(pack, SceneSpec.grid("smores_ep", 1, spacing_m=0.3), root=loaded.root)
 
 
@@ -319,36 +326,7 @@ finally:
 def test_real_smores_articulations_and_passive_joint_readback(
     smores_pack_dir: Path, tmp_path: Path
 ) -> None:
-    interpreter = os.environ.get(ISAAC_SIM_PYTHON_ENV)
-    if not interpreter:
-        pytest.skip(f"Set {ISAAC_SIM_PYTHON_ENV} to run the articulated Isaac test")
-    environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    environment["PYTHONNOUSERSITE"] = "1"
-    environment["PYTHONUNBUFFERED"] = "1"
-    report = tmp_path / "completed.json"
-    native_log = tmp_path / "native.log"
-    with native_log.open("w", encoding="utf-8") as output:
-        child = subprocess.run(
-            [
-                interpreter,
-                "-c",
-                textwrap.dedent(_NATIVE_SMORES_TEST),
-                str(smores_pack_dir),
-                str(report),
-            ],
-            cwd=tmp_path,
-            env=environment,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            timeout=300,
-            check=False,
-        )
-    diagnostics = native_log.read_text(encoding="utf-8", errors="replace")[-8000:]
-    assert child.returncode == 0, diagnostics
-    assert report.is_file(), diagnostics
-    result = json.loads(report.read_text(encoding="utf-8"))
+    result = run_native_report(_NATIVE_SMORES_TEST, tmp_path, smores_pack_dir)
     assert result["verified"] is True
     assert (result["bodies"], result["joints"], result["connectors"]) == (10, 8, 8)
     assert 0.01 < abs(result["passive_pan_position_rad"]) < 0.1

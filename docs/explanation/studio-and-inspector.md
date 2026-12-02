@@ -3,8 +3,8 @@ title: Studio and Runtime Inspector architecture
 sidebar_label: Studio and Inspector
 ---
 
-ModSim Studio contains **Robot Pack** and **Runtime** workspaces in one
-desktop application. The Builder edits a robot description; Runtime configures
+ModSim Studio contains **Project**, **Robot Pack**, and **Runtime** pages in one
+desktop application. The project owns pack associations and named runs. The Builder edits a robot description; Runtime configures
 a named demonstration and embeds the Inspector that observes its execution
 and controls playback. Sharing a window does not merge document and simulation
 state. Both consume core models; Qt, PyVista, PyQtGraph, and the simulator's
@@ -18,7 +18,7 @@ how live simulation reaches a responsive GUI.
 
 ## Builder document ownership
 
-`modsim_robotics_studio.app.main()` resolves a supplied pack selector, configures
+`modsim_robotics_studio.app.main()` resolves a supplied project target, configures
 session logging, and initializes the shared theme and application icon. It
 shows `StartupSplash` and calls `play_intro()` before importing and constructing
 `MainWindow`. The Qt event loop services the cover and animated progress for
@@ -28,18 +28,22 @@ first appeared. Initialization time counts toward this minimum. The splash can
 pause while GUI-thread imports or VTK construction run. The cover contains its
 single logo, with live feedback over a softly fading lower area. Closing the
 splash cancels the handoff, and startup failure closes it immediately.
-With no selector it passes
-`initial_path=None`, leaving the Builder at its welcome screen without a
-`StudioProject`. The standalone launcher and CLI support both this blank
-authoring state and explicit pack names or paths. Launching the window does not
-initialize the user's library or choose an implicit robot.
+With no target it passes `initial_path=None`, showing the landing page with
+**New Project**, **Open Project**, and recent projects. An explicit target must
+be a saved project directory or manifest. Import and authoring require an open
+project. Launching the window does not initialize the user's library or choose
+an implicit robot.
 
-The blank Builder provides **Open Robot Pack** and **Create from URDF** while
-Save and Export As remain disabled. It logs to
+The Project page associates an installed pack or imports a RobotPack/URDF into
+the managed library. Project-wide Save, Close, and settings remain available
+across the workspace. Studio logs to
 `<working-directory>/.modsim/logs/studio.log` unless `MODSIM_STUDIO_LOG` overrides
 the path. Opening or importing a pack later in the session keeps that same log.
 
 `MainWindow` owns widgets, selection, dialogs, and the current `StudioProject`.
+Its separate `StudioProjectFile` owns the persistent project manifest, pack
+references, named runs, and project settings. See the
+[Studio reference](../reference/studio-workspace.md) for storage and transaction rules.
 `StudioProject` is a GUI-independent frozen dataclass in `project.py`. It holds
 a `LoadedRobotPack`, imported URDF assets used for visualization, and a `dirty`
 flag. Its update methods produce replacement projects after strict validation;
@@ -50,6 +54,7 @@ classDiagram
   direction TB
   class MainWindow {
     +StudioProject project
+    +StudioProjectFile project_file
     +open_project(path)
     -_apply_project_change(change)
   }
@@ -84,11 +89,11 @@ classDiagram
 ```
 
 Opening a pack first uses `RobotPackLoader`, then imports every declared URDF
-through `URDFImporter`. **Create from URDF** instead calls
+through `URDFImporter`. URDF import instead calls
 `StudioProject.create_from_urdf()`, which delegates draft generation to
 `DraftPackBuilder`. Successful import writes a new draft directory immediately,
-then installs the resulting project in the window and enables Save and Export
-As. Later semantic edits remain in memory until persisted. This preserves the
+then associates that library pack with the persistent project and opens its
+authoring model. Later semantic edits remain in memory until persisted. This preserves the
 distinction between the mechanical asset and authored connector semantics
 described in the [RobotPack pipeline](robot-pack-pipeline.md).
 
@@ -208,12 +213,13 @@ connector selections, and recipe checks. View validation builds a small
 in-memory canonical world to exercise the selected builder and configuration;
 it does not compile URDF/MJCF, create an engine, or predict scenario success.
 
-The setup form assembles a session-local `RuntimeInspectorConfig` request, not a
-new document in the Robot Pack. Changing engines preserves the user's timing,
+The setup form assembles a `RuntimeInspectorConfig` request from a selected
+named run. Project-wide Save persists that run separately from RobotPack YAML.
+Changing engines preserves the user's timing,
 connector choices, and scenario tuning; it updates the native-viewer control
 and shows **Isaac Sim Python** for that backend. This executable is selected
-with **Browse**, with `MODSIM_ISAACSIM_PYTHON` supplying the initial default.
-It remains a session-local setting outside the pack. Selecting another demonstration or explicitly resetting its settings
+through shared project settings, with local and environment defaults available.
+It remains outside RobotPack metadata. Selecting another demonstration or explicitly resetting its settings
 reapplies the preset defaults. The recipe action crosses the normal
 `StudioProject` edit boundary, whereas launch-form edits only invalidate the
 runtime readiness report. A successful check is never reused as permission to

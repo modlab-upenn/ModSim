@@ -1,4 +1,4 @@
-"""Opt-in per-axis break limits (docs/continuous_docking.md 8.1 and amendment A5)."""
+"""Opt-in per-axis break limits (docs/reference/continuous-docking.md 8.1 and amendment A5)."""
 
 from __future__ import annotations
 

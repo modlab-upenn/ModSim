@@ -34,6 +34,8 @@ class BackendRequirements:
         constraint_types: Required physical connection types; empty adds no restriction.
         joint_control_modes: Required joint command modes; empty adds no restriction.
         surface_slide: Require driven surface sliding through connection retargeting.
+        constraint_forces: Require measured connection reaction forces in newtons.
+        constraint_torques: Require measured connection reaction moments in newton metres.
     """
 
     gravity: bool = False
@@ -57,8 +59,12 @@ class BackendRequirements:
 
     Only ``supports_connection_retarget`` satisfies this. A ``ball`` constraint
     lets a strut slide passively but cannot be driven, because nothing presses
-    the wheels onto the surface (docs/continuous_docking.md, amendment A3).
+    the wheels onto the surface (docs/reference/continuous-docking.md, amendment A3).
     """
+    constraint_forces: bool = False
+    """Require measured connection reaction forces in newtons."""
+    constraint_torques: bool = False
+    """Require measured connection reaction moments in newton metres."""
 
     def problems(self, capabilities: BackendCapabilities) -> tuple[str, ...]:
         """Describe missing capabilities without loading a backend or scene.
@@ -81,6 +87,10 @@ class BackendRequirements:
             missing.append("runtime connections")
         if self.constraint_removal and not capabilities.supports_constraint_removal:
             missing.append("connection removal")
+        if self.constraint_forces and not capabilities.supports_constraint_forces:
+            missing.append("connection force feedback")
+        if self.constraint_torques and not capabilities.supports_constraint_torques:
+            missing.append("connection moment feedback")
         for kind in sorted(self.constraint_types - capabilities.supported_constraint_types):
             missing.append(f"{kind.value} connections")
         for mode in sorted(self.joint_control_modes - capabilities.supported_joint_control_modes):
@@ -119,6 +129,8 @@ DEMO_REQUIREMENTS: Mapping[RuntimeDemo, BackendRequirements] = MappingProxyType(
                 contact_dynamics=True,
                 runtime_constraints=True,
                 constraint_removal=True,
+                constraint_forces=True,
+                constraint_torques=True,
                 constraint_types=frozenset({PhysicalConstraintType.FIXED}),
                 joint_control_modes=frozenset({ControlMode.EFFORT}),
                 surface_slide=True,

@@ -14,7 +14,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 
-from PySide6.QtCore import QSettings, Signal
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -27,51 +26,14 @@ from PySide6.QtWidgets import (
     QStyleOptionFrame,
     QWidget,
 )
+from tests.studio_fixtures import RenderedViewportStub as _ViewportStub
+from tests.studio_fixtures import application as application
+from tests.studio_fixtures import discard_window
+from tests.studio_fixtures import local_settings as local_settings
 
-from modsim_robotics.importers import ImportedRobotAsset
-from modsim_robotics.robot_packs import ModuleType, RobotPackLoader, ValidationProfile
-from modsim_robotics_studio import _window_sizing, main_window
+from modsim_robotics.robot_packs import RobotPackLoader, ValidationProfile
+from modsim_robotics_studio import main_window
 from modsim_robotics_studio.appearance import theme_manager
-
-
-class _ViewportStub(QWidget):
-    entity_selected = Signal(str, str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.rendered: tuple[ImportedRobotAsset, ModuleType] | None = None
-
-    def render_module(self, asset: ImportedRobotAsset, module: ModuleType) -> None:
-        self.rendered = asset, module
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
-
-
-@pytest.fixture(autouse=True)
-def local_settings(
-    application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    settings = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
-
-    def selected_settings(*_args: object, **_kwargs: object) -> QSettings:
-        return settings
-
-    monkeypatch.setattr(_window_sizing, "QSettings", selected_settings)
-    monkeypatch.setattr(main_window, "QSettings", selected_settings)
-    monkeypatch.setattr(theme_manager(), "_settings", settings)
 
 
 @pytest.fixture
@@ -85,11 +47,7 @@ def builder(
     try:
         yield window
     finally:
-        window.project = None
-        window.project_file = None
-        window.runtime_workspace.configure_project(None)
-        window.close()
-        window.deleteLater()
+        discard_window(window)
         application.processEvents()
 
 

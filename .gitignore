@@ -63,6 +63,9 @@ MJDATA.TXT
 AGENTS.md
 AGENTS.override.md
 AGENTS.local.md
+HANDOFF.md
+IMPLEMENTATION_STATUS.md
+SETUP_PLAN.md
 CLAUDE.md
 CLAUDE.local.md
 GEMINI.md
@@ -98,6 +101,10 @@ opencode.jsonc
 .github/instructions/
 .github/prompts/
 .github/agents/
+
+# Historical agent writeups and paper drafts stay outside the published manual.
+/docs/archive/
+/docs/technical_report/
 
 # Translations
 *.mo

@@ -1,7 +1,7 @@
 """The interim magnet-height release rule (``docking_policy.magnet_release_height_m``).
 
 Until the magnet force curve F(h) is modelled (Phase 5,
-docs/continuous_docking.md 8.2), a point connector whose type declares a
+docs/reference/continuous-docking.md 8.2), a point connector whose type declares a
 release height lets go once its magnets are lifted above it, and cannot dock
 while they are. FreeSN declares 3 mm (ICRA 2022: a connector can be pulled off
 once its magnet height exceeds 3 mm). The mock has no articulated kinematics,

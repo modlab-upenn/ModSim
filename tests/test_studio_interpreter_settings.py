@@ -17,39 +17,23 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pyvistaqt")
 pytest.importorskip("pyqtgraph")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QWidget
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox
+from tests.studio_fixtures import ClearingViewportStub as _ViewportStub
+from tests.studio_fixtures import application as application
+from tests.studio_fixtures import discard_window, isolated_window_settings
+from tests.studio_fixtures import edit_project_interpreter as _edit_project_interpreter
 
-from modsim_robotics.importers import ImportedRobotAsset
-from modsim_robotics.robot_packs import ModuleType
 from modsim_robotics.runtime import RuntimeInspectorConfig
-from modsim_robotics_studio import _window_sizing, main_window, runtime_window
+from modsim_robotics_studio import main_window, runtime_window
 from modsim_robotics_studio.project_file import StudioProjectFile
+from modsim_robotics_studio.project_settings_dialog import ProjectSettingsDialog
 from modsim_robotics_studio.settings_dialog import StudioSettingsDialog
 from modsim_robotics_studio.studio_settings import (
     StudioSettings,
     load_studio_settings,
     save_studio_settings,
 )
-
-
-class _ViewportStub(QWidget):
-    entity_selected = Signal(str, str)
-
-    def render_module(self, _asset: ImportedRobotAsset, _module: ModuleType) -> None:
-        pass
-
-    def clear_scene(self) -> None:
-        pass
-
-    def set_layer_visibility(self, **_kwargs: bool) -> None:
-        pass
-
-    def select_entity(self, *_args: str) -> None:
-        pass
-
-    def fit_module(self) -> None:
-        pass
 
 
 class _IsaacController(QObject):
@@ -101,12 +85,6 @@ class _Harness:
         return window
 
 
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
-
-
 @pytest.fixture
 def harness(
     application: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -115,10 +93,7 @@ def harness(
     monkeypatch.setenv("MODSIM_PATH", str(selected.home))
     monkeypatch.delenv("MODSIM_HOME", raising=False)
     monkeypatch.delenv("MODSIM_ISAACSIM_PYTHON", raising=False)
-    preferences = QSettings(str(tmp_path / "studio.ini"), QSettings.Format.IniFormat)
-
-    def local_settings(*_args: object, **_kwargs: object) -> QSettings:
-        return preferences
+    isolated_window_settings(monkeypatch, tmp_path / "studio.ini")
 
     def show_error(_window: main_window.MainWindow, title: str, error: BaseException) -> None:
         selected.errors.append(f"{title}: {error}")
@@ -140,7 +115,6 @@ def harness(
     def forbidden_thread(*_args: object, **_kwargs: object) -> None:
         pytest.fail("Isaac must retain its dedicated process even when its viewer is disabled")
 
-    monkeypatch.setattr(_window_sizing, "QSettings", local_settings)
     monkeypatch.setattr(main_window, "RobotViewport", _ViewportStub)
     monkeypatch.setattr(main_window.MainWindow, "_show_error", show_error)
     monkeypatch.setattr(main_window.QMessageBox, "question", question)
@@ -151,11 +125,7 @@ def harness(
     finally:
         for window in selected.windows:
             assert window.runtime_workspace.stop_and_wait()
-            window.project = None
-            window.project_file = None
-            window.runtime_workspace.configure_project(None)
-            window.close()
-            window.deleteLater()
+            discard_window(window)
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         application.processEvents()
 
@@ -164,6 +134,10 @@ def _executable(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.symlink_to(sys.executable)
     return str(path.absolute())
+
+
+def _project_interpreter(window: main_window.MainWindow) -> str | None:
+    return window.project_file.settings.isaacsim_python if window.project_file is not None else None
 
 
 def _project(root: Path, pack: Path, override: str | None = None) -> StudioProjectFile:
@@ -209,7 +183,7 @@ def test_preflight_and_process_launch_use_the_same_interpreter_precedence_withou
     expected = (
         project_python if tier == "project" else default_python if tier == "default" else None
     )
-    assert workspace.isaacsim_python.text() == (project_python if tier == "project" else "")
+    assert _project_interpreter(window) == (project_python if tier == "project" else None)
     assert workspace._isaacsim_python_override() == expected
     assert {
         "project": "Project override",
@@ -256,6 +230,73 @@ def test_invalid_higher_priority_interpreter_blocks_preflight_and_start(
     assert not harness.launches
 
 
+@pytest.mark.parametrize("edit", ["interpreter", "name", "unchanged"])
+def test_project_settings_dialog_invalidates_only_changed_interpreter_readiness(
+    harness: _Harness, tmp_path: Path, copied_pack: Path, edit: str
+) -> None:
+    interpreter = _executable(tmp_path / "valid-sdk" / "python")
+    project = _project(tmp_path / "project", copied_pack, interpreter)
+    window = harness.window()
+    window.open_project(project.path)
+    window.workspaces.setCurrentIndex(1)
+    workspace = window.runtime_workspace
+    configuration = workspace.launch_config()
+    report = workspace.validate_runtime()
+    assert report is not None and report.valid
+    previous_report = (
+        workspace.readiness_label.text(),
+        workspace.readiness_label.property("state"),
+        workspace.readiness.toPlainText(),
+    )
+    missing = str(tmp_path / "new-missing-sdk" / "python")
+    seen: list[str] = []
+
+    def edit_dialog() -> None:
+        dialog = harness.application.activeModalWidget()
+        if not isinstance(dialog, ProjectSettingsDialog):
+            return
+        seen.append(dialog.windowTitle())
+        if edit == "interpreter":
+            dialog.isaacsim_python.setText(missing)
+        elif edit == "name":
+            dialog.name.setText("Renamed after validation")
+        apply = dialog.buttons.button(QDialogButtonBox.StandardButton.Apply)
+        apply.click()
+
+    timer = QTimer(window)
+    timer.setInterval(5)
+    timer.timeout.connect(edit_dialog)
+    timer.start()
+    try:
+        window.project_settings_action.trigger()
+    finally:
+        timer.stop()
+        timer.deleteLater()
+    assert seen == ["Project settings"]
+    assert workspace.launch_config() == configuration
+    assert not workspace.has_unsaved_runtime_changes
+    if edit == "interpreter":
+        assert _project_interpreter(window) == missing
+        assert workspace.readiness.toPlainText() == ""
+        assert workspace.readiness_label.property("state") == ""
+        assert "validate before starting" in workspace.readiness_label.text()
+        workspace.start_button.click()
+        assert workspace.inspector is None and not harness.launches
+        assert missing in workspace.readiness.toPlainText()
+    else:
+        assert _project_interpreter(window) == interpreter
+        assert (
+            workspace.readiness_label.text(),
+            workspace.readiness_label.property("state"),
+            workspace.readiness.toPlainText(),
+        ) == previous_report
+        assert window.project_file is not None
+        assert window.project_file.name == (
+            "Renamed after validation" if edit == "name" else project.name
+        )
+    assert not harness.errors
+
+
 def test_project_override_persists_across_run_and_backend_switches_without_rewriting_runs(
     harness: _Harness, tmp_path: Path, copied_pack: Path
 ) -> None:
@@ -265,7 +306,7 @@ def test_project_override_persists_across_run_and_backend_switches_without_rewri
     window = harness.window()
     window.open_project(project.path)
     workspace = window.runtime_workspace
-    workspace.isaacsim_python.setText(f"  {interpreter}  ")
+    _edit_project_interpreter(window, f"  {interpreter}  ")
     assert not workspace._run_dirty
     assert window.project_file is not None and window.project_file.dirty
     assert window.project_file.settings.isaacsim_python == interpreter
@@ -274,18 +315,18 @@ def test_project_override_persists_across_run_and_backend_switches_without_rewri
     assert workspace.select_saved_run("second")
     assert workspace.select_saved_run("first")
     assert not workspace.has_unsaved_runtime_changes
-    assert workspace.isaacsim_python.text() == interpreter
+    assert _project_interpreter(window) == interpreter
     workspace.backend.setCurrentIndex(workspace.backend.findData("mock"))
     assert workspace._isaacsim_python_override() is None
     workspace.backend.setCurrentIndex(workspace.backend.findData("isaacsim"))
     assert workspace._isaacsim_python_override() == interpreter
-    assert workspace.isaacsim_python.text() == interpreter
+    assert _project_interpreter(window) == interpreter
     assert window.project_file is not None
     assert set(window.project_file.runs) == {"first", "second"}
     assert {path: path.read_bytes() for path in run_files} == run_files
     reopened = harness.window()
     reopened.open_project(project.path)
-    assert reopened.runtime_workspace.isaacsim_python.text() == interpreter
+    assert _project_interpreter(reopened) == interpreter
     assert reopened.runtime_workspace._isaacsim_python_override() == interpreter
     assert not reopened.runtime_workspace.has_unsaved_runtime_changes
     assert not harness.errors
@@ -304,14 +345,14 @@ def test_project_switch_close_and_new_never_reuse_the_previous_project_override(
     workspace = window.runtime_workspace
     assert workspace._isaacsim_python_override() == project_python
     window.open_project(second.path)
-    assert workspace.isaacsim_python.text() == ""
+    assert _project_interpreter(window) is None
     assert workspace._isaacsim_python_override() == default_python
     assert window.close_project()
-    assert workspace.isaacsim_python.text() == ""
+    assert _project_interpreter(window) is None
     assert project_python not in workspace.isaacsim_python_source.text()
     assert window.create_project(tmp_path / "new", "New project")
     assert window.project_file is not None and window.project_file.settings.isaacsim_python is None
-    assert workspace.isaacsim_python.text() == ""
+    assert _project_interpreter(window) is None
     assert default_python in workspace.isaacsim_python_source.text()
     assert not harness.errors
 
@@ -325,11 +366,11 @@ def test_cancelled_or_failed_open_preserves_the_pending_project_interpreter(
     window = harness.window()
     window.open_project(first.path)
     workspace = window.runtime_workspace
-    workspace.isaacsim_python.setText(interpreter)
+    _edit_project_interpreter(window, interpreter)
     harness.answers.append(QMessageBox.StandardButton.Cancel)
     window.open_project(second.path)
     assert window.project_file is not None and window.project_file.path == first.path
-    assert workspace.isaacsim_python.text() == interpreter
+    assert _project_interpreter(window) == interpreter
     assert window.save_project()
     invalid = tmp_path / "bad" / "project.modsim.yaml"
     invalid.parent.mkdir()
@@ -356,15 +397,15 @@ def test_default_refresh_and_reset_preserve_clean_run_and_project_override(
     assert workspace._isaacsim_python_override() == new_default
     assert not workspace.has_unsaved_runtime_changes
     assert window.project_file is not None and not window.project_file.dirty
-    workspace.isaacsim_python.setText(override)
+    _edit_project_interpreter(window, override)
     assert window.save_project()
     save_studio_settings(StudioSettings(isaacsim_python=old_default), harness.home)
     workspace.refresh_studio_settings()
     assert workspace._isaacsim_python_override() == override
     assert not workspace.has_unsaved_runtime_changes
     assert window.project_file is not None and not window.project_file.dirty
-    workspace.isaacsim_python_reset.click()
-    assert workspace.isaacsim_python.text() == ""
+    _edit_project_interpreter(window, "")
+    assert _project_interpreter(window) is None
     assert workspace._isaacsim_python_override() == old_default
     assert not workspace._run_dirty
     assert window.project_file is not None and window.project_file.settings.isaacsim_python is None
@@ -434,7 +475,7 @@ def test_unknown_tilde_user_is_saveable_but_blocks_readiness_without_losing_the_
     window.open_project(project.path)
     workspace = window.runtime_workspace
     missing_user = "~modsim_missing_user_827361/bin/python"
-    workspace.isaacsim_python.setText(missing_user)
+    _edit_project_interpreter(window, missing_user)
     assert missing_user in workspace.isaacsim_python_source.text()
     assert window.save_project()
     assert StudioProjectFile.open(project.path).settings.isaacsim_python == missing_user
@@ -477,7 +518,7 @@ def test_file_settings_dialog_save_or_cancel_does_not_change_the_active_project_
         new_default if save else old_default
     )
     workspace = window.runtime_workspace
-    assert workspace.isaacsim_python.text() == override
+    assert _project_interpreter(window) == override
     assert workspace._isaacsim_python_override() == override
     assert not workspace.has_unsaved_runtime_changes
     assert window.project_file is not None and not window.project_file.dirty

@@ -79,7 +79,7 @@ class DockProposal:
     """Where the point side meets the surface, for a point-to-surface pair.
 
     For such a pair ``connector_a`` is always the point connector and
-    ``connector_b`` the surface connector (docs/continuous_docking.md 5.3).
+    ``connector_b`` the surface connector (docs/reference/continuous-docking.md 5.3).
     """
 
     @property

@@ -1,4 +1,4 @@
-"""FreeSN continuous-docking demos on MuJoCo (docs/freesn.md).
+"""FreeSN continuous-docking demos on MuJoCo (docs/reference/robot-models/freesn.md).
 
 Two scenes use the FreeSN Robot Pack in ``examples/robot_packs/freesn``:
 
@@ -22,7 +22,7 @@ Two scenes use the FreeSN Robot Pack in ``examples/robot_packs/freesn``:
     swings toward B, slowing near B, and auto-latches on B. Then it lifts its
     magnets on the B end until that connection is released. Idealised: the
     papers give no connect motion, and the casters are kept off node shells
-    so the leading one cannot block the sweep (docs/freesn.md).
+    so the leading one cannot block the sweep (docs/reference/robot-models/freesn.md).
 
 ``approach``
     A free strut is given one initial twist toward a free node and coasts.
@@ -434,7 +434,7 @@ def run_node_demo(
 
     ``settle_s`` lets the welds catch up with the slide targets once the wheels
     stop: they track a moving target with a lag of about 2 to 2.5 weld time
-    constants (docs/continuous_docking.md 7.2), and 1 s brings the settled
+    constants (docs/reference/continuous-docking.md 7.2), and 1 s brings the settled
     attachment within 1 um of the wheel odometry.
     """
     loaded = RobotPackLoader().load(PACK)
@@ -1066,7 +1066,7 @@ def run_approach_demo(
 # the magnets on the way, and auto-latches on R.
 #
 # The triangle P-Q-R must have its third edge Q-R free: a strut there would
-# be cut 9 mm into by the swinging strut's casters (docs/freesn.md). With
+# be cut 9 mm into by the swinging strut's casters (docs/reference/robot-models/freesn.md). With
 # that rule the sequence below moves each strut once and ends in a
 # different topology:
 #

@@ -1,10 +1,15 @@
 """Studio loading feedback remains responsive and cleans up failed work."""
 
+# pyright: reportPrivateUsage=false
+
 from __future__ import annotations
 
+import gc
 import os
 import subprocess
 import sys
+import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from pathlib import Path
 from threading import Event, get_ident
@@ -18,17 +23,13 @@ from PySide6.QtCore import QElapsedTimer, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
+from tests.studio_fixtures import application as application
 
+from modsim_robotics_studio import _loading
 from modsim_robotics_studio._loading import BrandLogo, BusyDialog, LoadingPanel, StartupSplash
 from modsim_robotics_studio._splash_animation import AnimatedBrandLogo
 from modsim_robotics_studio.appearance import theme_manager
 from modsim_robotics_studio.chrome import StudioHeader
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
 
 
 def test_startup_intro_stays_visible_for_three_seconds_and_services_events(
@@ -251,7 +252,8 @@ def test_cover_fade_blends_smoothly_without_an_opaque_panel_edge(application: QA
         assert pixel(int(fade.top()) - 8) == source
         colors = [pixel(y) for y in range(int(fade.top()) + 4, panel.height() - 20)]
         differences = [
-            sum(abs(channel - 128) for channel in color.getRgb()[:3]) for color in colors
+            sum(abs(channel - 128) for channel in (color.red(), color.green(), color.blue()))
+            for color in colors
         ]
         assert differences[-1] > 100
         # A fade should change progressively, rather than introduce the hard
@@ -319,6 +321,209 @@ def test_failed_document_work_closes_loading_feedback(application: QApplication)
         parent.close()
         parent.deleteLater()
         application.processEvents()
+
+
+@pytest.mark.parametrize("initially_enabled", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_document_work_keeps_gc_disabled_through_join_and_restores_on_gui_thread(
+    application: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    initially_enabled: bool,
+    fails: bool,
+) -> None:
+    original_enabled = gc.isenabled()
+    real_collect = gc.collect
+    gui_thread = get_ident()
+    joined = Event()
+    collection_threads: list[int] = []
+    worker_threads: list[int] = []
+
+    def executor(*, max_workers: int, thread_name_prefix: str) -> ThreadPoolExecutor:
+        assert not gc.isenabled(), "Executor allocation must not collect pending Qt wrappers"
+        selected = ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix=thread_name_prefix
+        )
+        shutdown = selected.shutdown
+
+        def checked_shutdown(wait: bool = True, *, cancel_futures: bool = False) -> None:
+            assert not gc.isenabled(), "Worker shutdown must finish before collection resumes"
+            shutdown(wait=wait, cancel_futures=cancel_futures)
+            joined.set()
+
+        monkeypatch.setattr(selected, "shutdown", checked_shutdown)
+        return selected
+
+    def collect(generation: int = 2) -> int:
+        assert joined.is_set(), "Pending cycles cannot be collected before the worker joins"
+        collection_threads.append(get_ident())
+        return real_collect(generation)
+
+    def operation() -> int:
+        assert not gc.isenabled()
+        worker_threads.append(get_ident())
+        if fails:
+            raise ValueError("document failure with cyclic collection paused")
+        return 17
+
+    parent = QWidget()
+    try:
+        with BusyDialog("GC lifecycle", parent) as loading:
+            monkeypatch.setattr(_loading, "ThreadPoolExecutor", executor)
+            monkeypatch.setattr(gc, "collect", collect)
+            (gc.enable if initially_enabled else gc.disable)()
+            if fails:
+                with pytest.raises(ValueError, match="document failure"):
+                    loading.run(operation)
+            else:
+                assert loading.run(operation) == 17
+            assert joined.is_set()
+            assert worker_threads and all(thread != gui_thread for thread in worker_threads)
+            assert gc.isenabled() is initially_enabled
+            assert collection_threads == ([gui_thread] if initially_enabled else [])
+    finally:
+        (gc.enable if original_enabled else gc.disable)()
+        parent.close()
+        parent.deleteLater()
+        application.processEvents()
+
+
+def test_nested_document_work_does_not_resume_outer_gc_early(application: QApplication) -> None:
+    original_enabled = gc.isenabled()
+    parent = QWidget()
+    released = Event()
+    nested_states: list[bool] = []
+
+    def inner() -> None:
+        with BusyDialog("Nested document", parent) as nested:
+            assert nested.run(gc.isenabled) is False
+            nested_states.append(gc.isenabled())
+        released.set()
+
+    def outer() -> bool:
+        assert released.wait(2), "The nested document operation did not return"
+        return gc.isenabled()
+
+    try:
+        gc.enable()
+        with BusyDialog("Outer document", parent) as loading:
+            QTimer.singleShot(0, inner)
+            assert loading.run(outer) is False
+        assert nested_states == [False]
+        assert gc.isenabled()
+    finally:
+        (gc.enable if original_enabled else gc.disable)()
+        parent.close()
+        parent.deleteLater()
+        application.processEvents()
+
+
+@pytest.mark.parametrize("failure", ["construction", "submit"])
+def test_document_executor_setup_errors_restore_gc_after_any_shutdown(
+    application: QApplication, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    original_enabled = gc.isenabled()
+    real_collect = gc.collect
+    gui_thread = get_ident()
+    joined = Event()
+    collection_threads: list[int] = []
+
+    def executor(*, max_workers: int, thread_name_prefix: str) -> ThreadPoolExecutor:
+        assert not gc.isenabled()
+        if failure == "construction":
+            raise OSError("executor construction failed")
+        selected = ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix=thread_name_prefix
+        )
+        shutdown = selected.shutdown
+
+        def fail_submit(_operation: object) -> None:
+            assert not gc.isenabled()
+            raise OSError("executor submit failed")
+
+        def checked_shutdown(wait: bool = True, *, cancel_futures: bool = False) -> None:
+            assert not gc.isenabled()
+            shutdown(wait=wait, cancel_futures=cancel_futures)
+            joined.set()
+
+        monkeypatch.setattr(selected, "submit", fail_submit)
+        monkeypatch.setattr(selected, "shutdown", checked_shutdown)
+        return selected
+
+    def collect(generation: int = 2) -> int:
+        assert joined.is_set() is (failure == "submit")
+        collection_threads.append(get_ident())
+        return real_collect(generation)
+
+    parent = QWidget()
+    try:
+        with BusyDialog("Executor setup failure", parent) as loading:
+            monkeypatch.setattr(_loading, "ThreadPoolExecutor", executor)
+            monkeypatch.setattr(gc, "collect", collect)
+            gc.enable()
+            with pytest.raises(OSError, match=f"executor {failure} failed"):
+                loading.run(lambda: 17)
+            assert gc.isenabled() and collection_threads == [gui_thread]
+    finally:
+        (gc.enable if original_enabled else gc.disable)()
+        parent.close()
+        parent.deleteLater()
+        application.processEvents()
+
+
+def test_unreachable_qt_cycles_are_collected_on_gui_thread_after_document_work() -> None:
+    code = textwrap.dedent(
+        """
+        import gc
+        import weakref
+        from threading import get_ident
+        from PySide6.QtWidgets import QApplication, QMenu, QWidget
+        from modsim_robotics_studio._loading import BusyDialog
+
+        application = QApplication([])
+        parent = QWidget()
+        gui_thread = get_ident()
+        collected = []
+        with BusyDialog('Collect pending Qt cycles', parent) as loading:
+            gc.collect()
+            gc.set_threshold(1000, 1000000, 1000000)
+            gc.disable()
+            menu = QMenu('Unreachable menu')
+            menu.addAction('Unreachable action')
+            menu.cycle = menu
+            reference = weakref.ref(menu, lambda _ref: collected.append(get_ident()))
+            del menu
+            gc.enable()
+
+            def operation():
+                assert reference() is not None
+                cycles = []
+                for _ in range(5000):
+                    cycle = []
+                    cycle.append(cycle)
+                    cycles.append(cycle)
+                return len(cycles)
+
+            assert loading.run(operation) == 5000
+            assert reference() is None
+            assert collected == [gui_thread], collected
+            assert gc.isenabled()
+        parent.close()
+        application.processEvents()
+        print('Qt cycles collected on GUI thread')
+        """
+    )
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+    except subprocess.TimeoutExpired as error:
+        pytest.fail(f"Document work deadlocked while collecting pending Qt wrappers: {error}")
+    assert probe.returncode == 0, probe.stdout + probe.stderr
+    assert "Qt cycles collected on GUI thread" in probe.stdout
 
 
 def test_studio_entry_module_defers_plotting_and_builder_imports() -> None:

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import time
@@ -17,10 +19,12 @@ from types import TracebackType
 
 import pytest
 
+from modsim_robotics.core.transforms import angle_between
 from modsim_robotics.demo_configs.smores_driver_to_snake import build_plan
-from modsim_robotics.model_views.models import ModuleTopologyGraphView
+from modsim_robotics.model_views.models import ModuleTopologyGraphView, SphericalAttachmentView
+from modsim_robotics.robot_packs.schema import SurfaceRealization
 from modsim_robotics.runtime.demos import RuntimeDemo
-from modsim_robotics.runtime.inspection import RuntimeInspectorFrame
+from modsim_robotics.runtime.inspection import RuntimeEventRow, RuntimeInspectorFrame
 from modsim_robotics.runtime.inspection_protocol import (
     RuntimeError,
     RuntimeFinished,
@@ -36,6 +40,7 @@ from modsim_robotics.runtime.inspection_protocol import (
     encode_runtime_message,
 )
 from modsim_robotics.runtime.inspector_runner import RuntimeInspectorConfig
+from modsim_robotics_backend_isaacsim._native_bridge import bridge_available, bridge_path
 from modsim_robotics_backend_isaacsim.process import ISAAC_SIM_PYTHON_ENV
 
 pytestmark = pytest.mark.isaacsim
@@ -312,6 +317,146 @@ def test_native_runtime_completes_full_driver_to_snake_and_obeys_pause_resume(
     assert isinstance(final.view, ModuleTopologyGraphView)
     assert {edge.connection_id for edge in final.view.edges} == expected_connections
     assert _fingerprint(smores_pack_dir) == source_before
+
+
+def test_native_freesn_host_uses_default_bridge_and_streams_drive_lift_and_release(
+    isaac_interpreter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the Studio host with automatic FreeSN tuning and the global bridge cache."""
+    monkeypatch.delenv("MODSIM_ISAACSIM_NATIVE_BRIDGE", raising=False)
+    assert bridge_available(), (
+        f"Build the matching native bridge in the default backend cache: {bridge_path()}. "
+        "This acceptance case deliberately does not use an explicit bridge override."
+    )
+    source = Path(__file__).resolve().parents[1] / "examples/robot_packs/freesn"
+    source_before = _fingerprint(source)
+    pack = tmp_path / "selected-robot-pack"
+    shutil.copytree(source, pack)
+    config = RuntimeInspectorConfig(
+        pack_path=pack,
+        backend="isaacsim",
+        demo=RuntimeDemo.FREESN_NODE,
+        duration_s=7.0,
+        dt_s=0.001,
+        view_id="freesn_attachments",
+        publish_hz=100.0,
+        real_time_factor=10.0,
+        viewer_enabled=False,
+    )
+    with _NativeRuntime(isaac_interpreter, tmp_path) as runtime:
+        runtime.send(RuntimeInitialize(config=config))
+        runtime.wait_for(RuntimeHello)
+        runtime.wait_for(RuntimeFrame)
+        runtime.send(RuntimeSetPaused(paused=True))
+        runtime.wait_for_playback(paused=True)
+        paused_time = _frames(runtime)[-1].metrics.time_s
+        assert paused_time < config.duration_s
+        paused_messages = runtime.collect_for(0.15)
+        assert not any(
+            isinstance(message, RuntimeError | RuntimeFinished) for message in paused_messages
+        )
+        assert all(
+            message.frame.metrics.time_s == paused_time
+            for message in paused_messages
+            if isinstance(message, RuntimeFrame)
+        )
+        assert runtime.process.poll() is None
+        runtime.send(RuntimeSetPaused(paused=False))
+        runtime.wait_for_playback(paused=False)
+        assert _frames(runtime)[-1].metrics.time_s == paused_time, (
+            "Physics advanced while the host acknowledged a frozen pause boundary"
+        )
+        finished = runtime.wait_for(RuntimeFinished)
+        assert finished == RuntimeFinished(reason=RuntimeFinishedReason.COMPLETED), (
+            runtime.diagnostics()
+        )
+        assert runtime.finish() == 0, runtime.diagnostics()
+        assert not any(isinstance(message, RuntimeError) for message in runtime.messages)
+        frames = _frames(runtime)
+    assert frames[0].metrics.time_s == 0.0
+    cursor = 0
+    rows: list[RuntimeEventRow] = []
+    driver_travel: list[float] = []
+    spinner_spin: list[float] = []
+    spinner_samples: list[dict[str, float | str]] = []
+    settled_spinner: tuple[float, float] | None = None
+    spinner_start: float | None = None
+    for frame in frames:
+        assert frame.backend_name == "isaacsim"
+        assert isinstance(frame.view, SphericalAttachmentView)
+        assert frame.view.view_type == "spherical_attachment"
+        assert len(frame.view.vertices_local) == 42 and len(frame.view.faces) == 80
+        assert frame.view.source.world_time_s == frame.metrics.time_s
+        assert frame.metrics.module_count_total == 3
+        assert frame.event_start_sequence == cursor, "Lost or duplicated canonical event rows"
+        cursor = frame.next_event_sequence
+        rows.extend(frame.events)
+        for surface in frame.view.surfaces:
+            for cell in surface.attachments:
+                assert cell.realization is SurfaceRealization.DRIVEN_FIXED
+                assert all(
+                    math.isfinite(value)
+                    for value in (
+                        *cell.normal_local,
+                        cell.attachment.spin_rad,
+                        cell.attachment.seat_gap_m,
+                    )
+                )
+                if cell.point_module == "strut_0":
+                    driver_travel.append(angle_between((0.0, 0.0, -1.0), cell.normal_local) * 0.06)
+                elif cell.point_module == "strut_1":
+                    if spinner_start is None:
+                        spinner_start = cell.attachment.spin_rad
+                    spinner_spin.append(
+                        math.remainder(cell.attachment.spin_rad - spinner_start, math.tau)
+                    )
+                    travel = angle_between((1.0, 0.0, 0.0), cell.normal_local) * 0.06
+                    phase = frame.scenario.phase.value if frame.scenario is not None else ""
+                    spinner_samples.append(
+                        {
+                            "time_s": frame.metrics.time_s,
+                            "phase": phase,
+                            "travel_m": travel,
+                            "spin_rad": cell.attachment.spin_rad,
+                        }
+                    )
+                    if phase == "pivoting":
+                        settled_spinner = (frame.metrics.time_s, travel)
+    (tmp_path / "freesn-spinner-samples.json").write_text(json.dumps(spinner_samples, indent=2))
+    (tmp_path / "freesn-final-frame.json").write_text(frames[-1].model_dump_json(indent=2))
+    # DTO publication samples the physical trajectory. These bounds allow a few
+    # missed early samples while distinguishing driving/spinning from a static weld.
+    assert driver_travel and max(driver_travel) == pytest.approx(0.0228518, abs=0.0015)
+    assert spinner_spin and max(spinner_spin) == pytest.approx(math.radians(50), abs=0.05)
+    # The shared scenario measures drift after 1 s of drive and 1 s of settling,
+    # immediately before the magnet-lift phase. Match that physical phase.
+    assert settled_spinner is not None and settled_spinner[0] >= 1.8
+    assert settled_spinner[1] < 0.0001
+    final = frames[-1]
+    assert final.scenario is not None and final.scenario.plan_id == "freesn_node"
+    assert final.scenario.phase.value == "complete"
+    assert 6.5 <= final.metrics.time_s <= config.duration_s
+    assert final.metrics.time_s / config.dt_s == pytest.approx(
+        round(final.metrics.time_s / config.dt_s), abs=1e-6
+    )
+    assert final.metrics.connection_count_active == final.metrics.surface_slots_occupied == 0
+    assert final.metrics.docking_success_count == final.metrics.undocking_success_count == 2
+    assert final.metrics.connector_overload_count == 2 and final.metrics.assembly_count == 3
+    assert final.metrics.docking_failure_count == final.metrics.undocking_failure_count == 0
+    assert final.metrics.event_count_total == cursor
+    assert isinstance(final.view, SphericalAttachmentView)
+    assert not any(surface.attachments for surface in final.view.surfaces)
+    kinds = Counter(row.kind for row in rows)
+    assert kinds["DockCommitted"] == kinds["UndockCommitted"] == 2
+    assert kinds["AssemblyMerged"] == kinds["AssemblySplit"] == 2
+    releases = [row for row in rows if row.kind == "ConnectorOverloaded"]
+    assert len(releases) == 2
+    for row in releases:
+        assert row.overload_quantity == "magnet_height"
+        assert row.force_limit_n == 0.003
+        assert row.measured_force_n is not None and 0.003 < row.measured_force_n < 0.003005
+    assert _fingerprint(pack) == source_before
+    assert _fingerprint(source) == source_before
 
 
 def test_native_runtime_honors_stop_sent_during_startup(

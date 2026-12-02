@@ -201,7 +201,7 @@ class BallPool(WeldPool):
     """Allocator over single ``mjEQ_CONNECT`` equalities reserved for ball connections.
 
     A ball fixes one point of each body to the other and leaves all three
-    rotations free (docs/continuous_docking.md 7.3). Its slots hold one
+    rotations free (docs/reference/continuous-docking.md 7.3). Its slots hold one
     equality each, so it shares the weld pool's bookkeeping.
     """
 
@@ -234,7 +234,7 @@ class ContactExclusionPool:
     array after every claim or release. One connection may hold several
     entries: a weld always excludes its own two bodies, and a ``driven_fixed``
     surface weld also excludes each extra body pair its request names
-    (docs/continuous_docking.md 7.4). Entries are claimed and released
+    (docs/reference/continuous-docking.md 7.4). Entries are claimed and released
     together, all or nothing.
     """
 

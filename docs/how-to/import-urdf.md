@@ -9,8 +9,10 @@ name mapping, and opens the resulting draft.
 
 Before starting, complete [Prepare a URDF](prepare-urdf.md) and
 [Installation](installation.md), which includes Studio by default. This page uses
-`workshop_cube.urdf` and the default destination
-`~/.modsim/workspaces/workshop_cube`.
+`workshop_cube.urdf` and the default managed destination
+`~/.modsim/robot_packs/local/workshop_cube/0.1.0`. If `[paths].robot_packs` in
+your ModSim home's `config.toml` points elsewhere, substitute that configured
+library for `~/.modsim/robot_packs`.
 
 ## Open the Builder
 
@@ -20,45 +22,47 @@ Launch Studio from your active Python environment:
 modsim-robotics studio
 ```
 
-Studio opens its **Robot Pack** workspace at **Build your Robot Pack**, with
-**Open Robot Pack** and **Create from URDF** buttons. No pack is loaded; Save and Export As remain
-disabled until you open or create one. A blank launch does not require an
-installed starter or RobotPack library setup.
+Studio opens its project landing page with **New Project**, **Open Project**,
+and recent projects. Choose **New Project**, select a new project folder such
+as `Documents/ModSim/workshop_project` inside your home directory, and enter
+`Workshop project` as its name. The Project overview opens with no robot selected.
+A blank launch does not require an installed starter or RobotPack library setup.
 
-To open an existing pack directly, supply its installed name or explicit path
-when launching Studio. Omitting the selector opens this blank authoring window;
-it does not choose a default robot.
+To continue an existing project, use **Open Project** or launch Studio with
+`--project /absolute/path/to/project`. RobotPack names and paths are selected
+inside that project; they are not Studio startup targets.
 
 ## Create the draft
 
-1. Click **Create from URDF** on the welcome screen, choose
-   **File → Create from URDF** (`Ctrl+N`), or click **Import URDF** in the toolbar.
+1. Click **Import URDF** on the Project overview, choose
+   **File → Create from URDF**, or click **Import URDF** in the Builder toolbar.
 2. In **Select a URDF**, browse to `workshop_cube.urdf` and select it.
-3. For the mesh-free cube, Studio proceeds directly to the destination dialog.
+3. For the mesh-free cube, Studio proceeds directly to the pack identity dialog.
    For another model with unresolved mesh references, it first opens
    **Select the package or mesh asset root**. Select the directory containing
    the required local assets.
-4. In **Choose a new Robot Pack folder**, browse to the `workspaces` directory
-   inside your ModSim home. Enter `workshop_cube` as the new folder name.
-   **Do not create the destination folder in advance.** The importer creates
-   it and refuses an existing destination.
-5. Confirm the destination. Wait for the new pack to appear in the Project tree
-   and for the cube to render in the viewport.
+4. In **Import URDF into Robot Pack library**, use **Pack ID** `workshop_cube`,
+   **Version** `0.1.0`, and **Name** `workshop_cube`. Check the computed
+   **Library destination**. **Do not create that destination in advance.**
+   The importer creates it and refuses an existing ID/version destination.
+5. Click **Import URDF**. Wait for the managed pack to appear in the Project
+   tree and for the cube to render in the viewport. Studio saves the project
+   association and an initial named run.
 
-The destination dialog initially suggests the source filename without its
-extension. Replace that suggestion with your workspace destination. Use your
-actual home directory in the dialog; do not enter a literal `~` path and assume
-that the file picker expands it.
+The pack identity is initially suggested from the URDF robot name. The library
+location comes from the selected ModSim home; the project directory stores its
+association, scripts, and run settings separately. If the ID/version already
+exists, choose that installed pack or supply another ID/version.
 
 Enable **Show hidden files and folders** in the picker if `.modsim` is hidden
 in your home directory. Studio remembers this choice across its file dialogs.
 
-If you have not run setup, create the parent `workspaces` directory with your
-file manager, or choose another existing working folder. Leave the final
-`workshop_cube` directory uncreated so the importer can create it.
+If you have not run setup, the explicit import prepares the configured library
+as needed. You do not need to create a `workspaces` folder or a project-local
+RobotPack directory.
 
 Canceling a dialog before completion leaves the import unfinished. If Studio
-reports **Could not inspect URDF** or **Could not create Robot Pack**, read the
+reports **Could not inspect URDF** or **Could not import URDF**, read the
 message before retrying. The [troubleshooting guide](troubleshoot-robot-pack.md)
 explains malformed XML, unresolved meshes, and existing destinations.
 
@@ -69,9 +73,9 @@ name. Select these rows:
 
 | Project selection | Expected result |
 | --- | --- |
-| Root pack | **Pack ID** `workshop_cube`, version `0.1.0`. |
+| Associated RobotPack root | **Pack ID** `workshop_cube`, version `0.1.0`. |
 | **Assets → workshop_cube** | The imported URDF asset. |
-| **Module Types → workshop_cube** | **Module ID** `workshop_cube`, **Root link** `base_link`, **Mass (kg)** `1`. |
+| **Module Types → workshop_cube** | **Module ID** `workshop_cube`, **Root link** `base_link`, **Mass** `1 kg`. |
 | **Module Types → workshop_cube → Links → base_link** | The single imported link. |
 | Module **Joints** and **Connectors** | Empty for this source model. |
 | **Connector Types** and **Model Views** | Empty; the importer does not infer these semantics. |
@@ -88,10 +92,11 @@ Then select its module, set **Name** to `Workshop Cube`, and click
 
 ## Understand the draft files
 
-The import immediately writes the new draft to disk. For this example it creates:
+The import immediately writes the new draft to the managed library. For this
+example it creates:
 
 ```text
-workshop_cube/
+<library>/local/workshop_cube/0.1.0/
   robot_pack.yaml
   assets/urdf/workshop_cube.urdf
   specs/module_types.yaml
@@ -104,7 +109,9 @@ There is no mesh directory because the cube uses a primitive shape. The
 capability and connector catalogs initially contain no authored entries. The
 mapping preserves the imported URDF link and joint correspondence.
 
-Subsequent property edits are held in memory until **Save** or **Export As**.
+Subsequent property edits are held in memory until **Save Project** or **Export As**.
+Save Project updates the associated library pack and project/run settings.
+Export As writes a separate copy without changing the current association.
 Use **YAML Preview** in the bottom **Document** panel to inspect their canonical
 representation. It is read-only; edit through the Inspector during this workflow.
 

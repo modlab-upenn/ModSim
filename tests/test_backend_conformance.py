@@ -131,28 +131,16 @@ def test_every_backend_instantiates_the_same_scene(
     loaded_pack: LoadedRobotPack, backend: str
 ) -> None:
     session = make_session(loaded_pack, backend)
-
-    assert set(session.world.modules) == {
-        ModuleInstanceId(f"{MODULE_TYPE}_{index}") for index in range(MODULE_COUNT)
-    }
-    assert session.world.assemblies.count == MODULE_COUNT
-    assert len(session.world.connectors) == MODULE_COUNT * 2
-
-
-@pytest.mark.parametrize("backend", backends_under_test())
-def test_every_backend_resolves_all_connector_frames(
-    loaded_pack: LoadedRobotPack, backend: str
-) -> None:
-    session = make_session(loaded_pack, backend)
-
-    assert all(connector.resolved for connector in session.world.connectors.values())
-
-
-@pytest.mark.parametrize("backend", backends_under_test())
-def test_every_backend_reports_its_own_name(loaded_pack: LoadedRobotPack, backend: str) -> None:
-    session = make_session(loaded_pack, backend)
-
-    assert session.adapter.capabilities().name == backend
+    try:
+        assert set(session.world.modules) == {
+            ModuleInstanceId(f"{MODULE_TYPE}_{index}") for index in range(MODULE_COUNT)
+        }
+        assert session.world.assemblies.count == MODULE_COUNT
+        assert len(session.world.connectors) == MODULE_COUNT * 2
+        assert all(connector.resolved for connector in session.world.connectors.values())
+        assert session.adapter.capabilities().name == backend
+    finally:
+        session.shutdown()
 
 
 @pytest.mark.parametrize("backend", backends_under_test())
@@ -204,8 +192,9 @@ def test_every_backend_refuses_to_move_a_fixed_module(
 def test_backends_agree_on_connector_world_frames(loaded_pack: LoadedRobotPack) -> None:
     requires_two_backends()
     reference: dict[str, Transform] | None = None
-    reference_axes: dict[str, tuple[float, float, float]] = {}
-
+    reference_axes: dict[str, Vec3] = {}
+    reference_verdicts: dict[tuple[str, str], tuple[bool, bool, str | None]] = {}
+    reference_partition: set[frozenset[ModuleInstanceId]] = set()
     for backend, session in sessions(loaded_pack):
         poses = {
             str(connector.id): connector.world_pose
@@ -215,10 +204,17 @@ def test_backends_agree_on_connector_world_frames(loaded_pack: LoadedRobotPack) 
             str(connector.id): connector.world_docking_axis
             for connector in session.world.connectors.values()
         }
+        verdicts = proposal_verdicts(session.proposals())
+        index = session.world.assemblies
+        partition = {index.members(name) for name in index.assemblies}
         if reference is None:
             reference, reference_axes = poses, axes
+            reference_verdicts, reference_partition = verdicts, partition
             continue
-
+        assert verdicts == reference_verdicts, (
+            f"{backend} reached different docking verdicts than the reference backend"
+        )
+        assert partition == reference_partition
         assert set(poses) == set(reference), f"{backend} reports a different connector set"
         for name, pose in poses.items():
             offset = vec_norm(vec_sub(pose.translation, reference[name].translation))
@@ -228,33 +224,6 @@ def test_backends_agree_on_connector_world_frames(loaded_pack: LoadedRobotPack) 
             assert angle_between(axes[name], reference_axes[name]) == pytest.approx(
                 0.0, abs=ANGLE_TOLERANCE_RAD
             ), f"{backend} points connector '{name}' in a different direction"
-
-
-def test_backends_agree_on_docking_proposals(loaded_pack: LoadedRobotPack) -> None:
-    requires_two_backends()
-    reference: dict[tuple[str, str], tuple[bool, bool, str | None]] | None = None
-
-    for backend, session in sessions(loaded_pack):
-        verdicts = proposal_verdicts(session.proposals())
-        if reference is None:
-            reference = verdicts
-            continue
-        assert verdicts == reference, (
-            f"{backend} reached different docking verdicts than the reference backend"
-        )
-
-
-def test_backends_agree_on_initial_assemblies(loaded_pack: LoadedRobotPack) -> None:
-    requires_two_backends()
-    reference: set[frozenset[ModuleInstanceId]] | None = None
-
-    for _, session in sessions(loaded_pack):
-        index = session.world.assemblies
-        partition = {index.members(name) for name in index.assemblies}
-        if reference is None:
-            reference = partition
-            continue
-        assert partition == reference
 
 
 def test_a_quiescent_scene_does_not_drift_on_any_backend(loaded_pack: LoadedRobotPack) -> None:
@@ -340,7 +309,7 @@ def test_backends_agree_on_connection_identity_and_orientation(
 ) -> None:
     requires_two_backends()
     reference: dict[str, int | None] | None = None
-
+    reference_partition: set[frozenset[ModuleInstanceId]] = set()
     for backend, session in sessions(loaded_pack):
         for proposal in session.proposals():
             session.request_dock(proposal.connector_a, proposal.connector_b)
@@ -350,34 +319,17 @@ def test_backends_agree_on_connection_identity_and_orientation(
             for connection in session.world.connections.values()
         }
         assert committed, f"{backend} committed no connections"
-        if reference is None:
-            reference = committed
-            continue
-        assert committed == reference, (
-            f"{backend} disagreed on connection identity or mating orientation"
-        )
-
-
-def test_backends_agree_on_the_assembly_partition_after_docking(
-    loaded_pack: LoadedRobotPack,
-) -> None:
-    requires_two_backends()
-    reference: set[frozenset[ModuleInstanceId]] | None = None
-
-    for _, session in sessions(loaded_pack):
-        for proposal in session.proposals():
-            session.request_dock(proposal.connector_a, proposal.connector_b)
-        session.step(STEP_S)
         index = session.world.assemblies
         partition = {index.members(name) for name in index.assemblies}
         if reference is None:
-            reference = partition
+            reference, reference_partition = committed, partition
             continue
-        assert partition == reference
+        assert committed == reference, f"{backend} chose different connections or orientations"
+        assert partition == reference_partition
 
 
 # ----------------------------------------------------------------------
-# point-to-surface conformance (docs/continuous_docking.md 12, Phase 2)
+# point-to-surface conformance (docs/reference/continuous-docking.md 12, Phase 2)
 # ----------------------------------------------------------------------
 #
 # The second fixture is the synthetic sphere/strut pack from
@@ -717,7 +669,7 @@ def test_retarget_commands_the_same_constraint_target_on_every_backend(
 
     The comparison is of the constraint target the backend accepted, not of
     the measured pose: a kinematic backend reaches it at once while a physics
-    backend's solver pulls the strut over (docs/continuous_docking.md 7.2;
+    backend's solver pulls the strut over (docs/reference/continuous-docking.md 7.2;
     ``test_mujoco_surface_docking`` checks that convergence). Only a single
     strut on one node is compared, a case without a loop of connections.
     """

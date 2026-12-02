@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from modsim_robotics.runtime.session import RuntimeSession
     from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
 
+from modsim_robotics_backend_isaacsim._camera import frame_robot_bodies
 from modsim_robotics_backend_isaacsim.application import ISAAC_SIM_VERSION, IsaacSimApplication
 
 
@@ -104,7 +105,7 @@ def _main() -> int:
                     flush=True,
                 )
                 if args.gui:
-                    _frame_loaded_scene(args.count, args.height, args.ground)
+                    _frame_loaded_scene(session)
                 if args.demo is not None:
                     from modsim_robotics_backend_isaacsim._docking_demo import run_docking_demo
 
@@ -163,26 +164,14 @@ def _main() -> int:
     return 0
 
 
-def _frame_loaded_scene(count: int, height_m: float, ground: bool) -> None:
+def _frame_loaded_scene(session: RuntimeSession) -> None:
     """Make small loaded modules visible; this creates no physics or ground."""
-    viewport_utils = importlib.import_module("omni.kit.viewport.utility")
     omni_usd = importlib.import_module("omni.usd")
-    Gf = importlib.import_module("pxr.Gf")
-    UsdGeom = importlib.import_module("pxr.UsdGeom")
     UsdLux = importlib.import_module("pxr.UsdLux")
     stage = omni_usd.get_context().get_stage()
     light = UsdLux.DomeLight.Define(stage, "/World/ModSim/ReviewLight")
     light.CreateIntensityAttr(1000.0)
-    viewport = viewport_utils.get_active_viewport()
-    if viewport is not None:
-        target = Gf.Vec3d(0.1 * (count - 1), 0.0, height_m / 2.0 if ground else height_m)
-        distance = max(float(count), abs(height_m) * 2.0 if ground else 0.0)
-        eye = target + Gf.Vec3d(0.35 * distance, -0.45 * distance, 0.3 * distance)
-        camera = UsdGeom.Xformable(stage.GetPrimAtPath(viewport.camera_path))
-        camera.ClearXformOpOrder()
-        camera.AddTransformOp().Set(
-            Gf.Matrix4d().SetLookAt(eye, target, Gf.Vec3d(0, 0, 1)).GetInverse()
-        )
+    frame_robot_bodies(session.handles.bodies.values())
 
 
 if __name__ == "__main__":

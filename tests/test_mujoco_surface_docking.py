@@ -397,7 +397,7 @@ LOOP_RATE_RAD_S = 0.5
 LOOP_DURATION_S = 1.0
 LOOP_TOLERANCE_RAD = 5e-3
 TRIANGLE_SEPARATION_RAD = 1.012
-"""Just under 60 degrees, as FreeSN's shell should be (docs/continuous_docking.md 14.1)."""
+"""FreeSN's shell is just under 60 degrees; see continuous-docking reference §14.1."""
 UP: Vec3 = (0.0, 0.0, 1.0)
 
 

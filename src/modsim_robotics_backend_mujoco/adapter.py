@@ -30,7 +30,6 @@ from modsim_robotics.core.ids import (
     ConstraintHandle,
     JointInstanceId,
     ModuleInstanceId,
-    split_connector_instance_id,
     split_joint_instance_id,
 )
 from modsim_robotics.core.scene import SceneSpec
@@ -935,7 +934,7 @@ class MuJoCoBackendAdapter:
         ``snap_side == "b"`` (the default) moves module B on its own, as
         before. ``"a"`` moves module A and everything already connected to it
         as one rigid component, which a point-to-surface dock uses so the
-        strut, not the node, moves (docs/continuous_docking.md 5.3);
+        strut, not the node, moves (docs/reference/continuous-docking.md 5.3);
         ``_snap_refusal`` has already ruled out a loop back to module B.
 
         Velocity is cleared along with the pose on side B. Writing a pose
@@ -1023,7 +1022,7 @@ class MuJoCoBackendAdapter:
         self._after_forward(model, data)
 
     # ------------------------------------------------------------------
-    # retarget (docs/continuous_docking.md 7.2)
+    # retarget (docs/reference/continuous-docking.md 7.2)
     # ------------------------------------------------------------------
 
     def retarget_physical_connections(
@@ -1225,10 +1224,6 @@ def _wrench_reference(body_a: int, request: ConnectionRequest) -> tuple[int, np.
 
 def _reference_local(reference: tuple[int, np.ndarray] | None) -> np.ndarray | None:
     return None if reference is None else reference[1]
-
-
-def _split(instance: ConnectorInstanceId) -> tuple[ModuleInstanceId, str]:
-    return split_connector_instance_id(instance)
 
 
 def _split_joint(instance: JointInstanceId) -> tuple[ModuleInstanceId, str]:

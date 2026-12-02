@@ -35,14 +35,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from tests.studio_fixtures import application as application
 
 from modsim_robotics_studio.appearance import DEFAULT_THEME, THEMES, ThemeManager
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
 
 
 @pytest.mark.parametrize(

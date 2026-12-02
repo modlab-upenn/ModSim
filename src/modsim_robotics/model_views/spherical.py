@@ -1,6 +1,6 @@
 """Built-in discrete identification of attachments on spherical surfaces.
 
-A continuous attachment is canonical state (docs/continuous_docking.md 6).
+A continuous attachment is canonical state (docs/reference/continuous-docking.md 6).
 This builder derives a *discrete* identity from it, as the cubic lattice does
 for module poses: each attachment is assigned to one face of a subdivided
 icosahedron in the surface connector's frame, and to the nearest grid vertex.
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Hashable
+from functools import lru_cache
 from typing import Annotated, cast
 
 from pydantic import (
@@ -197,6 +198,12 @@ class _Grid:
         return best_index
 
 
+@lru_cache(maxsize=16)
+def _cached_grid(subdivision: str, orientation: Quat) -> _Grid:
+    """Reuse immutable grid geometry, retaining only validated scalar keys."""
+    return _Grid(subdivision, orientation)
+
+
 def icosphere(levels: int) -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], ...]]:
     """Return the unit vertices and outward-wound faces of a subdivided icosahedron.
 
@@ -274,7 +281,7 @@ class SphericalAttachmentBuilder(ModelViewBuilder[SphericalAttachmentView]):
                 "builder 'spherical_attachment' requires a runtime WorldState"
             )
         configuration = _parse_configuration(recipe)
-        grid = _Grid(configuration.subdivision, configuration.grid_orientation_local_wxyz)
+        grid = _cached_grid(configuration.subdivision, configuration.grid_orientation_local_wxyz)
         surfaces = tuple(
             _surface_occupancy(world, surface_id, grid)
             for surface_id in world.surface_connectors

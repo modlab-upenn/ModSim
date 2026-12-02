@@ -199,7 +199,7 @@ module_types:
             mm axle spacing
           wheel_sides: left and right are seen in the attachment frame (z the shell's outward 
             normal, the strut's -z here; x the strut's +x), so the left wheel is on the strut's -y 
-            (docs/freesn.md)
+            (docs/reference/robot-models/freesn.md)
       - id: lower
         connector_type: freesn_magnet
         parent_link: strut_body
@@ -241,7 +241,7 @@ module_types:
             mm axle spacing
           wheel_sides: left and right are seen in the attachment frame (z the shell's outward 
             normal, the strut's +z here; x the strut's +x), so the left wheel is on the strut's +y 
-            (docs/freesn.md)
+            (docs/reference/robot-models/freesn.md)
     capabilities:
       - freeform_dock
       - surface_drive

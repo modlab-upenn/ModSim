@@ -1,4 +1,4 @@
-"""Continuous docking Phase 3b on MuJoCo: the ``ball`` pool (docs/continuous_docking.md 7.3).
+"""MuJoCo ``ball`` pool (docs/reference/continuous-docking.md section 7.3).
 
 A ``ball`` surface realisation pins the strut to the node at the sphere centre
 with one ``mjEQ_CONNECT`` equality, from a pool sized by

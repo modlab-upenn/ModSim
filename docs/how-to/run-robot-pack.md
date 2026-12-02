@@ -16,16 +16,17 @@ The Inspector and a visible native viewer need a working desktop display.
 
 ## Configure the run in Studio
 
-Keep the saved workshop pack open and switch from **Robot Pack** to
-**Runtime**. If you closed Studio, reopen that workspace by its explicit path:
+Keep the saved workshop project open and switch from **Robot Pack** to
+**Runtime**. If you closed Studio, launch it again:
 
 ```bash
-modsim-robotics studio "~/.modsim/workspaces/workshop_cube"
+modsim-robotics studio
 ```
 
-ModSim expands `~` in the explicit pack selector. If your ModSim home is
-elsewhere, substitute the saved pack's absolute path. Workspace directories
-are outside the installed RobotPack library, so a bare ID does not select them.
+Choose **Open Project** or its recent-project entry to restore the pack
+association and saved run. If starting a new project, choose **New Project**,
+then **Choose installed Robot Pack** for `workshop_cube`, or **Import Robot Pack**
+for an external saved copy. Open **Runtime** after selecting the pack.
 
 Choose these settings:
 
@@ -39,15 +40,16 @@ Choose these settings:
 | **Duration** | `6 s` gives the demonstration a six-second simulated-time budget. |
 | **Playback speed** | `0.25` requests quarter-speed playback. |
 
-To use Isaac instead, choose **Isaac Sim** under **Backend**, then set
-**Isaac Sim Python** to that environment's Python executable with **Browse**.
+To use Isaac instead, choose **Isaac Sim** under **Backend**, then open the
+shared **Project settings** and set **Isaac Sim Python** to that environment's
+Python executable with **Browse**.
 For example, select `/absolute/path/to/isaac-environment/bin/python`.
-`MODSIM_ISAACSIM_PYTHON` can supply the initial default; setting the environment
-variable is optional when you choose the path in Studio. The executable choice
-stays local to this Studio session and is not saved into your Robot Pack.
+Leave the project override empty to inherit **File → ModSim settings** or
+`MODSIM_ISAACSIM_PYTHON`. Apply the settings and use **Save Project** to persist
+the project override; the executable path is not RobotPack data.
 See [Isaac Sim setup](../contribute/isaacsim-backend.md#run-through-studio-or-the-runtime-inspector).
-Use the saved pack you already created, or open a pack from your installed
-library; running it does not require cloning the ModSim repository.
+Use the project's associated pack or choose another installed pack from its
+Project page; running it does not require cloning the ModSim repository.
 
 Expand **Advanced runtime settings**, select `front` as the fixed connector
 and `rear` as the moving connector, and disable gravity and ground. These
@@ -70,6 +72,11 @@ A missing view can be added explicitly with **Add topology view**, then selected
 That action changes the in-memory pack and needs saving.
 **Validate → Runtime Launch** (`F8`) opens this workspace and runs the same
 launch check.
+
+Save the configuration with **Save** beside **Saved run configuration**, or
+use the project-wide **Save Project** action to capture pending run and
+authoring edits. A new run needs a name. These settings remain available when
+you reopen the project.
 
 Click **Start simulation**. Studio repeats readiness checks and, if the pack
 has unsaved edits, offers **Save and start** or **Cancel**. Execution uses the
@@ -143,7 +150,8 @@ connector selections, and other tuning. It changes the native-viewer
 availability and default: enabled for MuJoCo and Isaac Sim, disabled for Mock.
 Choose another **Demonstration**, or click **Reset demonstration settings**, to
 restore that demonstration's preset values before tuning it. Validate again
-after either change. The authored physical SMORES presets still require MuJoCo.
+after either change. The authored physical SMORES presets have their physical
+reference validation under MuJoCo.
 The existing seven-module **SMORES Driver to Snake** preset runs its scripted
 whole-assembly route under Mock, MuJoCo, or Isaac Sim when a compatible SMORES
 pack is open. It is a separate demonstration from the physical wheel-driven variant.
@@ -158,9 +166,12 @@ shows generated routes, feedback progress, and recovery. These online demos use
 joint efforts after initial staging. See [online planning](run-smores-online.md) for
 exact commands and the current validation limits.
 
-Launch settings belong to the current Studio session. **Save** persists RobotPack
-edits, including added view recipes; it does not save duration, backend choice,
-or other launch settings as a reusable preset.
+Named run configurations persist the backend, duration, model view, and other
+launch settings in the project. **Save Project** is available regardless of
+active tab and captures pending run and authoring edits; **Save** in the run
+controls explicitly saves that run and the project manifest. RobotPack data,
+including view recipes, remains separate from project/run settings. See the
+[Studio workspace reference](../reference/studio-workspace.md#named-run-configurations).
 
 Disable **Native 3D viewer** in setup for the Qt Inspector alone. It still
 needs a display. Isaac retains its dedicated interpreter process with that

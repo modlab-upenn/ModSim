@@ -3,7 +3,7 @@
 A caster sits fore or aft of the wheels, so on any sweep one leads and would
 block a free end swinging onto a second node. The casters' collision bits
 keep them off node shells while they still touch the floor and other struts;
-everything else collides as before (docs/freesn.md).
+everything else collides as before (docs/reference/robot-models/freesn.md).
 """
 
 # ruff: noqa: E402 -- optional MuJoCo must be skipped before backend imports

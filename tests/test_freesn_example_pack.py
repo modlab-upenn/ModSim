@@ -1,7 +1,7 @@
-"""The FreeSN Robot Pack (continuous docking Phase 4; docs/freesn.md).
+"""The FreeSN Robot Pack (continuous docking Phase 4; docs/reference/robot-models/freesn.md).
 
 Every figure here is either a published FreeSN figure (ICRA 2022, T-RO 2023;
-docs/continuous_docking.md 14.1) or derived from the imported URDF, and the
+docs/reference/continuous-docking.md 14.1) or derived from the imported URDF, and the
 derivations are repeated independently of the pack so a change to either side
 shows up. Nothing here needs MuJoCo: the MJCF is read as XML, and the docking
 checks run on the mock.
@@ -48,7 +48,7 @@ from modsim_robotics.runtime.session import RuntimeSession
 
 PACK_ROOT = Path(__file__).resolve().parents[1] / "examples" / "robot_packs" / "freesn"
 
-# Published figures (docs/continuous_docking.md 14.1, Table I of both papers).
+# Published figures (docs/reference/continuous-docking.md 14.1, Table I of both papers).
 SHELL_RADIUS_M = 0.060
 WHEEL_RADIUS_M = 0.010
 CASTER_RADIUS_M = 0.004
@@ -253,7 +253,7 @@ def test_the_lift_protrudes_toward_the_node_so_the_magnet_height_is_minus_q(
 
     The Onshape export had both lift axes pointing inward, against its own
     limits; the pack's URDF, the module type and the MJCF all use the outward
-    axis (docs/freesn.md).
+    axis (docs/reference/robot-models/freesn.md).
     """
     connector = _connector(pack, connector_id)
     assert connector.magnet_height_joint == f"dof_lift_{connector_id}"
@@ -461,8 +461,8 @@ def test_the_grid_view_keeps_modsims_numbering_with_the_t_ro_structure(pack: Rob
     """42 vertices (12 icosahedron vertices, then 30 edge midpoints) and 80 triangles.
 
     T-RO does not give the grid's orientation on the node or its labels, so the
-    recipe keeps the identity orientation (docs/freesn.md). What the paper does
-    give is the structure: sensors at the vertices and edge midpoints, and
+    recipe keeps the identity orientation (docs/reference/robot-models/freesn.md).
+    The paper gives the structure: sensors at the vertices and edge midpoints, and
     triangles of two kinds, the 60 corner triangles that touch an icosahedron
     vertex and the 20 centre triangles that do not.
     """

@@ -302,8 +302,8 @@ warning; use external sampling such as py-spy or an appropriate Nsight capture
 for fuller attribution when available. A verified runtime does not make a
 partial profile complete.
 
-For the SDK, the verified py-spy recipe launches the normal harness with
-**25 Hz nonblocking sampling**, following its child processes:
+For the SDK, start with the normal harness and **25 Hz nonblocking sampling**,
+following its child processes:
 
 ```bash
 mkdir -p artifacts/performance/sdk-sampling
@@ -317,23 +317,18 @@ mkdir -p artifacts/performance/sdk-sampling
   --output-dir artifacts/performance/sdk-sampling
 ```
 
-The measured run verified 8,000 steps plus ten warm-up steps, reached 16.02
-simulated seconds, and exited successfully. Its 1,198 samples included 904
-inside `RuntimeInspectorRunner.step`; this is a bounded online-assembly prefix,
-not full goal completion. The sampler also reported 1,518 errors around
-short-lived processes and nonblocking inspection races. Keep those diagnostics
-with the capture: the result is best-effort evidence, not complete CPU
-attribution. Sampling includes startup as well as steady execution.
+This captures a bounded prefix of online assembly. Inspect the native report
+for completed steps, simulated time, and terminal status before interpreting
+samples. Keep sampler errors and diagnostics with the capture. Nonblocking
+sampling can lose observations around short-lived processes, and sampling
+includes startup as well as steady execution.
 
-Only that low-rate nonblocking launch recipe was verified in this environment.
-A blocking 100 Hz launch attempt stalled Kit startup until the 180 s timeout;
-post-start PID attachment was denied by the OS ptrace policy. Both failed
-attempts remain part of the evidence. No OS security settings were changed.
-The native harness itself passed real SDK runs without those sampling modes;
-its separate cProfile completeness warning still applies.
+Sampling mode and OS process-inspection policy can affect Kit startup and
+attachment. Use a timeout, retain failed-attempt diagnostics, and verify the
+runtime separately without profiling. The harness's cProfile completeness
+warning still applies when that profiler is enabled.
 
-A separately installed Nsight Systems 2025.6.3 also produced a verified real
-SDK trace with CPU stack sampling and context-switch collection disabled:
+For a CUDA/OS-runtime timeline with optional Nsight Systems:
 
 ```bash
 mkdir -p artifacts/performance/sdk-nsight

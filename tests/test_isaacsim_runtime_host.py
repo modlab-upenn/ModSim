@@ -16,6 +16,7 @@ from modsim_robotics.backends.base import BackendAdapter, BackendCapabilities
 from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.core.transforms import Vec3
 from modsim_robotics.runtime.demos import RuntimeDemo
+from modsim_robotics.runtime.freesn import FREESN_DEMOS
 from modsim_robotics.runtime.inspection_protocol import (
     RuntimeError as RuntimeErrorMessage,
 )
@@ -337,13 +338,14 @@ def test_invalid_control_after_physics_cleans_up_and_reports_failure(
 @pytest.mark.parametrize(
     "demo, expected_profile",
     [
+        *((demo, "freesn") for demo in sorted(FREESN_DEMOS)),
         (RuntimeDemo.SMORES_ONLINE_ASSEMBLY, "smores_ep"),
         (RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE, "smores_ep"),
         (RuntimeDemo.SMORES_DRIVER_TO_SNAKE, None),
         (RuntimeDemo.DOCK_UNDOCK, None),
     ],
 )
-def test_host_limits_contact_bootstrap_to_online_smores_demos(
+def test_host_selects_contact_profile_for_each_built_in_physics_family(
     runtime: _Runtime,
     smores_pack_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -364,12 +366,19 @@ def test_host_limits_contact_bootstrap_to_online_smores_demos(
         "RuntimeInspectorRunner",
         type("Factory", (), {"create": staticmethod(stop_before_scene_loading)}),
     )
-    config = replace(_config(smores_pack_dir), demo=demo)
+    config = replace(
+        _config(smores_pack_dir), demo=demo, dt_s=0.001 if demo in FREESN_DEMOS else 0.01
+    )
     output = _Output(runtime)
     assert _run(runtime, config, output) == 1
     assert runtime.contact_profiles == [expected_profile]
     assert "adapter_cleanup" in runtime.events
     assert "physics_step" not in runtime.events
+    assert any(
+        isinstance(message, RuntimeErrorMessage)
+        and "Test stopped before native scene loading" in message.message
+        for message in output.messages
+    )
 
 
 def test_pause_acknowledges_a_frozen_frame_while_kit_keeps_updating(
@@ -417,8 +426,11 @@ def test_pause_acknowledges_a_frozen_frame_while_kit_keeps_updating(
         runner.shutdown()
 
 
-def test_custom_script_does_not_inherit_the_fallback_smores_contact_profile(
-    runtime: _Runtime, example_pack_dir: Path, tmp_path: Path
+@pytest.mark.parametrize(
+    "fallback", [RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE, *sorted(FREESN_DEMOS)]
+)
+def test_custom_script_does_not_inherit_the_fallback_demo_contact_profile(
+    runtime: _Runtime, example_pack_dir: Path, tmp_path: Path, fallback: RuntimeDemo
 ) -> None:
     script = tmp_path / "custom.py"
     script.write_text(
@@ -437,7 +449,7 @@ def test_custom_script_does_not_inherit_the_fallback_smores_contact_profile(
     output = _Output(runtime)
     config = replace(
         _config(example_pack_dir),
-        demo=RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
+        demo=fallback,
         script_path=script,
     )
     assert _run(runtime, config, output) == 0

@@ -2,7 +2,7 @@
 
 Pure geometry with no docking policy: where a point connector meets a sphere,
 the virtual attachment frame there, and the attachment record kept as
-measured state. See ``docs/continuous_docking.md`` sections 4 and 6.
+measured state. See ``docs/reference/continuous-docking.md`` sections 4 and 6.
 """
 
 from __future__ import annotations

@@ -7,7 +7,7 @@ normal, and its x axis is the point connector's own x axis projected onto the
 tangent plane, so the measured spin is kept. A_q then behaves exactly like an
 ordinary point connector mating with the point side, which lets acceptance,
 nominal snapping and the backend request reuse the point-to-point machinery
-unchanged. See ``docs/continuous_docking.md`` section 4.
+unchanged. See ``docs/reference/continuous-docking.md`` section 4.
 """
 
 from __future__ import annotations

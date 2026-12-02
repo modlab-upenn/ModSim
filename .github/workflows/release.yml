@@ -25,7 +25,7 @@ jobs:
         run: python tools/release/verify_tag.py --tag "$GITHUB_REF_NAME"
 
       - name: Require authored release notes
-        run: test -s "docs/releases/${GITHUB_REF_NAME#v}.md"
+        run: test -s "docs/reference/releases/${GITHUB_REF_NAME#v}.md"
 
       - name: Require a commit on main
         run: git merge-base --is-ancestor HEAD origin/main
@@ -91,7 +91,7 @@ jobs:
 
       - name: Attach tested files and publish the stable release
         run: |
-          release_notes="docs/releases/${GITHUB_REF_NAME#v}.md"
+          release_notes="docs/reference/releases/${GITHUB_REF_NAME#v}.md"
           test -s "$release_notes"
           if gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' > release-state.txt 2>/dev/null; then
             test "$(cat release-state.txt)" = true

@@ -54,9 +54,9 @@ build.
 4. Run the relevant core, MuJoCo, and Studio checks and the package checks.
 5. Write release notes explaining changes, supported workflows, and limitations.
    The initial notes are in
-   [`docs/releases/0.1.0.md`](https://github.com/modlab-upenn/ModSim/blob/main/docs/releases/0.1.0.md).
+   [`docs/reference/releases/0.1.0.md`](https://github.com/modlab-upenn/ModSim/blob/main/docs/reference/releases/0.1.0.md).
 
-Keep the authored release body in `docs/releases/X.Y.Z.md` for the matching
+Keep the authored release body in `docs/reference/releases/X.Y.Z.md` for the matching
 package version. The release validation checks that this file exists and is
 nonempty before any PyPI publication. Write it so it can be attached verbatim
 to the GitHub Release; record temporary preparation and publication status in

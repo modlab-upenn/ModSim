@@ -6,7 +6,7 @@ explicit argument, then the ``MODSIM_BACKEND`` environment variable, then the
 default.
 
 Every entry loads its adapter lazily, preserving the boundary documented in
-``docs/backends.md``: importing ``modsim_robotics`` never imports ``mujoco``,
+``docs/reference/backend-contract.md``: importing ``modsim_robotics`` never imports ``mujoco``,
 VTK, or other engine and desktop modules when only core APIs are imported.
 """
 
@@ -49,8 +49,12 @@ class BackendEntry:
             the generic message.
         viewer_loader: Callback returning an in-process native viewer runner,
             or None when viewing requires another execution mechanism.
-        capabilities: Scene-independent declaration for a default adapter, or
-            None to construct an unloaded adapter when capabilities are queried.
+        capabilities: Scene-independent declaration for a default adapter, used
+            when capabilities_loader is absent. None falls back to constructing
+            an unloaded adapter when capabilities are queried.
+        capabilities_loader: Optional lazy metadata callback, queried before
+            capabilities. It must not construct an engine or depend on a scene;
+            it may inspect optional local backend components.
     """
 
     name: str
@@ -72,8 +76,11 @@ class BackendEntry:
 
     Lets callers validate a request against an optional engine without importing
     it, so a missing install is reported where the engine is actually needed.
-    Must equal ``factory()().capabilities()``; when ``None`` that is used instead.
+    Must equal the default adapter's capabilities. When neither metadata field
+    is supplied, ``factory()().capabilities()`` is queried instead.
     """
+    capabilities_loader: Callable[[], BackendCapabilities] | None = None
+    """Optional engine-free metadata query, taking precedence over the declaration."""
 
     def factory(self) -> BackendFactory:
         """Import the adapter constructor without creating a scene.
@@ -158,6 +165,12 @@ def _load_isaacsim() -> BackendFactory:
     return IsaacSimBackendAdapter
 
 
+def _isaacsim_capabilities() -> BackendCapabilities:
+    from modsim_robotics_backend_isaacsim.adapter import isaacsim_capabilities
+
+    return isaacsim_capabilities()
+
+
 _REGISTRY: dict[str, BackendEntry] = {
     "mock": BackendEntry(
         name="mock",
@@ -212,18 +225,7 @@ _REGISTRY: dict[str, BackendEntry] = {
             "Install Isaac Sim in its dedicated Python environment and set "
             "MODSIM_ISAACSIM_PYTHON; the host must supply its running application."
         ),
-        capabilities=BackendCapabilities(
-            name="isaacsim",
-            supports_runtime_constraints=True,
-            supports_constraint_removal=True,
-            supports_module_pose_write=True,
-            supports_joint_commands=True,
-            supported_joint_control_modes=frozenset({ControlMode.EFFORT}),
-            supports_gravity=True,
-            supports_ground_plane=True,
-            supports_contact_dynamics=True,
-            supported_constraint_types=frozenset({PhysicalConstraintType.FIXED}),
-        ),
+        capabilities_loader=_isaacsim_capabilities,
     ),
 }
 
@@ -266,17 +268,18 @@ def backend_capabilities(name: str | None = None) -> BackendCapabilities:
     """Return what a backend can do, without loading a scene.
 
     Adapters must report capabilities that do not depend on a loaded scene.
-    A backend that declares them in its registry entry is answered without
-    importing its engine; otherwise this constructs an unloaded adapter with
-    default options and asks it. Callers use this to refuse an unsupported
-    request before any engine work.
+    A lazy metadata callback takes precedence over an explicit declaration;
+    both avoid engine construction. A callback may inspect optional local
+    components. If neither is supplied, this constructs an unloaded default
+    adapter and asks it. Callers use this to refuse unsupported requests before
+    engine work. Errors from user-supplied metadata callbacks propagate.
 
     Args:
         name: Explicit backend name, or None to resolve the environment and default.
 
     Returns:
-        The entry's declared capabilities, or those of a newly constructed
-        unloaded default adapter. No scene is loaded.
+        The callback's current metadata, the entry's declaration, or those of
+        a newly constructed unloaded default adapter, in that order. No scene is loaded.
 
     Raises:
         UnknownBackendError: The resolved backend name is not registered.
@@ -284,6 +287,8 @@ def backend_capabilities(name: str | None = None) -> BackendCapabilities:
             dependencies cannot be imported.
     """
     entry = backend_entry(resolve_backend_name(name))
+    if entry.capabilities_loader is not None:
+        return entry.capabilities_loader()
     if entry.capabilities is not None:
         return entry.capabilities
     return entry.factory()().capabilities()

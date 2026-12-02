@@ -1,6 +1,6 @@
 """Continuous point-to-surface docking on the mock backend.
 
-Covers docs/continuous_docking.md sections 4 to 7 and amendments A1, A3 and
+Covers docs/reference/continuous-docking.md sections 4 to 7 and amendments A1, A3 and
 A6, using the synthetic sphere-and-strut pack from ``surface_fixtures``.
 """
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import math
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -529,22 +530,50 @@ class BusyDialog(QDialog):
         QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
     def run(self, operation: Callable[[], _Result]) -> _Result:
-        """Run Qt-free work in a worker and propagate its result or exception."""
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="modsim-document") as executor:
-            future = executor.submit(operation)
-            loop = QEventLoop(self)
-            timer = QTimer(self)
-            timer.setInterval(20)
-            timer.timeout.connect(lambda: loop.quit() if future.done() else None)
-            try:
-                timer.start()
-                if not future.done():
-                    loop.exec()
-                return future.result()
-            finally:
-                timer.stop()
-                timer.deleteLater()
-                loop.deleteLater()
+        """Run Qt-free work without collecting unreachable Qt wrappers in the worker.
+
+        Automatic cyclic collection is paused before creating the executor and
+        remains paused until its worker has joined. If collection was enabled,
+        pending cycles are collected on the calling GUI thread after that join.
+        Nested calls and callers that disabled collection retain their prior state.
+
+        Args:
+            operation: Qt-free document operation. It must not manually enable or
+                run cyclic garbage collection while executing in the worker.
+
+        Returns:
+            The operation's result, after its worker has released execution resources.
+
+        Raises:
+            Exception: An error from the operation, propagated after worker shutdown
+                and restoration of the caller's cyclic-collection state.
+        """
+        collection_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            with ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="modsim-document"
+            ) as executor:
+                future = executor.submit(operation)
+                loop = QEventLoop(self)
+                timer = QTimer(self)
+                timer.setInterval(20)
+                timer.timeout.connect(lambda: loop.quit() if future.done() else None)
+                try:
+                    timer.start()
+                    if not future.done():
+                        loop.exec()
+                    return future.result()
+                finally:
+                    timer.stop()
+                    timer.deleteLater()
+                    loop.deleteLater()
+        finally:
+            if collection_enabled:
+                gc.enable()
+                gc.collect()
+            else:
+                gc.disable()
 
     def reject(self) -> None:
         """Do not interrupt an in-flight filesystem operation with Escape."""

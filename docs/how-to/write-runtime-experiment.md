@@ -79,11 +79,11 @@ if __name__ == "__main__":
     main()
 ```
 
-Run it against the saved workspace pack:
+Run it against the project's saved library pack:
 
 ```bash
-python experiment.py "~/.modsim/workspaces/workshop_cube"
-python experiment.py "~/.modsim/workspaces/workshop_cube" --backend mujoco
+python experiment.py "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0"
+python experiment.py "$HOME/.modsim/robot_packs/local/workshop_cube/0.1.0" --backend mujoco
 ```
 
 Replace the pack path if your ModSim home is elsewhere. This script accepts an

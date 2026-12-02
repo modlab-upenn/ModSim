@@ -6,7 +6,6 @@ import gc
 import os
 import sys
 import weakref
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,9 +14,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyqtgraph")
 
+
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QProcess, QThread, QTimer
 from PySide6.QtWidgets import QApplication
 from shiboken6 import isValid
+from tests import studio_fixtures
 
 from modsim_robotics.backends.mock import MockBackendAdapter
 from modsim_robotics.runtime import RuntimeInspectorConfig, RuntimeInspectorRunner
@@ -31,13 +32,7 @@ from modsim_robotics.runtime.inspection_protocol import (
 from modsim_robotics_studio.runtime_process import RuntimeInspectorProcessController
 from modsim_robotics_studio.runtime_window import RuntimeInspectorWindow
 
-
-@pytest.fixture(scope="module")
-def application() -> Iterator[QApplication]:
-    existing = QApplication.instance()
-    app = existing if isinstance(existing, QApplication) else QApplication([])
-    yield app
-    app.processEvents()
+application = studio_fixtures.application_with_events
 
 
 def test_repeated_inspector_teardown_releases_workers_backends_and_widget_trees(

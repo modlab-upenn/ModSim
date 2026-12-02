@@ -5,7 +5,7 @@ fast they are moving, optional connector frame poses, and optional constraint
 wrenches. It deliberately does not carry contacts, solver internals, or renderer
 state, because ModSim does not reason about those.
 
-Timing contract (see ``docs/backends.md``): every pose, twist, joint state and
+Timing contract (see ``docs/reference/backend-contract.md``): every pose, twist, joint state and
 connector frame in one snapshot describes the single instant ``time_s``.
 Constraint wrenches are interval quantities: they are what the solver applied
 during the step that ended at ``time_s``.

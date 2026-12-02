@@ -27,6 +27,7 @@ from modsim_robotics.core.snapshot import ConstraintWrench
 from modsim_robotics.core.transforms import Transform, quat_conjugate, quat_from_axis_angle
 from modsim_robotics.robot_packs import LoadedRobotPack, RobotPack, RobotPackLoader
 from modsim_robotics.runtime.session import RuntimeSession
+from modsim_robotics_backend_mujoco import wrenches
 from modsim_robotics_backend_mujoco.adapter import MuJoCoBackendAdapter
 
 pytestmark = pytest.mark.mujoco
@@ -37,6 +38,20 @@ CUBE_1 = ModuleInstanceId("generic_cube_1")
 FRONT_0 = ConnectorInstanceId("generic_cube_0/front")
 REAR_1 = ConnectorInstanceId("generic_cube_1/rear")
 STEP_S = 0.0005
+
+
+def test_empty_connection_capture_does_not_scan_solver_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = mujoco.MjModel.from_xml_string("<mujoco/>")
+    data = mujoco.MjData(model)
+
+    def forbidden(_data: object) -> None:
+        raise AssertionError("An empty connection set must not inspect or sort solver rows")
+
+    monkeypatch.setattr(wrenches, "EqualityRows", forbidden)
+    captured = wrenches.capture_wrenches(model, data, (), (), ())
+    assert len(captured) == 0 and list(captured) == []
 
 
 @pytest.fixture

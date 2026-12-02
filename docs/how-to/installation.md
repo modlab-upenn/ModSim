@@ -85,13 +85,17 @@ robot_packs = "robot_packs"
 
 The configured library path is relative to the ModSim home, or it can be an
 absolute directory. Setup places Generic Cube under
-`<library>/modlab/generic_cube/0.1.0/`. Select it by name when opening Studio:
+`<library>/modlab/generic_cube/0.1.0/`. Launch Studio:
 
 ```bash
-modsim-robotics studio generic_cube
+modsim-robotics studio
 ```
 
-Studio opens the pack in **Robot Pack**. Its **Runtime** workspace lets you
+Choose **New Project** and a project directory/name, or **Open Project** for an
+existing project. In the Project overview, click **Choose installed Robot Pack**
+and select Generic Cube. **File → Add Installed Pack to Project** opens the
+same picker. Studio saves the association and shows the pack in **Robot Pack**.
+Its **Runtime** workspace lets you
 choose a backend, demonstration, and model view, then validate and start a run
 without another terminal command. Follow
 [Getting started](../tutorials/getting-started.md#5-run-the-docking-example)
@@ -103,19 +107,22 @@ valid pack and configuration. Older configurations without `[paths].robot_packs`
 use the standard library directory; the old `[defaults].robot_pack` setting is
 ignored.
 
-The configuration says where packs are stored, not which robot to open. Supply a
-selector to open an existing pack in Studio. If a name matches more than one
-installed pack, use a version such as `generic_cube@0.1.0` or an explicit path;
-ModSim does not silently choose the latest version or the only installed robot.
+The configuration says where packs are stored, not which robot to open.
+Studio selects a robot inside a project; its installed-pack picker shows each
+identity, version, and path. For terminal pack commands, if a name matches more
+than one installed pack, use a version such as `generic_cube@0.1.0` or an explicit
+path. ModSim does not silently choose the latest version or the only installed robot.
 
-To author a new pack, open the blank Builder instead:
+To author a new pack, start Studio on its landing page:
 
 ```bash
 modsim-robotics studio
 ```
 
-Choose **Create from URDF** on its welcome screen. This blank launch does not
-require an installed pack or library setup; see [Import a URDF](import-urdf.md).
+Choose **New Project**, then **Import URDF** on the Project overview.
+This blank launch does not require an installed pack or library setup;
+the explicit import prepares library storage as needed. See
+[Import a URDF](import-urdf.md).
 
 ### Keep the ModSim path in your shell
 
@@ -146,16 +153,18 @@ same directory as your persisted `MODSIM_PATH`. An explicit `--home PATH` takes
 precedence over `MODSIM_PATH`; the older `MODSIM_HOME` setting remains a fallback
 when `MODSIM_PATH` is unset. With none set, ModSim uses `~/.modsim`.
 
-You can also select by path, independently of the library configuration:
+You can reopen a saved project directly:
 
 ```bash
-modsim-robotics studio --pack /absolute/path/to/another_robot_pack
+modsim-robotics studio --project /absolute/path/to/project
 ```
 
-An absolute path or a relative path beginning with `./` bypasses library lookup
-without changing `config.toml`. The `--pack` option also accepts names such as
-`generic_cube`. Omitting it opens the blank Builder. Commands that inspect,
-validate, generate views, dock, or run a pack still require an explicit selector.
+The target is a project directory or its `project.modsim.yaml` manifest, not a
+RobotPack path or ID. Omitting it opens the project landing page.
+For commands that inspect, validate, generate views, dock, or run a pack, an
+absolute path or a relative path beginning with `./` bypasses library lookup
+without changing `config.toml`. Those commands still accept `--pack` and
+require an explicit pack selector.
 
 For terminal inspection, validation, and docking, use the separate
 [command-line guide](cli.md).

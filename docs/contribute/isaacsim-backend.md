@@ -4,34 +4,15 @@ sidebar_label: Isaac Sim backend
 ---
 
 The Isaac Sim implementation lives in `src/modsim_robotics_backend_isaacsim/`.
-We are building it in reviewable increments. The current adapter loads the
-Generic Cube and articulated SMORES-EP Robot Packs through ModSim's `RuntimeSession`,
-maps their links to USD prims, advances fixed-step CPU PhysX simulation, and reports measured poses
+The adapter loads Generic Cube, articulated SMORES-EP, and heterogeneous
+FreeSN scenes through ModSim's `RuntimeSession`, maps their links to temporary
+USD prims, advances fixed-step CPU PhysX simulation, and reports measured poses
 and velocities into canonical `WorldState`. The engine runs in its own Python
-process. Measured fixed docking joints are confirmed by native PhysX before
+process. Fixed docking connections are confirmed by native PhysX before
 core commit. Studio and the standalone Runtime Inspector can select Isaac Sim
 and run the existing seven-module scripted Driver-to-Snake demonstration.
 This integration targets Isaac Sim **6.2.0.0**
 and Python **3.12**.
-
-## Review sequence
-
-- [x] Create the backend namespace and include it in the wheel.
-- [x] Keep package imports independent of Isaac, Qt, VTK, and MuJoCo.
-- [x] Add main-thread application ownership and bounded child-process cleanup.
-- [x] Load Generic Cube's mechanical asset and map stable instance/link handles.
-- [x] Create a ModSim session from initial measured engine state.
-- [x] Implement controlled physics stepping and live state snapshots.
-- [x] Preserve passive URDF articulations and report their mapped links and joints.
-- [x] Implement native-confirmed fixed-constraint creation and removal.
-- [x] Register `isaacsim` with the dedicated runtime host.
-- [x] Connect the dedicated interpreter and runtime host to Studio.
-- [x] Verify the seven-module scripted Driver-to-Snake route and playback protocol.
-- [x] Add bounded effort commands and native actuator-channel readback.
-- [x] Exercise wheel/contact dynamics and a real two-module online docking action.
-- [x] Complete seven-module online assembly with the measured-contact tire law.
-- [x] Complete online Driver-to-Snake validation with the measured-contact tire law.
-- [ ] Add other command modes, hinges, and constraint-force reporting incrementally.
 
 The registry exposes the backend without importing NVIDIA libraries. The Isaac
 runtime host creates an adapter with its application and the selected physics
@@ -42,10 +23,12 @@ Runtime Inspector workflow.
 
 ## Run through Studio or the Runtime Inspector
 
-Open a Robot Pack in Studio, switch to **Runtime**, and select **Isaac Sim**.
+Open a Studio project, select its associated Robot Pack, switch to **Runtime**,
+and select **Isaac Sim**.
 Set **Isaac Sim Python** to the Python executable of the installed Isaac Sim
-environment. **Browse** selects the executable; this session-local launch setting
-is not saved into the pack. `MODSIM_ISAACSIM_PYTHON` supplies the default when set.
+environment. Save it in **Project settings** for reuse with the project;
+**ModSim settings** can supply a default. An explicit launch override and
+`MODSIM_ISAACSIM_PYTHON` are also supported. The path is not RobotPack metadata.
 Isaac Sim and Studio retain separate Python environments; installation and
 dependency requirements are described below.
 
@@ -130,7 +113,7 @@ stdin/stdout. Kit's native stdout and Python diagnostics are redirected to
 stderr before startup so they cannot corrupt protocol records. The Studio
 controller captures those diagnostics in the session log.
 
-## Current classes
+## Classes and ownership
 
 The implementation has one lifecycle wrapper around NVIDIA's real application
 and one adapter implementing ModSim's backend contract. The host starts the
@@ -243,10 +226,9 @@ The entry points and launcher below are module-level functions, not classes:
 | `__init__.py` | Package exports | Expose public names without starting an engine. |
 
 The adapter is called by the real `RuntimeSession.create()` and
-`RuntimeSession.step()` paths. Physics execution lives in the existing adapter;
-this increment adds no manager or application wrapper classes. The docking
-driver is a private module-level function. Other joint command modes and
-additional connection kinds remain in the checklist.
+`RuntimeSession.step()` paths. Physics execution lives in the adapter. The bounded docking driver is a
+private module-level function. Consult the [backend contract](../reference/backend-contract.md)
+for supported commands, connection kinds, and feedback capabilities.
 
 ## Bounded developer process and call sequence
 
@@ -345,8 +327,8 @@ their URDF supplies mechanics, and
 the imported scene supplies rigid bodies to PhysX. Observations use metres and
 scalar-first `wxyz` quaternions, matching ModSim's canonical state contract.
 
-The current subset supports single-link URDF modules and rooted trees with
-fixed, revolute, or continuous joints. All mapped links and joints retain
+The loading path supports single-link URDF modules and rooted trees with
+fixed, revolute, continuous, or prismatic joints. All mapped links and joints retain
 stable semantic/native handles. Generic
 Cube is a 0.1 m cube with mass 1 kg and diagonal inertia approximately
 0.001666667 kg·m². Separate placements have separate native prim paths and
@@ -364,7 +346,7 @@ is enabled only through the explicit online profile below.
 
 The adapter uses an explicit `isaacsim` URDF mapping when supplied, otherwise
 the pack's `urdf` mapping. Native USD catalogs and named connector frames are
-explicitly unsupported in this slice; connector frames use numeric offsets
+not supported by this loading path; connector frames use numeric offsets
 composed by ModSim from measured link poses.
 
 The host owns application startup and shutdown. The adapter borrows that
@@ -380,9 +362,13 @@ or axis conventions. It rejects a playing timeline or an existing physics scene.
 Imported USD assets are temporary. Adapter shutdown removes its own
 `/World/ModSim` subtree and conversion files and detaches its physics resources,
 then the host shuts down Isaac.
-The importer is configured with a floating base and preserves the URDF link
-structure with passive native joints; this increment does not run the optional
-asset-transformer pass.
+The importer preserves the URDF link
+structure with passive native joints. Movable placements retain a floating base;
+`ModulePlacement(fixed=True)` anchors the root to the world while retaining
+internal joint motion. Pose/twist setup writes and external root wrenches
+refuse to move a fixed module. The optional asset-transformer pass is not used.
+FreeSN's empty URDF wrapper is normalized in a temporary copy so its authored
+semantic root and imported mechanical tree agree; source assets are unchanged.
 
 ## Physics stepping and observations
 
@@ -395,7 +381,8 @@ the backend boundary:
 | `timestep_s` | `1 / 240` | Positive fixed PhysX solver interval in seconds. |
 | `ground` | `False` | Add an owned horizontal collision plane. |
 | `ground_height_m` | `0.0` | Plane height along world Z, in metres. |
-| `contact_profile` | `None` | Explicit `"smores_ep"` temporary drive-contact profile selected by the online SMORES host. |
+| `contact_profile` | `None` | Explicit `"smores_ep"` or `"freesn"` temporary mechanics profile selected by the corresponding runtime host. |
+| `constraint_time_constant_s` | `0.02` | Positive FreeSN fixed-weld response time in seconds; must cover at least two resolved solver intervals. |
 
 `step(dt_s)` converts a positive requested interval to a whole number of fixed
 solver steps, rounding to the nearest count with half-step ties rounded up and
@@ -411,6 +398,17 @@ adapter accounts for the centre-of-mass offset with
 `v_link = v_com + omega × (p_link - p_com)`. Angular velocities are world-space
 rad/s. ModSim composes numeric connector offsets from these link poses and
 twists; engine state does not change the Robot Pack's semantic description.
+
+Prismatic joint positions, velocities, and applied efforts use m, m/s, and N;
+rotational joints use rad, rad/s, and N·m. Native actuation-channel effort is
+not constraint reaction feedback. With the matching optional native bridge,
+`snapshot().constraint_wrenches` instead contains true reaction force and
+moment from the last completed interval, in world coordinates and about
+connector A's origin. The adapter shifts the native body-B-anchor moment to
+that reference point; it does not substitute motor effort for a wrench.
+Unsolved new connections have no load sample, and missing feedback for a live
+solved joint invalidates further observation instead of reporting zero load.
+
 
 `RuntimeSession.step()` remains the owner of the shared runtime pipeline:
 adapter integration, measured snapshot ingestion, overload evaluation, and
@@ -522,18 +520,23 @@ geometry, not a global reduction in navigation clearance.
 
 ## Confirmed fixed docking
 
-The adapter currently accepts only rigid, measured-pose fixed connections. It
-authors connector-relative joint frames without moving either robot. The
-joint is excluded from the robots' internal articulations and disables
-collision only between its two linked bodies; unrelated contacts and authored
-filters remain intact.
+The adapter accepts fixed connections, using measured connector-relative
+frames or a guarded nominal snap. The core withholds a snap that would move a
+fixed module or an already-connected point-side surface component; the adapter
+also rejects unsafe snap requests before editing native state.
+
+A connection joint is excluded from the robots' internal articulations. Its
+contact-filter ownership covers the constrained body pair and any explicitly
+requested extra pairs, while unrelated contacts and authored filters remain
+intact. Multiple connections may share a filter; releasing one retains it while
+another owner still needs it.
 
 ```mermaid
 sequenceDiagram
     participant Core as Core DockingManager
     participant Adapter as IsaacSimBackendAdapter
     participant PhysX as Native PhysX
-    Core->>Adapter: create_physical_connection(measured request)
+    Core->>Adapter: create_physical_connection(fixed request)
     Adapter->>PhysX: Author fixed joint and flush changes
     PhysX-->>Adapter: Native joint creation callback
     Adapter-->>Core: Accepted handle
@@ -551,9 +554,26 @@ request. Release similarly requires native destruction before core changes
 the logical assembly. Neither operation advances simulation time; release
 adds no separating impulse.
 
-Nominal snapping, non-fixed constraints, compliance, and constraint-force
-feedback are unsupported. Effort commands, fixed-connection creation/removal,
-and setup pose writes are advertised; constraint-force feedback remains false.
+Fixed retargeting updates a batch of joint frames atomically without moving
+root poses or stepping physics. A refused update leaves every target unchanged;
+rollback failure blocks the scene rather than publishing uncommitted native
+state. Hinges, balls, generic compliant connections, and custom constraints are
+refused.
+
+Force and moment capabilities depend on a matching locally installed optional
+native feedback bridge. Metadata discovery does not start Isaac. The bridge
+reads actual native joint constraint reactions; calibrated feedback requires
+PGS, and the `smores_ep` contact profile does not advertise these capabilities.
+FreeSN preflight requires both force and moment measurements plus retargeting,
+so a missing bridge is reported before runtime startup.
+
+Generic and SMORES connections retain hard fixed joints. The explicit FreeSN
+profile uses root-anchored six-axis zero-width spring limits derived from
+composite mass and inertia. This is a numerical fixed-weld approximation, not
+support for the schema's compliant type or exact equivalence to MuJoCo's solver
+softness. See the [backend contract](../reference/backend-contract.md) and
+[FreeSN model](../reference/robot-models/freesn.md) for its response and load
+conventions.
 
 ## Prepare the dedicated interpreter
 
@@ -762,13 +782,15 @@ selection, timeout handling, and work/shutdown reporting. `_host.py` is the chil
 developer command. `runtime_inspector_process.py` is the live Studio host with
 pause/resume, stop, and final-scene lifetime control. The
 [source map](../explanation/codebase-map.md) and
-[Python API reference](../reference/python-api.mdx) include the new namespace.
+[Python API reference](../reference/python-api.mdx) describe the backend namespace.
 
-Review this increment against the [backend architecture](../explanation/backends.md)
-and the repository contract in `docs/backends.md` before extending the supported scope.
+Review changes against the [backend architecture](../explanation/backends.md)
+and the repository contract in `docs/reference/backend-contract.md` before extending the supported scope.
 The application-only check proves hosting; the loading-only check additionally
 exercises asset import and initial canonical state. A physics run verifies the
 rigid-body stepping path; docking tests additionally verify the measured fixed
-constraint bridge. The live-host tests additionally establish scripted runtime
-execution and protocol controls. These checks do not establish joint actuation,
-magnetic capture, or unsupported connection kinds.
+constraint bridge. The live-host tests establish scripted runtime execution and protocol controls.
+Dedicated effort, FreeSN mechanics, and known-load wrench tests establish the
+bounded actuation and reaction-feedback paths described above; hosting or
+loading checks alone do not. None of these checks establishes magnetic force
+capture, unsupported connection types, or hardware-level fidelity.

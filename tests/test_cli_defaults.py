@@ -13,7 +13,7 @@ from types import ModuleType
 import pytest
 from typer.testing import CliRunner
 
-from modsim_robotics import cli
+from modsim_robotics import __version__, cli
 from modsim_robotics.runtime import RuntimeInspectorConfig
 from modsim_robotics.units import UnitPreferences
 from modsim_robotics.user_data import initialize_user_home, resolve_robot_pack
@@ -486,15 +486,12 @@ def test_help_and_version_do_not_read_or_create_the_library(
 
     assert result.exit_code == 0, result.output
     assert not application_home.exists()
-
-
-def test_help_documents_names_and_home_environment_precedence() -> None:
-    result = runner.invoke(cli.app, ["--help"])
-    assert result.exit_code == 0
-    assert "ID@VERSION" in result.stdout
-    assert "MODSIM_PATH" in result.stdout
-    assert "MODSIM_HOME" in result.stdout
-    assert "configured default" not in result.stdout
+    if command == ("--help",):
+        for text in ("Robot Packs", "studio", "run", "ID@VERSION", "MODSIM_PATH", "MODSIM_HOME"):
+            assert text in result.stdout
+        assert "configured default" not in result.stdout
+    elif command == ("--version",):
+        assert result.stdout.strip() == f"modsim-robotics {__version__}"
 
 
 def test_missing_selector_keeps_json_stdout_clean(application_home: Path) -> None:

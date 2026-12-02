@@ -13,8 +13,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
+
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
+from tests import studio_fixtures
 
 from modsim_robotics.runtime import RuntimeInspectorConfig, RuntimeInspectorRunner
 from modsim_robotics.runtime.inspection_protocol import (
@@ -32,13 +34,7 @@ from modsim_robotics_studio.runtime_process import (
     resolve_runtime_viewer_python,
 )
 
-
-@pytest.fixture(scope="module")
-def application() -> Iterator[QApplication]:
-    existing = QApplication.instance()
-    app = existing if isinstance(existing, QApplication) else QApplication([])
-    yield app
-    app.processEvents()
+application = studio_fixtures.application_with_events
 
 
 def test_process_controller_forwards_fragmented_immutable_frame(

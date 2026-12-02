@@ -76,6 +76,23 @@ def _messages(output: io.BytesIO) -> tuple[object, ...]:
     return messages
 
 
+def _run_until_stopped(
+    session: object,
+    *,
+    real_time_factor: float,
+    stop_requested: Any,
+    on_started: Any,
+    on_stopped: Any,
+    **callbacks: Any,
+) -> tuple[()]:
+    del session, callbacks
+    assert real_time_factor == 1.0
+    on_started()
+    assert stop_requested()
+    on_stopped()
+    return ()
+
+
 def test_process_streams_frames_from_the_same_mujoco_runtime(
     example_pack_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -176,23 +193,7 @@ def test_process_treats_parent_stop_as_cooperative(
     output = io.BytesIO()
     diagnostics = io.StringIO()
 
-    def run_until_stopped(
-        session: object,
-        *,
-        real_time_factor: float,
-        stop_requested: Any,
-        on_started: Any,
-        on_stopped: Any,
-        **callbacks: Any,
-    ) -> tuple[()]:
-        del session, callbacks
-        assert real_time_factor == 1.0
-        on_started()
-        assert stop_requested()
-        on_stopped()
-        return ()
-
-    monkeypatch.setattr(runtime_process, "run_with_viewer", run_until_stopped)
+    monkeypatch.setattr(runtime_process, "run_with_viewer", _run_until_stopped)
     exit_code = runtime_process.run_runtime_inspector_process(
         io.BytesIO(_initialize(_config(example_pack_dir)) + control_tail),
         output,
@@ -231,23 +232,7 @@ def test_process_reports_invalid_post_initialization_control(
     output = io.BytesIO()
     diagnostics = io.StringIO()
 
-    def run_until_stopped(
-        session: object,
-        *,
-        real_time_factor: float,
-        stop_requested: Any,
-        on_started: Any,
-        on_stopped: Any,
-        **callbacks: Any,
-    ) -> tuple[()]:
-        del session, callbacks
-        assert real_time_factor == 1.0
-        on_started()
-        assert stop_requested()
-        on_stopped()
-        return ()
-
-    monkeypatch.setattr(runtime_process, "run_with_viewer", run_until_stopped)
+    monkeypatch.setattr(runtime_process, "run_with_viewer", _run_until_stopped)
     exit_code = runtime_process.run_runtime_inspector_process(
         io.BytesIO(_initialize(_config(example_pack_dir)) + invalid_control),
         output,

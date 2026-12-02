@@ -1,6 +1,6 @@
 """The FreeSN demos on MuJoCo, checked against the documented FreeSN figures.
 
-``examples/scenarios/freesn_demos.py`` runs the scenes (docs/freesn.md). The
+``examples/scenarios/freesn_demos.py`` runs the scenes (docs/reference/robot-models/freesn.md). The
 figures they are held to:
 
 * wheels: 20 RPM no-load rated speed (both papers' Table I), radius 10 mm,

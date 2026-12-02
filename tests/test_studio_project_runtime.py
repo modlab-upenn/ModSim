@@ -17,6 +17,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from tests.studio_fixtures import application as application
 
 from modsim_robotics.runtime import RuntimeDemo, RuntimeInspectorConfig
 from modsim_robotics.units import UnitPreferences
@@ -38,12 +39,6 @@ def _answer(button: QMessageBox.StandardButton) -> Callable[..., QMessageBox.Sta
 
 def _run_name(*_args: object) -> tuple[str, bool]:
     return "Alternate run", True
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
 
 
 @pytest.fixture

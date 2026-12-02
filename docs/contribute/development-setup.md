@@ -75,8 +75,9 @@ Start the editable application from this environment:
 uv run --no-sync modsim-robotics studio
 ```
 
-Use **Open Robot Pack** to open a pack, then switch between **Robot Pack** and
-**Runtime** in the same window. Use a temporary copy of the Generic Cube example
+Create or open a project, then use **Choose installed Robot Pack** or
+**Import Robot Pack** on its Project page. Switch between **Robot Pack** and
+**Runtime** in the same window. Use an isolated Generic Cube library copy
 when testing recipe edits and Save. The [runtime how-to](../how-to/run-robot-pack.md)
 describes the controls and their units.
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -14,9 +13,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pyqtgraph")
 
+
 from PySide6.QtCore import QObject, QRectF, Signal
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
+from tests import studio_fixtures
 
 from modsim_robotics.model_views import ModelViewSourceStamp, ModuleTopologyGraphView
 from modsim_robotics.runtime import RuntimeInspectorConfig, RuntimeInspectorFrame
@@ -60,12 +61,7 @@ class StubController(QObject):
         return True
 
 
-@pytest.fixture(scope="module")
-def application() -> Iterator[QApplication]:
-    existing = QApplication.instance()
-    app = existing if isinstance(existing, QApplication) else QApplication([])
-    yield app
-    app.processEvents()
+application = studio_fixtures.application_with_events
 
 
 def test_runtime_waits_for_the_inspector_to_be_shown(

@@ -1,6 +1,6 @@
 """Schema and validator rules for continuous (point-to-surface) docking.
 
-See docs/continuous_docking.md sections 3.1, 3.2 and 14.3 (A7, A8).
+See docs/reference/continuous-docking.md sections 3.1, 3.2 and 14.3 (A7, A8).
 """
 
 from __future__ import annotations

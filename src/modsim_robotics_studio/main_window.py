@@ -97,6 +97,7 @@ from modsim_robotics_studio.project import StudioProject
 from modsim_robotics_studio.project_file import PROJECT_FILE_NAME, StudioProjectFile
 from modsim_robotics_studio.project_landing import ProjectLanding
 from modsim_robotics_studio.project_overview import ProjectOverview
+from modsim_robotics_studio.project_settings_dialog import ProjectSettingsDialog
 from modsim_robotics_studio.quantity_widgets import (
     OptionalQuantityEdit,
     QuantityEdit,
@@ -722,6 +723,9 @@ class MainWindow(QMainWindow):
         self.runtime_workspace.project_file_changed.connect(self._project_file_changed)
         self.runtime_workspace.pack_requested.connect(self._select_run_pack)
         self.runtime_workspace.runtime_settings_changed.connect(self._update_title)
+        self.runtime_workspace.project_settings_requested.connect(
+            self.project_settings_action.trigger
+        )
         self.workspaces = QTabWidget()
         self.workspaces.setObjectName("StudioWorkspaces")
         self.workspaces.setDocumentMode(True)
@@ -781,7 +785,8 @@ class MainWindow(QMainWindow):
             self.resizeDocks([bottom_dock], [180], Qt.Orientation.Vertical)
 
     def _build_workspace_navigation(self) -> None:
-        self.workspace_toolbar = QToolBar("Workspaces", self)
+        self.workspace_toolbar = QToolBar("Project actions and workspaces", self)
+        self.project_toolbar = self.workspace_toolbar
         self.workspace_toolbar.setObjectName("WorkspaceToolbar")
         self.workspace_toolbar.setMovable(False)
         self.workspace_toolbar.setFloatable(False)
@@ -793,6 +798,20 @@ class MainWindow(QMainWindow):
         self.workspace_toolbar.toggleViewAction().setEnabled(False)
         self.addToolBarBreak()
         self.addToolBar(self.workspace_toolbar)
+        for action, icon in (
+            (self.new_project_action, "file"),
+            (self.open_project_action, "folder"),
+            (self.save_action, "save"),
+            (self.close_project_action, "close"),
+            (self.project_settings_action, "settings"),
+        ):
+            self.project_toolbar.addAction(action)
+            button = self.project_toolbar.widgetForAction(action)
+            if isinstance(button, QToolButton):
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                button.setAccessibleName(action.text().replace("&", ""))
+            self._icon_actions.append((action, icon))
+        self.project_toolbar.addSeparator()
         self._workspace_action_group = QActionGroup(self)
         self._workspace_action_group.setExclusive(True)
         self.robot_pack_workspace_action = QAction("Robot Pack", self)
@@ -837,10 +856,20 @@ class MainWindow(QMainWindow):
         self.open_project_action.setShortcut("Ctrl+O")
         self.open_project_action.triggered.connect(self._open_project_dialog)
         file_menu.addAction(self.open_project_action)
+        self.save_action = QAction("&Save Project", self)
+        self.save_action.setShortcut("Ctrl+S")
+        self.save_action.setEnabled(False)
+        self.save_action.triggered.connect(self._save)
+        file_menu.addAction(self.save_action)
         self.close_project_action = QAction("Close Project", self)
         self.close_project_action.setShortcut("Ctrl+W")
         self.close_project_action.triggered.connect(self.close_project)
         file_menu.addAction(self.close_project_action)
+        self.project_settings_action = QAction("Project settings", self)
+        self.project_settings_action.setObjectName("projectSettingsAction")
+        self.project_settings_action.triggered.connect(self._project_settings_dialog)
+        file_menu.addAction(self.project_settings_action)
+        file_menu.addSeparator()
         self.add_project_pack_action = QAction("Import Robot Pack", self)
         self.add_project_pack_action.triggered.connect(self._add_project_pack_dialog)
         file_menu.addAction(self.add_project_pack_action)
@@ -860,12 +889,6 @@ class MainWindow(QMainWindow):
 
         open_action = self.add_project_pack_action
         self.open_action = open_action
-
-        self.save_action = QAction("&Save", self)
-        self.save_action.setShortcut("Ctrl+S")
-        self.save_action.setEnabled(False)
-        self.save_action.triggered.connect(self._save)
-        file_menu.addAction(self.save_action)
 
         self.export_action = QAction("&Export As", self)
         self.export_action.setShortcut("Ctrl+Shift+S")
@@ -903,7 +926,7 @@ class MainWindow(QMainWindow):
         self.units_action.triggered.connect(self._display_units_dialog)
         view_menu.addAction(self.units_action)
 
-        toolbar = QToolBar("Document actions", self)
+        toolbar = QToolBar("Robot Pack actions", self)
         toolbar.setObjectName("DocumentToolbar")
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -912,12 +935,11 @@ class MainWindow(QMainWindow):
         self.document_toolbar = toolbar
         open_action.setIconText("Open pack")
         create_action.setIconText("Import URDF")
-        self.save_action.setIconText("Save")
+        self.save_action.setToolTip("Save Project (Ctrl+S)")
         authoring_action.setIconText("Validate")
         self._icon_actions = [
             (open_action, "folder"),
             (create_action, "cube"),
-            (self.save_action, "save"),
             (authoring_action, "check"),
         ]
         for action, _icon in self._icon_actions:
@@ -1330,6 +1352,27 @@ class MainWindow(QMainWindow):
     def _project_file_changed(self, project_file: StudioProjectFile) -> None:
         self.project_file = project_file
         self._rebuild_tree()
+        self._update_title()
+
+    def _project_settings_dialog(self) -> None:
+        if self.project_file is None or self._runtime_is_active():
+            return
+        dialog = ProjectSettingsDialog(self.project_file, self)
+        try:
+            if dialog.exec() != int(QDialog.DialogCode.Accepted):
+                return
+            updated = dialog.updated_project()
+        finally:
+            dialog.deleteLater()
+        self.project_file = updated
+        self.runtime_workspace.configure_project(updated)
+        # Metadata changes do not replace the current authoring Inspector. Its
+        # unfinished fields must still be available to the shared Save action.
+        root = self.project_tree.topLevelItem(0)
+        if root is not None:
+            root.setText(0, updated.name)
+        if self._current_selection == ("studio_project", "", ""):
+            self._show_project_item("studio_project", "")
         self._update_title()
 
     def _confirm_project_change(
@@ -2180,26 +2223,24 @@ class MainWindow(QMainWindow):
         panel = QWidget()
         form = QFormLayout(panel)
         if kind == "studio_project":
-            name = QLineEdit(self.project_file.name)
-            name.setAccessibleName("Project name")
-            form.addRow("Name", name)
-            form.addRow("Manifest", QLabel(str(self.project_file.path)))
-            apply = QPushButton("Apply project name")
-
-            def rename() -> None:
-                if self.project_file is None or self._runtime_is_active():
-                    return
-                try:
-                    self.project_file = self.project_file.with_name(name.text())
-                    self.runtime_workspace.configure_project(self.project_file)
-                    self._rebuild_tree()
-                    self._update_title()
-                except ValueError as error:
-                    self._show_error("Invalid project name", error)
-
-            apply.clicked.connect(rename)
-            apply.setEnabled(not self._runtime_is_active())
-            form.addRow(apply)
+            for caption, value in (
+                ("Name", self.project_file.name),
+                ("Manifest", str(self.project_file.path)),
+            ):
+                label = QLabel(value)
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setWordWrap(True)
+                form.addRow(caption, label)
+            interpreter = QLabel(
+                self.project_file.settings.isaacsim_python or "Inherit ModSim default"
+            )
+            interpreter.setTextFormat(Qt.TextFormat.PlainText)
+            interpreter.setWordWrap(True)
+            form.addRow("Isaac Sim Python", interpreter)
+            settings = QToolButton()
+            settings.setDefaultAction(self.project_settings_action)
+            settings.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            form.addRow(settings)
         elif kind == "project_pack":
             form.addRow("Pack reference", QLabel(identifier))
             form.addRow("Location", QLabel(str(self.project_file.resolve_pack(identifier))))
@@ -3310,10 +3351,12 @@ class MainWindow(QMainWindow):
         self.project_workspace_action.setVisible(has_file)
         self.open_action.setText("Import Robot &Pack")
         self.open_action.setIconText("Import pack")
-        self._refresh_project_overview()
+        if self.workspaces.currentWidget() is self.project_overview:
+            self._refresh_project_overview()
         for action in (self.new_project_action, self.open_project_action):
             action.setEnabled(not active)
         self.close_project_action.setEnabled(has_file)
+        self.project_settings_action.setEnabled(has_file and not active)
         self.create_action.setEnabled(has_file and not active)
         self.open_action.setEnabled(has_file and not active)
         self.export_action.setEnabled(has_file and self.project is not None and not active)

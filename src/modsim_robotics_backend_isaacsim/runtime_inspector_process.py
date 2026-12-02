@@ -18,6 +18,7 @@ from threading import Event, Thread
 from typing import BinaryIO, TextIO
 
 from modsim_robotics.runtime.demos import RuntimeDemo
+from modsim_robotics.runtime.freesn import FREESN_DEMOS
 from modsim_robotics.runtime.inspection_protocol import (
     MAX_RUNTIME_MESSAGE_BYTES,
     RuntimeFinished,
@@ -43,6 +44,7 @@ from modsim_robotics.runtime.inspector_runner import (
     RuntimeInspectorSetupError,
 )
 from modsim_robotics.runtime.pacing import wall_clock_deadline_s
+from modsim_robotics_backend_isaacsim._camera import frame_robot_bodies
 from modsim_robotics_backend_isaacsim.adapter import IsaacSimBackendAdapter
 from modsim_robotics_backend_isaacsim.application import IsaacSimApplication
 
@@ -87,30 +89,11 @@ def _watch_controls(
 
 def _frame_scene(runner: RuntimeInspectorRunner) -> None:
     """Frame the initial modules and add lighting without creating physics."""
-    Gf = importlib.import_module("pxr.Gf")
-    UsdGeom = importlib.import_module("pxr.UsdGeom")
     UsdLux = importlib.import_module("pxr.UsdLux")
     context = importlib.import_module("omni.usd").get_context()
     stage = context.get_stage()
     UsdLux.DomeLight.Define(stage, "/World/ModSim/RuntimeLight").CreateIntensityAttr(1000.0)
-    viewport = importlib.import_module("omni.kit.viewport.utility").get_active_viewport()
-    if viewport is None:
-        return
-    positions = [module.pose.translation for module in runner.session.world.modules.values()]
-    centre = tuple(
-        sum(position[axis] for position in positions) / len(positions) for axis in range(3)
-    )
-    extent = max(
-        max(abs(position[axis] - centre[axis]) for axis in range(3)) for position in positions
-    )
-    distance = max(0.3, extent * 2.0 + 0.2)
-    target = Gf.Vec3d(*centre)
-    eye = target + Gf.Vec3d(distance, -1.5 * distance, 1.1 * distance)
-    camera = UsdGeom.Xformable(stage.GetPrimAtPath(viewport.camera_path))
-    camera.ClearXformOpOrder()
-    camera.AddTransformOp().Set(
-        Gf.Matrix4d().SetLookAt(eye, target, Gf.Vec3d(0, 0, 1)).GetInverse()
-    )
+    frame_robot_bodies(runner.session.handles.bodies.values())
 
 
 def _execute(
@@ -263,6 +246,8 @@ def run_runtime_inspector_process(
                             RuntimeDemo.SMORES_ONLINE_ASSEMBLY,
                             RuntimeDemo.SMORES_ONLINE_DRIVER_TO_SNAKE,
                         }
+                        else "freesn"
+                        if config.script_path is None and config.demo in FREESN_DEMOS
                         else None,
                     )
                     runner = RuntimeInspectorRunner.create(

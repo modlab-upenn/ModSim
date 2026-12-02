@@ -75,9 +75,9 @@ guides, Explanation, and Reference.
 Contributor guides live in the separate Contribute sidebar. When adding an
 authored page:
 
-1. Check the docs `include` list in `website/docusaurus.config.ts`. How-to and
-   Explanation pages are included by directory patterns; add an entry only
-   when the new path is not already covered.
+1. Place the page in `tutorials/`, `how-to/`, `explanation/`, or `reference/`
+   according to its purpose. Contributor workflows belong in `contribute/`.
+   These directories are included by `website/docusaurus.config.ts`.
 2. Add its document ID to `website/sidebars.ts` to place it in the navigation.
 
 A document ID is its path relative to `docs/` with the extension removed. For
@@ -96,9 +96,10 @@ For links between pages, use relative Markdown links such as
 `[Overview](../index.md)`. Docusaurus resolves these links to the correct route.
 Absolute browser paths need care because `/docs/` omits the `/ModSim/` prefix.
 
-The existing contract files retain their current paths. Historical content under
-`docs/archive/` and `docs/technical_report/` is explicitly excluded from the current
-documentation application.
+All maintained documentation belongs to this manual. Schema and interface
+contracts live in [Reference](../reference/index.md); architecture reasoning
+lives in Explanation. Keep local plans, agent notes, run logs, and paper drafts
+out of the documentation source tree.
 
 ## Check and preview the production output
 
@@ -149,7 +150,6 @@ isolated branch hosting, required repository settings, and explicit publication.
 | `website/api/` | AutoAPI and Markdown generation sources, build script, and configuration |
 | `tools/docs/` | Scoped UML generation from Python source |
 | `website/.generated/` | Ignored API and diagram staging output |
-| `website/SETUP_PLAN.md` | Setup checklist, evidence, and review status |
 | `website/.docusaurus/`, `website/build/` | Generated application files and output |
 
 Keep source files and lockfiles in Git. Generated directories, `node_modules/`,
@@ -169,5 +169,6 @@ generated application cache before restarting:
 npm --prefix website run docs:clear
 ```
 
-For the stage checklist, open `website/SETUP_PLAN.md` in your editor. Technical
-completion and your walkthrough review are tracked separately there.
+Describe completed checks and visual review in the pull request. Generated
+reports belong in ignored `artifacts/` directories or CI artifacts; they are
+not authored manual pages.

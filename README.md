@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/modlab-upenn/ModSim/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/modlab-upenn/ModSim/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://github.com/modlab-upenn/ModSim/blob/refactor/pyproject.toml)
-[![Pre-alpha](https://img.shields.io/badge/status-pre--alpha-F59E0B)](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/releases/0.1.0.md)
+[![Pre-alpha](https://img.shields.io/badge/status-pre--alpha-F59E0B)](https://github.com/modlab-upenn/ModSim/releases)
 
 ModSim is an open-source Python framework for modular reconfigurable robots and
 multi-robot systems. Build and validate **RobotPacks** from URDF assets in
@@ -27,8 +27,6 @@ to inspect a RobotPack and run your first docking example inside Studio.
 
 ## Documentation
 
-- [FreeSN continuous docking](docs/freesn.md) — node/strut robot, surface docking, and MuJoCo demonstrations
-
 <!-- Use published Docusaurus URLs here when the new manual is deployed. -->
 
 | Guide | What you will find |
@@ -38,8 +36,8 @@ to inspect a RobotPack and run your first docking example inside Studio.
 | [Architecture and UML](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/explanation/index.md) | Source map, class responsibilities, runtime flows, and subsystem boundaries. |
 | [Python API](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/reference/python-api.mdx) | Reference overview and how the API documentation is generated. |
 | [CLI](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/how-to/cli.md) | Terminal workflows and headless execution. |
-| [RobotPack format](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/robot_pack_spec.md) | YAML schema, semantics, and persistence contract. |
-| Robot-specific examples | [SMORES-EP](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/planning.md) and [M-Blocks](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/mblocks_planning.md). |
+| [RobotPack format](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/reference/robot-pack-format.md) | YAML schema, semantics, and persistence contract. |
+| Robot models | [SMORES-EP](docs/reference/robot-models/smores.md), [M-Blocks](docs/reference/robot-models/mblocks.md), and [FreeSN](docs/reference/robot-models/freesn.md). |
 
 For the full API reference and System Architecture, use the
 [Developer Documentation](https://github.com/modlab-upenn/ModSim/blob/refactor/docs/contribute/local-development.md).

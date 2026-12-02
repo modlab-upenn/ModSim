@@ -14,16 +14,16 @@ metadata:
   magnetic_hold_model: runtime constraint (driven_fixed, else static_fixed)
   release_model: interim magnet_release_height_m of 3 mm until F(h) (Phase 5)
   lift_axis_note: the Onshape export had inward lift axes, against its own limits; the pack's URDF, 
-    module type and MuJoCo asset use outward axes so that h = -q (docs/freesn.md)
+    module type and MuJoCo asset use outward axes so that h = -q (docs/reference/robot-models/freesn.md)
   sensor_grid_mapping: T-RO gives neither the grid's orientation on the node nor its sensor or 
-    triangle labels; the spherical_attachment view keeps ModSim's numbering (docs/freesn.md)
+    triangle labels; the spherical_attachment view keeps ModSim's numbering (docs/reference/robot-models/freesn.md)
   wheel_axis_note: the Onshape export's wheel axes drove the strut along -x; the pack's URDF, module
     type and MuJoCo asset flip them so a positive rate drives along +x (T-RO Fig. 7)
   wheel_name_note: the Onshape export named each end's wheels mirrored; the pack's URDF, meshes, 
     module type and MuJoCo asset swap left and right so each name matches T-RO's side, seen in the 
-    attachment frame (docs/freesn.md)
+    attachment frame (docs/reference/robot-models/freesn.md)
   asset_provenance: the meshes and URDFs are a CAD reconstruction from the papers' dimensions, with 
-    some values estimated; they are not official FreeSN CAD (docs/freesn.md)
+    some values estimated; they are not official FreeSN CAD (docs/reference/robot-models/freesn.md)
 model_views:
   - id: freesn_topology
     name: FreeSN topology

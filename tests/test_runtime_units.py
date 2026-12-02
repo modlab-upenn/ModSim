@@ -16,6 +16,7 @@ pytest.importorskip("pyqtgraph")
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QPushButton, QVBoxLayout, QWidget
+from tests.studio_fixtures import application as application
 
 from modsim_robotics.runtime.inspection import RuntimeEventRow
 from modsim_robotics.units import QuantityKind, UnitError, UnitPreferences
@@ -26,12 +27,6 @@ from modsim_robotics_studio.runtime_planning import ActionHistory, PlanningWorks
 from modsim_robotics_studio.runtime_quantity import QuantityAxis, QuantitySpinBox
 from modsim_robotics_studio.runtime_workspace import RuntimeWorkspace
 from modsim_robotics_studio.unit_preferences import UnitManager
-
-
-@pytest.fixture(scope="module")
-def application() -> QApplication:
-    current = QApplication.instance()
-    return current if isinstance(current, QApplication) else QApplication([])
 
 
 def test_spinbox_keeps_canonical_range_and_value_when_display_changes(
